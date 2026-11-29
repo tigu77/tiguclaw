@@ -8,6 +8,17 @@
 
 ## [Unreleased]
 
+## [0.88.1] - 2026-11-29
+
+### 보안
+- 대시보드 설정·활동·첨부 요청의 일부 서버 오류 응답이 내부 오류 상세 정보 대신 `internal error` 를 반환합니다. 설정 파일을 읽을 수 없을 때의 안내는 그대로입니다.
+- LLM 게이트웨이는 예상 밖의 모델 오류가 발생하면 오류 응답·스트림 오류 이벤트·호출 기록에 원문 대신 `model call failed` 를 표시합니다. 서버에서 요청 본문을 읽거나 첨부 이미지를 저장하지 못하면 `400` 대신 `500` `internal error` 를 반환하며, 입력 오류 응답은 그대로입니다.
+
+### 수정
+- 이전 버전 데몬이 넘긴 업데이트가 거절될 때, 로그가 이전 결과 기록이 남아 있다는 사실과 그 결과가 전달됐는지를 구분합니다. 데몬이 넘긴 업데이트가 거절되면, 이번 업데이트 프로세스는 설치·정지·재시작을 하지 않았지만 데몬은 이미 새 코드를 받아 왔을 수 있다고 알립니다.
+- `/status` 의 보관 메모리 항목이 자가성장 제안을 언급하지 않고 전체 건수와 미열람 건수만 표시합니다.
+- 비서 지침과 `spawn_agent` 안내를 바로잡았습니다. 에이전트 명세는 역할과 작업 지침을 지정하며, `tools:` 에 도구 이름을 나열해도 에이전트가 그 도구만 쓰도록 제한되지는 않습니다.
+
 ## [0.88.0] - 2026-11-28
 
 ### 추가
@@ -2934,7 +2945,8 @@ First public release.
 - **HTTP bridge** — call the assistant from other local apps; data-driven custom endpoints and commands.
 - **Bilingual README** (English + 한국어) with step-by-step key/token guides and an uninstall guide.
 
-[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.88.0...HEAD
+[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.88.1...HEAD
+[0.88.1]: https://github.com/tigu77/tiguclaw/compare/v0.88.0...v0.88.1
 [0.88.0]: https://github.com/tigu77/tiguclaw/compare/v0.87.0...v0.88.0
 [0.87.0]: https://github.com/tigu77/tiguclaw/compare/v0.86.0...v0.87.0
 [0.86.0]: https://github.com/tigu77/tiguclaw/compare/v0.85.0...v0.86.0

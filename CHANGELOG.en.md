@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.88.1] - 2026-11-29
+
+### Security
+- Some server error responses for dashboard settings, activity, and attachments now return `internal error` instead of internal error details. The notice shown when the settings file cannot be read is unchanged.
+- The LLM gateway now reports unexpected model errors as `model call failed` in error responses, stream error events, and call records. Server-side failures while reading the request body or saving an attached image now return `500` (`internal error`) instead of `400`. Input errors are unchanged.
+
+### Fixed
+- When an update handed over by an older daemon is declined, the log now distinguishes a remaining result record from confirmation that the result was delivered. For a declined update started by a daemon, the log says the update process did not install, stop, or restart anything, but the daemon may already have fetched new code.
+- The archived memories line in `/status` now shows only the total and unread counts, without referring to self-growth suggestions.
+- Corrected the assistant's guidance and the `spawn_agent` description: an agent spec defines the agent's role and instructions. Listing tool names under `tools:` does not restrict the agent to those tools.
+
 ## [0.88.0] - 2026-11-28
 
 ### Added
@@ -1384,7 +1395,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries before 0.40.0 are available in Korean only — see [CHANGELOG.ko.md](CHANGELOG.ko.md).
 
-[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.88.0...HEAD
+[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.88.1...HEAD
+[0.88.1]: https://github.com/tigu77/tiguclaw/compare/v0.88.0...v0.88.1
 [0.88.0]: https://github.com/tigu77/tiguclaw/compare/v0.87.0...v0.88.0
 [0.87.0]: https://github.com/tigu77/tiguclaw/compare/v0.86.0...v0.87.0
 [0.86.0]: https://github.com/tigu77/tiguclaw/compare/v0.85.0...v0.86.0

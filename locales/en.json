@@ -1067,7 +1067,7 @@
   "srv.sessions.restored": "Restored — it shows up in the list again.",
   "srv.sessions.unbound.one": "{n} chat that was bound to it was moved back to the **default session**.",
   "srv.sessions.unbound.other": "{n} chats that were bound to it were moved back to the **default session**.",
-  "srv.status.archivedMemories": "─ Archived memories: {total} ({unread} unread — including self-growth suggestions; the assistant reads them with `search_memory`)",
+  "srv.status.archivedMemories": "─ Archived memories: {total} ({unread} unread)",
   "srv.status.backup.one": "─ {stale}Backup: {ago} · {count} copy ({mb}MB)",
   "srv.status.backup.other": "─ {stale}Backup: {ago} · {count} copies ({mb}MB)",
   "srv.status.backupNone": "─ ⚠️ Backup: none yet",

@@ -13,7 +13,7 @@
  *  ③ busy 문구 — 슬래시·도구·HTTP 가 같은 함수, 대시보드 칩이 서버 문구를 띄우고 `unconfirmed` 면 재기동 대기에 들어가지 않는다.
  * 등급: **동작**.
  */
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -146,6 +146,9 @@ export const check: RegressionCheck = {
         out.push(assert("★끝까지 — 거절 보고의 record 는 실제 runUpdate 가 놓은 자기 옆 보존 이름(보고 순간 존재) · `ok` 를 받아도 기록은 그대로 → 선점하지 않은 부모면 부팅 1 · 다음 0",
           typeof rec === "string" && /^\.update-failed\.unsent-[0-9A-Za-z-]+$/.test(rec) && JSON.stringify(seen) === JSON.stringify([[rec]]) && f1.length === 1 && f1[0]!.text === "FAILURE:not-started" && f1[0]!.target === "t" &&
           b2.deliveries.filter((x) => x.text.startsWith("FAILURE:")).length === 0, JSON.stringify({ got, seen, d1: b1.deliveries })));
+        const dlog = readdirSync(path.join(h0, "logs")).filter((x) => x.startsWith("update-")).map((x) => readFileSync(path.join(h0, "logs", x), "utf8")).join("\n");
+        out.push(assert("★위임 거절 진단 줄: 데몬이 받아 왔을 수 있음(앵커 1111111) · 설치·정지·재시작 0 · «nothing was changed» 아님",
+          /this process did not install, stop or restart anything\. The daemon that started it may already have fetched new code into the checkout \(it was at 1111111 before\)/.test(dlog) && !/nothing was changed/.test(dlog), dlog.slice(-600)));
       }
       {
         // 인계 중 다른 현 판 실행이 잠깐 쥐었다가 놓는다 — 자식은 인계 파이프가 살아 있는 동안 다시 해 본다.
@@ -187,14 +190,55 @@ export const check: RegressionCheck = {
         const all = await call("update", { TIGUCLAW_UPDATE_PREV_SHA: "1111111" }, { platform: "darwin", slot: () => "occupied" });
         out.push(assert("★옛 판 부모가 띄운 자식: 슬롯이 비기를 기다린 뒤 진행(세션 키는 버림) · 끝까지 차면 정확히 상한(250ms×480) 뒤 거절",
           r.runs.length === 1 && r.runs[0]!.refused === undefined && r.runs[0]!.dropThread === true && r.sleeps === 3 &&
-          all.runs.length === 1 && /^could not confirm within 120 seconds that an earlier update's result had been delivered$/.test(all.runs[0]!.refused?.reason ?? "") && all.runs[0]!.refused?.record === false && all.sleeps === 480,
+          all.runs.length === 1 && /^could not confirm within 120 seconds that this home's update result slot was free: an earlier update's result record is still in this home's result slot \(whether it was delivered is not known\)/.test(all.runs[0]!.refused?.reason ?? "") &&
+          !/had been delivered/.test(all.runs[0]!.refused?.reason ?? "") && all.runs[0]!.refused?.record === false && all.sleeps === 480,
           JSON.stringify({ r: { sleeps: r.sleeps, runs: r.runs.map((g) => ({ refused: g.refused, dropThread: g.dropThread })) }, all: { sleeps: all.sleeps, refused: all.runs[0]?.refused } })));
         // 마감에 닿는 순간 처음으로 «비어 있음» 이 보여도 진행하지 않는다(I2 #5).
         let tNow = 0;
         const late = await call("update", { TIGUCLAW_UPDATE_PREV_SHA: "1111111" }, { platform: "darwin", now: () => tNow, sleep: async (ms: number) => { tNow += ms; }, slot: () => (tNow >= 120000 ? "empty" : "occupied") });
         out.push(assert("★옛 판 부모 자식: 마감에 닿은 뒤 처음 본 «비어 있음» 은 진행 근거가 아니다 → 거절", late.runs.length === 1 && /^could not confirm within 120 seconds/.test(late.runs[0]!.refused?.reason ?? "") && !/still waiting/.test(late.runs[0]!.refused?.reason ?? ""), JSON.stringify(late.runs)));
+        // 사유는 마지막으로 본 슬롯 상태만큼만 말한다(§17 후속) — 늦게 빔·확인 불가는 «기록이 남았다» 고 하지 않는다.
+        const unk = await call("update", { TIGUCLAW_UPDATE_PREV_SHA: "1111111" }, { platform: "darwin", slot: () => "unknown" });
+        out.push(assert("★옛 판 부모 자식: 사유 = 마지막 관측 — 마감 뒤 빔은 «늦게 빔» · 조회 불가는 «확인 불가»(둘 다 «기록이 남았다» 아님 · 기록 0)",
+          /: the last check found the slot free, but only as the time limit was reached$/.test(late.runs[0]!.refused?.reason ?? "") && /: the slot could not be checked$/.test(unk.runs[0]?.refused?.reason ?? "") &&
+          ![late, unk].some((x) => /result record is still/.test(x.runs[0]?.refused?.reason ?? "")) && unk.runs[0]?.refused?.record === false && unk.sleeps === 480, JSON.stringify({ late: late.runs, unk: unk.runs })));
         const term = await call("update", {}, { platform: "darwin", slot: () => "occupied" });
         out.push(assert("★터미널은 슬롯을 기다리지 않는다(최후 복구를 막지 않음)", term.sleeps === 0 && term.runs.length === 1 && term.runs[0]!.refused === undefined, JSON.stringify(term)));
+      }
+      {
+        // 끝까지(실제 runUpdate · 실제 슬롯 판정 · 빈 전용 홈): 옛 판 부모 자식은 요청 좌표 env 가 **있어도** 거절 기록 0 (§15 D2 #5 · §17 후속 —
+        //  옛 판 부모 환경의 좌표는 이번 요청 것이라는 근거가 없다) · 앞선 고정 기록 바이트 그대로 · 진단 줄은 «부모가 받아 왔을 수 있음 · 설치 0» ·
+        //  그 뒤 부팅은 앞선 기록만 1 · 다음 0. 터미널 거절은 종전 «nothing was changed».
+        const h0 = mkdtempSync(path.join(root, "home-"));
+        const prior = `${JSON.stringify({ stage: "build", outcome: "rolled-back", attempt: "prior-1", notify: { channel: "fixture", target: "prior-chat" } })}\n`;
+        writeFileSync(path.join(h0, ".update-failed"), prior);
+        const env = { TIGUCLAW_UPDATE_PREV_SHA: "1111111aaaa", TIGUCLAW_UPDATE_REPORT_FROM: "1111111", TIGUCLAW_UPDATE_NOTIFY_CHANNEL: "fixture", TIGUCLAW_UPDATE_NOTIFY_TARGET: "maybe-stale-chat" };
+        for (const k of Object.keys(process.env)) if (k.startsWith("TIGUCLAW_UPDATE_")) delete process.env[k];
+        Object.assign(process.env, env);
+        const clock = { t: 0 }; const gates: Gate[] = []; let ret: unknown = "unset";
+        await d.runUpdateCommand({ homeAbs: h0 }, "update", { platform: "darwin", now: () => clock.t, sleep: async (ms: number) => { clock.t += ms; }, run: (c: { homeAbs: string }, g: Gate) => { gates.push(g); ret = d.runUpdate(c, g); return ret; } });
+        const names = readdirSync(h0).filter((x) => x.startsWith(".update-failed"));
+        const logOf = (h: string) => readdirSync(path.join(h, "logs")).filter((x) => x.startsWith("update-")).map((x) => readFileSync(path.join(h, "logs", x), "utf8")).join("\n");
+        const log = logOf(h0);
+        const bytesBefore = readFileSync(path.join(h0, ".update-failed"), "utf8"); // 소비 전에 대조(소비가 지운다)
+        const b1 = await consume(h0, "66666666-6666-4666-8666-666666666666"), b2 = await consume(h0, "77777777-7777-4777-8777-777777777777");
+        const f1 = b1.deliveries.filter((x) => x.text.startsWith("FAILURE:"));
+        out.push(assert("★끝까지 — 옛 판 부모 자식 + 좌표 env 있음 + 슬롯 끝까지 참: 거절 · 기록 0(반환 null · 이름 그대로) · 앞선 기록 원문 바이트 그대로 · 부팅은 앞선 기록만 그 좌표로 1 · 다음 0",
+          gates.length === 1 && gates[0]!.refused?.record === false && gates[0]!.dropThread === true && ret === null && bytesBefore === prior &&
+          JSON.stringify(names) === JSON.stringify([".update-failed"]) && f1.length === 1 && f1[0]!.text === "FAILURE:rolled-back" && f1[0]!.target === "prior-chat" &&
+          b1.deliveries.every((x) => x.target !== "maybe-stale-chat") && b2.deliveries.filter((x) => x.text.startsWith("FAILURE:")).length === 0,
+          JSON.stringify({ gates, ret, names, d1: b1.deliveries, d2: b2.deliveries })));
+        out.push(assert("★진단 줄(옛 판 부모 자식): 슬롯 관측 ≠ 배달 · 슬롯이 남는 동안만 같은 거절 · «부모가 받아 왔을 수 있음(앵커)» · «이 프로세스 설치·정지·재시작 0» 에서 멈춤(설치 여부·실행 판·재시작 필요를 단정하지 않음)",
+          /could not confirm within 120 seconds that this home's update result slot was free: an earlier update's result record is still in this home's result slot \(whether it was delivered is not known\); while it stays there, /.test(log) &&
+          /this process did not install, stop or restart anything\. The daemon that started it may already have fetched new code into the checkout \(it was at 1111111 before\)\./.test(log) &&
+          !/nothing was changed|had been delivered|has not been installed|running version is unchanged|until it is restarted/.test(log), log.slice(-800)));
+        // 터미널(데몬이 띄우지 않음 · 앵커 없음) 거절은 종전 문장.
+        const h2 = mkdtempSync(path.join(root, "home-"));
+        const run = sock("run"); await hold(run);
+        for (const k of Object.keys(process.env)) if (k.startsWith("TIGUCLAW_UPDATE_")) delete process.env[k];
+        await d.runUpdateCommand({ homeAbs: h2 }, "update", { platform: "win32", runName: run, handoffName: sock("h"), run: (c: { homeAbs: string }, g: Gate) => d.runUpdate(c, g) });
+        const tlog = logOf(h2);
+        out.push(assert("★터미널 거절 진단은 종전 «nothing was changed»(받아 온 코드 언급 0)", /another update is already running in this home — this update was not started; nothing was changed\./.test(tlog) && !/may already have fetched/.test(tlog), tlog.slice(-400)));
       }
       {
         // 실제 프로세스: 실행 파이프를 쥔 채 runUpdate 가 끝나면 프로세스가 끝난다(쥔 소켓이 수명을 붙잡지 않는다 — unref).

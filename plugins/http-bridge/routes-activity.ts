@@ -17,6 +17,7 @@ import { redactSecrets } from "../../src/core/outbound-sanitize.js";
 import { getRecentChatLog } from "../../src/store/chat-log.js";
 import { listEvents } from "../../src/store/events.js";
 import { historyActivities } from "./history-activities.js";
+import { writeInternalError } from "./http-body.js";
 import type { RouteCtx } from "./route-ctx.js";
 import { translate } from "../../src/core/i18n.js";
 
@@ -132,7 +133,7 @@ export const handleEndpointCalls = async (ctx: RouteCtx): Promise<void> => {
       );
     writeJson(res, 200, { calls, generatedAt: new Date().toISOString() });
   } catch (e) {
-    writeJson(res, 500, { error: String(e) });
+    writeInternalError(res, ctx.pathname, e);
   }
   return;
 };
@@ -166,8 +167,7 @@ export const handleAllActivity = async (ctx: RouteCtx): Promise<void> => {
       generatedAt: new Date().toISOString(),
     });
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    writeJson(res, 500, { error: msg });
+    writeInternalError(res, ctx.pathname, e);
   }
   return;
 };

@@ -7,6 +7,7 @@
 import http from "node:http";
 import { ATTACH_MAX_FILE_BYTES, ATTACH_MAX_TOTAL_BYTES } from "./attachments.js";
 import { translate } from "../../src/core/i18n.js";
+import { writeJson } from "../../src/core/net/write-json.js";
 
 /**
  * **본문 상한 — 숫자를 정하지 않고 «이미 집행되는 계약» 에서 유도한다** (2026-09-14).
@@ -90,10 +91,21 @@ export const readJsonBody = async (
   if (text.length === 0) return {};
   const parsed = JSON.parse(text) as unknown;
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("body must be a JSON object");
+    throw new BodyShapeError("body must be a JSON object");
   }
   return parsed as Record<string, unknown>;
 };
+
+/** 본문이 JSON 객체가 아니다 — 입력 오류. 이름·문구는 종전 `Error` 그대로다(가르는 데만 쓴다). */
+class BodyShapeError extends Error {}
+
+/**
+ * `readJsonBody` 가 던진 것이 **요청자의 입력 오류**면 그 상태 코드(초과 413 · JSON 형식·객체 아님 400), 아니면 `undefined`.
+ * ★그 밖(수신 중 끊김 같은 읽기 I/O)은 입력 탓이 아니고 원문에 내부 사정이 섞일 수 있다 — 호출부가 고정 문구로 닫는다
+ *  (2026-11-28, 게이트웨이부터. 다른 라우트는 종전대로 `bodyErrorStatus` 만 쓴다). 413/400 판정은 `bodyErrorStatus` 그대로다.
+ */
+export const bodyInputErrorStatus = (e: unknown): 400 | 413 | undefined =>
+  e instanceof BodyTooLargeError || e instanceof SyntaxError || e instanceof BodyShapeError ? bodyErrorStatus(e) : undefined;
 
 /**
  * 본문 오류의 **상태 코드는 한 곳에서 정한다** — 초과는 413, 그 밖(형식 오류)은 400.
@@ -122,7 +134,7 @@ export const respondToRequestFailure = (
   if (res.headersSent || res.writableEnded) return { status, wrote: false };
   try {
     const payload = JSON.stringify(
-      tooLarge ? { error: e.message } : { error: "internal error" },
+      tooLarge ? { error: e.message } : { error: INTERNAL_ERROR_TEXT },
     );
     res.writeHead(status, {
       "Content-Type": "application/json; charset=utf-8",
@@ -135,6 +147,25 @@ export const respondToRequestFailure = (
     try { res.end(); } catch { /* 이미 죽은 소켓 */ }
     return { status, wrote: false };
   }
+};
+
+/** 예상 밖 예외의 응답 문구 — 최상위 catch 와 라우트 catch 가 같은 문구를 쓴다. */
+export const INTERNAL_ERROR_TEXT = "internal error";
+
+/**
+ * 라우트가 직접 잡은 **예상 밖 예외** → 500 + 고정 문구 (2026-11-28, CodeQL #28 `js/stack-trace-exposure`).
+ *
+ * ★예외 원문(파일 경로·스택이 섞일 수 있다)을 응답에 옮기지 않는다. 로그엔 최상위 catch 와
+ *  같이 **이름만** 남긴다. 사용자에게 전할 안내로 설계된 예외는 호출부가 이 함수 전에 가른다.
+ */
+export const writeInternalError = (res: http.ServerResponse, where: string, e: unknown): void => {
+  logInternalError(where, e);
+  writeJson(res, 500, { error: INTERNAL_ERROR_TEXT });
+};
+
+/** 예상 밖 예외의 로그 한 줄 — 원문 대신 **이름만**. 응답 모양이 다른 게이트웨이(OpenAI 규격)도 같은 줄을 쓴다. */
+export const logInternalError = (where: string, e: unknown): void => {
+  console.error(`http-bridge: ${where} failed (${e instanceof Error ? e.name : "unknown"})`);
 };
 
 // 커스텀 엔드포인트 $BODY 치환용 raw body(파싱 안 함 — 모델이 읽음, §3). GET 은 빈 문자열.

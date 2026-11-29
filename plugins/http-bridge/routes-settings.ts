@@ -22,10 +22,22 @@ import { MEMORY_INDEX_CAP_BYTES } from "../../src/core/prompt-assembly.js";
 import { resolveSessionId } from "../../src/core/threadkey.js";
 import { SESSION_STORAGE_CHANNEL } from "../../src/store/sessions.js";
 import { applySessionModelProfile, listSessionModelProfiles, UnknownSessionModelProfile } from "../../src/core/session-model-selection.js";
-import { readJsonBody, bodyErrorStatus } from "./http-body.js";
+import { readJsonBody, bodyErrorStatus, writeInternalError } from "./http-body.js";
 import type { RouteCtx } from "./route-ctx.js";
 import { translate } from "../../src/core/i18n.js";
+import { SettingsFileCorruptError } from "../../src/core/settings-file.js";
 
+/**
+ * 설정 라우트의 500 (2026-11-28, CodeQL #28). 깨진 설정 파일 위 쓰기 거부는 **사용자에게 전할 안내**로
+ *  설계된 문장이라 그대로 싣고(`settings-file.ts`), 그 밖의 예상 밖 예외는 고정 문구로 바꾼다.
+ */
+const writeSettingsFailure = (ctx: RouteCtx, e: unknown): void => {
+  if (e instanceof SettingsFileCorruptError) {
+    writeJson(ctx.res, 500, { error: e.message });
+    return;
+  }
+  writeInternalError(ctx.res, ctx.pathname, e);
+};
 
 
 export const handleSetDefaultProfile = async (ctx: RouteCtx): Promise<void> => {
@@ -54,8 +66,7 @@ export const handleSetDefaultProfile = async (ctx: RouteCtx): Promise<void> => {
     setDefaultProfile(name);
     writeJson(res, 200, { ok: true, default: name });
   } catch (e) {
-    const m = e instanceof Error ? e.message : String(e);
-    writeJson(res, 500, { error: m });
+    writeSettingsFailure(ctx, e);
   }
   return;
 };
@@ -89,7 +100,7 @@ export const handleSetProfileColor = async (ctx: RouteCtx): Promise<void> => {
     }
     writeJson(res, 200, { ok: true, name, color: raw });
   } catch (e) {
-    writeJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+    writeSettingsFailure(ctx, e);
   }
   return;
 };
@@ -112,8 +123,7 @@ export const handleSetSuggestion = async (ctx: RouteCtx): Promise<void> => {
     setSuggestionEnabled(sbody.enabled);
     writeJson(res, 200, { ok: true, enabled: sbody.enabled });
   } catch (e) {
-    const m = e instanceof Error ? e.message : String(e);
-    writeJson(res, 500, { error: m });
+    writeSettingsFailure(ctx, e);
   }
   return;
 };
@@ -144,8 +154,7 @@ export const handleSetMemoryCap = async (ctx: RouteCtx): Promise<void> => {
     setMemoryIndexCapBytes(body.bytes);
     writeJson(res, 200, { ok: true, bytes: body.bytes });
   } catch (e) {
-    const m = e instanceof Error ? e.message : String(e);
-    writeJson(res, 500, { error: m });
+    writeSettingsFailure(ctx, e);
   }
   return;
 };
@@ -161,8 +170,7 @@ export const handleGetMemoryCap = async (ctx: RouteCtx): Promise<void> => {
       default: MEMORY_INDEX_CAP_BYTES,
     });
   } catch (e) {
-    const m = e instanceof Error ? e.message : String(e);
-    writeJson(res, 500, { error: m });
+    writeSettingsFailure(ctx, e);
   }
   return;
 };
@@ -190,8 +198,7 @@ const boolSettingSetter = (write: (enabled: boolean) => void, read: () => boolea
     write(body.enabled);
     writeJson(res, 200, { ok: true, enabled: read() });
   } catch (e) {
-    const m = e instanceof Error ? e.message : String(e);
-    writeJson(res, 500, { error: m });
+    writeSettingsFailure(ctx, e);
   }
   return;
 };
@@ -234,8 +241,7 @@ export const handleSetLocale = async (ctx: RouteCtx): Promise<void> => {
     bus?.publish({ type: "commands.changed", ts: Date.now(), payload: { reason: "locale" } });
     writeJson(res, 200, { ok: true, locale: want });
   } catch (e) {
-    const m = e instanceof Error ? e.message : String(e);
-    writeJson(res, 500, { error: m });
+    writeSettingsFailure(ctx, e);
   }
   return;
 };
@@ -266,8 +272,7 @@ export const handleSetTheme = async (ctx: RouteCtx): Promise<void> => {
     }
     writeJson(res, 200, { ok: true, ...changed });
   } catch (e) {
-    const m = e instanceof Error ? e.message : String(e);
-    writeJson(res, 500, { error: m });
+    writeSettingsFailure(ctx, e);
   }
   return;
 };
@@ -296,8 +301,7 @@ export const handleSetEgress = async (ctx: RouteCtx): Promise<void> => {
     setEgressChannels(channels);
     writeJson(res, 200, { ok: true, channels, available: [...known] });
   } catch (e) {
-    const m = e instanceof Error ? e.message : String(e);
-    writeJson(res, 500, { error: m });
+    writeSettingsFailure(ctx, e);
   }
   return;
 };
@@ -352,7 +356,7 @@ export const handleSetSessionProfile = async (ctx: RouteCtx): Promise<void> => {
         available: listSessionModelProfiles().profiles.map((p) => p.name),
       });
     } else {
-      writeJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+      writeSettingsFailure(ctx, e);
     }
   }
   return;
@@ -416,8 +420,7 @@ export const handleSetModuleEnabled = async (ctx: RouteCtx): Promise<void> => {
       ...(warning !== undefined ? { warning } : {}),
     });
   } catch (e) {
-    const m = e instanceof Error ? e.message : String(e);
-    writeJson(res, 500, { error: m });
+    writeSettingsFailure(ctx, e);
   }
   return;
 };
@@ -440,8 +443,7 @@ export const handleGetModelProfiles = async (ctx: RouteCtx): Promise<void> => {
       generatedAt: new Date().toISOString(),
     });
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    writeJson(res, 500, { error: msg });
+    writeSettingsFailure(ctx, e);
   }
   return;
 };
@@ -452,8 +454,7 @@ export const handleGetProviders = async (ctx: RouteCtx): Promise<void> => {
     const providers = await collectModules();
     writeJson(res, 200, providers);
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    writeJson(res, 500, { error: msg });
+    writeSettingsFailure(ctx, e);
   }
   return;
 };

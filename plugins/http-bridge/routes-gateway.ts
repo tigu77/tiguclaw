@@ -18,7 +18,7 @@ import { writeJson } from "../../src/core/net/write-json.js";
 import { runRegionA } from "../../src/core/llm-runtime/index.js";
 import { turnSpend } from "../../src/core/llm-runtime/turn-spend.js";
 import type { Attachment } from "../../src/channels/types.js";
-import { ingestAttachments } from "./attachments.js";
+import { AttachmentError, ingestAttachments } from "./attachments.js";
 import {
   type GatewayChatMessage,
   resolveGatewayRuntime,
@@ -28,9 +28,29 @@ import {
   flattenChatMessages,
   parseGatewayTools,
 } from "./gateway.js";
-import { BODY_LIMIT_ATTACHMENTS, readJsonBody, bodyErrorStatus } from "./http-body.js";
+import {
+  BODY_LIMIT_ATTACHMENTS,
+  INTERNAL_ERROR_TEXT,
+  readJsonBody,
+  bodyInputErrorStatus,
+  logInternalError,
+} from "./http-body.js";
 import { endpointPreview } from "./endpoint-preview.js";
 import { translate } from "../../src/core/i18n.js";
+
+/**
+ * 모델 호출이 **예상 밖으로** 실패했을 때 밖으로 나가는 유일한 문구 (2026-11-28, CodeQL #28 후속).
+ * ★502 JSON · 이미 200 으로 연 SSE 의 에러 프레임 · `gateway.call` 실패 이벤트가 **같은 문구**다 — 예외 원문엔
+ *  어댑터 내부 사정(경로·응답 본문)이 섞일 수 있고, 이 표면은 외부 앱에 열려 있다. 원인 진단은 내부 기록
+ *  (`llm.turn_error`·로그의 예외 이름)으로 한다. 정형 실패(`empty_completion`·`tool_choice_unsatisfied`)는 별개다.
+ */
+export const GATEWAY_MODEL_FAILURE_TEXT = "model call failed";
+
+/** 예상 밖 서버 쪽 실패(본문 읽기·첨부 저장 I/O) — OpenAI 규격(`error.message`)으로 500 + 고정 문구. */
+const writeGatewayInternalError = (res: RouteCtx["res"], where: string, e: unknown): void => {
+  logInternalError(where, e);
+  writeJson(res, 500, { error: { message: INTERNAL_ERROR_TEXT } });
+};
 
 
 /**
@@ -112,7 +132,13 @@ const serveGatewayChatReserved = async (
     // 비전(image_url data URI)이 오는 경로 — 채팅 첨부와 같은 ingest 캡을 지난다.
     body = await readJsonBody(req, BODY_LIMIT_ATTACHMENTS);
   } catch (e) {
-    writeJson(res, bodyErrorStatus(e), { error: { message: `invalid body: ${e instanceof Error ? e.message : String(e)}` } });
+    // 입력 오류(초과 413·형식 400)만 종전 안내를 싣는다. 그 밖(읽기 I/O)은 요청자 탓이 아니다 — 원문 없이 500.
+    const status = bodyInputErrorStatus(e);
+    if (status === undefined) {
+      writeGatewayInternalError(res, "gateway body read", e);
+      return;
+    }
+    writeJson(res, status, { error: { message: `invalid body: ${(e as Error).message}` } });
     return;
   }
   const messages = Array.isArray(body.messages)
@@ -135,9 +161,13 @@ const serveGatewayChatReserved = async (
       ctx.channelName,
     );
   } catch (e) {
-    writeJson(res, 400, {
-      error: { message: `image parse failed: ${e instanceof Error ? e.message : String(e)}` },
-    });
+    // 상한 위반(`AttachmentError`)은 요청자가 고칠 입력이라 종전 400 안내 그대로. 그 밖(저장 I/O — 원문에 홈 경로가
+    //  들어 있다)은 원문 없이 500.
+    if (!(e instanceof AttachmentError)) {
+      writeGatewayInternalError(res, "gateway image store", e);
+      return;
+    }
+    writeJson(res, 400, { error: { message: `image parse failed: ${e.message}` } });
     return;
   }
   // 강제 지정한 함수가 tools 목록에 없다 = 클라이언트 실수. 조용히 auto 로 돌지 않는다.
@@ -327,13 +357,13 @@ const serveGatewayChatReserved = async (
         ...(typeof out.model === "string" && out.model !== "" ? { servedBy: out.model } : {}),
       });
     } catch (e) {
-      const reason = e instanceof Error ? e.message : String(e);
-      res.write(`data: ${JSON.stringify({ error: { message: reason } })}\n\n`);
+      logInternalError("gateway model call", e);
+      res.write(`data: ${JSON.stringify({ error: { message: GATEWAY_MODEL_FAILURE_TEXT } })}\n\n`);
       // 실패도 남긴다 — 스트리밍은 200 으로 시작해 중간에 깨지므로 상태코드로는 안 보인다.
       publishGatewayCall("done", {
         ok: false,
         request: endpointPreview(runInput.text),
-        error: reason.slice(0, 300),
+        error: GATEWAY_MODEL_FAILURE_TEXT,
         elapsedMs: Date.now() - gwStartedAt,
       });
     } finally {
@@ -426,13 +456,13 @@ const serveGatewayChatReserved = async (
       ...(typeof out.model === "string" && out.model !== "" ? { servedBy: out.model } : {}),
     });
   } catch (e) {
-    const reason = e instanceof Error ? e.message : String(e);
-    writeJson(res, 502, { error: { message: reason } });
+    logInternalError("gateway model call", e);
+    writeJson(res, 502, { error: { message: GATEWAY_MODEL_FAILURE_TEXT } });
     // 실패도 남긴다 — 외부 표면의 건강은 성공만 봐선 안 보인다.
     publishGatewayCall("done", {
       ok: false,
       request: endpointPreview(runInput.text),
-      error: reason.slice(0, 300),
+      error: GATEWAY_MODEL_FAILURE_TEXT,
       elapsedMs: Date.now() - gwStartedAt,
     });
   }

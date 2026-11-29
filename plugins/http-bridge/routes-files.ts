@@ -16,7 +16,7 @@ import { writeJson } from "../../src/core/net/write-json.js";
 import { getPaths } from "../../src/core/paths.js";
 import { listProjects } from "../../src/store/projects.js";
 import { ATTACH_MAX_FILE_BYTES, AUDIO_EXT_BY_MIME, CONTENT_TYPE_BY_EXT, contentDispositionFor } from "./attachments.js";
-import { BODY_LIMIT_AUDIO, readJsonBody, bodyErrorStatus } from "./http-body.js";
+import { BODY_LIMIT_AUDIO, readJsonBody, bodyErrorStatus, writeInternalError } from "./http-body.js";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import nodePath from "node:path";
@@ -103,7 +103,14 @@ export const handlePluginIcon = async (ctx: RouteCtx): Promise<void> => {
 export const handleAttachmentServe = async (ctx: RouteCtx): Promise<void> => {
   const { res, pathname, url } = ctx;
   try {
-    const rel = decodeURIComponent(pathname.slice("/attachments/".length));
+    let rel: string;
+    try {
+      rel = decodeURIComponent(pathname.slice("/attachments/".length));
+    } catch {
+      // 잘못된 퍼센트 인코딩 — 기존 응답(500 «URI malformed»)을 고정 문구로 유지한다(2026-11-28, CodeQL #28).
+      writeJson(res, 500, { error: "URI malformed" });
+      return;
+    }
     const dir = getPaths().attachmentsDir;
     const abs = path.resolve(dir, rel);
     // ★**심링크를 풀고 다시 검사한다** (2026-08-17, 전체검토 C-L1 실증).
@@ -162,7 +169,7 @@ export const handleAttachmentServe = async (ctx: RouteCtx): Promise<void> => {
     });
     res.end(buf);
   } catch (e) {
-    writeJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+    writeInternalError(res, "/attachments", e);
   }
   return;
 };

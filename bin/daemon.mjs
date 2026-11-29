@@ -2973,14 +2973,25 @@ export const runUpdateCommand = async (c, cmd, io = {}) => {
   }
 
   // 옛 판 데몬이 띄운 자식: 옛 판 소비자는 배달이 끝나야 고정 기록을 지운다 — 비기를 기다리고, 끝까지 차 있으면 거절(데몬을 멈추지 않는다).
+  //  ★거절 기록은 남기지 않는다(record=false · §15 D2 #5 · 2026-11-28 §17 후속) — 옛 판 부모는 좌표 없는 요청(HTTP `/api/self-update` 등)에도
+  //  자기 환경을 통째로 넘기고, 그 환경엔 자기를 띄운 옛 CLI 의 이전 요청 좌표가 남아 있을 수 있다(옛 판 감독자·데몬 기동이 환경을 물려준다).
+  //  이번 요청 좌표인지 가릴 근거가 이 자식에겐 없다 — 기록하면 다른 대화로 갈 수 있다.
   if (oldParentChild) {
     const deadline = now() + UPDATE_SLOT_WAIT_MS;
     for (;;) {
       const st = slot(c.homeAbs);
       const left = deadline - now();
       // 마감 뒤에 본 «비어 있음» 은 진행 근거가 아니다(I2 #5).
-      //  사유도 관측한 만큼만 — 기한 안에 슬롯이 비었음을 확인하지 못했다(I3 #2).
-      if (left <= 0) return refuse(`could not confirm within ${UPDATE_SLOT_WAIT_MS / 1000} seconds that an earlier update's result had been delivered`);
+      //  사유도 관측한 만큼만 — 기한 안에 슬롯이 비었음을 확인하지 못했다(I3 #2). 슬롯에 기록이 있다는 것은 배달 여부를 말하지 않는다(§17).
+      if (left <= 0) {
+        const seen =
+          st === "occupied"
+            ? "an earlier update's result record is still in this home's result slot (whether it was delivered is not known); while it stays there, updates handed over by a daemon of an older version are refused the same way — such a daemon reads that slot only while it starts up"
+            : st === "empty"
+              ? "the last check found the slot free, but only as the time limit was reached"
+              : "the slot could not be checked";
+        return refuse(`could not confirm within ${UPDATE_SLOT_WAIT_MS / 1000} seconds that this home's update result slot was free: ${seen}`);
+      }
       if (st === "empty") break;
       await sleep(Math.min(250, left));
     }
@@ -3255,7 +3266,15 @@ export const runUpdate = (c, gate = {}) => {
   // ── §15 G2 — 실행권을 못 얻은 실행은 여기서 끝난다: git·정지·재시작·되돌리기 0 (로그·git 에 기대지 않는다 — I1 #2).
   //  위임받은 요청이면 그 좌표로 `not-started` 기록(옆 보존 — 고정 슬롯은 쥔 실행·앞선 기록의 자리다).
   if (gate.refused !== undefined) {
-    console.error(`update: ${gate.refused.reason} — this update was not started; nothing was changed.`);
+    // ★«아무것도 안 바뀌었다» 는 데몬이 띄우지 않은 실행(터미널)에서만 참이다 (2026-11-28 §17 후속). 데몬이 넘긴 실행이면(앵커 env 가 있다)
+    //  그 데몬은 넘기기 전에 받아 왔을 수 있다(0.88 도 pull 뒤 넘기고 거절에 되돌리지 않는다 — `src/core/self-update.ts` 거절 처리).
+    //  말하는 것은 **이 프로세스가 한 일**뿐이다 — 디스크 빌드·실행 판·다른 실행의 설치 여부는 여기서 조사하지 않는다(§17 후속 R1 #1).
+    console.error(
+      handoffAnchor === undefined
+        ? `update: ${gate.refused.reason} — this update was not started; nothing was changed.`
+        : `update: ${gate.refused.reason} — this update was not started: this process did not install, stop or restart anything. ` +
+            `The daemon that started it may already have fetched new code into the checkout${recordFrom !== null ? ` (it was at ${recordFrom} before)` : ""}.`,
+    );
     // 돌려주는 값(§16) = 놓인 곳 → 없으면 놓였는지 모르는 후보 → 둘 다 없을 때만 null(쓸기 대상에 기록이 없음이 확실) — 거절 보고의 `record`.
     /** @type {string | null} */
     let kept = null;

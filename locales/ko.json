@@ -1067,7 +1067,7 @@
   "srv.sessions.restored": "복원했습니다 — 목록에 다시 나옵니다.",
   "srv.sessions.unbound.one": "그 세션에 묶여 있던 대화방 {n}곳을 **기본 세션**으로 되돌렸습니다.",
   "srv.sessions.unbound.other": "그 세션에 묶여 있던 대화방 {n}곳을 **기본 세션**으로 되돌렸습니다.",
-  "srv.status.archivedMemories": "─ 내려둔 메모리: {total}건 (미열람 {unread} — 자가성장 제안 포함, 비서가 `search_memory` 로 봅니다)",
+  "srv.status.archivedMemories": "─ 보관 메모리: {total}건 (미열람 {unread}건)",
   "srv.status.backup.one": "─ {stale}백업: {ago} · {count}벌 ({mb}MB)",
   "srv.status.backup.other": "─ {stale}백업: {ago} · {count}벌 ({mb}MB)",
   "srv.status.backupNone": "─ ⚠️ 백업: 아직 없음",

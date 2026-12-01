@@ -104,27 +104,27 @@ import {
  * **알려진 상류 한계** — 우리 설정으로 못 고치는 실패에 그 사실을 붙인다 (2026-08-31).
  *
  * ★사고: `google` provider 로 도구를 쓰면 Gemini 가 400 을 준다 — 함수 호출 파트마다
- *  `thought_signature` 를 되돌려받아야 하는데, `@openai/agents`(0.17.0, 최신)의 **스트리밍**
- *  조립기가 그 벤더 확장 필드를 떨어뜨린다(**비스트리밍은 보존한다** — 같은 SDK 안의
- *  비대칭이다). 우리는 토큰 스트리밍이 필수라 늘 그 경로를 탄다.
- *  실측으로 갈랐다: 필드를 버리면 400, 되돌려주면 200.
+ *  `thought_signature` 를 되돌려받아야 한다. 당시 `@openai/agents`(0.17.0)의 **스트리밍**
+ *  조립기가 그 벤더 확장 필드를 떨어뜨렸다(실측: 버리면 400, 되돌려주면 200).
+ * ★2026-12-01 정정: 0.23.0 은 스트리밍에서도 그 값을 보존해 다음 요청에 싣는다(합성 응답 →
+ *  다음 요청 실행으로 확인 — `upstream-limits-are-current`). 그래서 해설은 **원인을 SDK 로
+ *  단정하지 않고** 오류가 말하는 사실만 옮긴다. 실제 공급자 요청의 성공은 확인하지 않았다.
  *
  * ★사용자에게 이 구분이 중요한 이유: 상류 원문만 보면 **자기 설정을 의심하게 된다.**
  *  실제로 이 결함을 진단하던 나 자신이 두 번 *"구조적 한계"* 로 오판했다. 모델명 오타나
- *  키 문제와 달리 **사용자가 할 수 있는 게 없다** — 그 말을 해줘야 한다.
+ *  키 문제가 아니라는 것을 말해줘야 한다 — 단, 확인하지 않은 원인은 말하지 않는다.
  *
  * ★**provider 이름으로 분기하지 않는다** — 오류의 *모양*으로 잡는다(위 두 분류와 같은 방식).
  *  벤더 확장을 요구하는 다른 provider 가 와도 같은 자리에 걸린다.
- * ★**이 목록은 부채다** — 업스트림이 고치면 거짓이 된다. 그래서 짝이 되는 회귀
- *  (`upstream-limits-are-current`)가 SDK 안의 비대칭이 사라지면 빨간불을 낸다.
+ * ★**이 목록은 부채다** — 사실이 바뀌면 거짓이 된다. 그래서 짝이 되는 회귀
+ *  (`upstream-limits-are-current`)가 해설과 설치된 SDK 의 실제 직렬화를 함께 본다.
  */
 const KNOWN_UPSTREAM_LIMITS: ReadonlyArray<{ match: RegExp; note: string }> = [
   {
     match: /thought_signature/,
     note:
-      "This provider **can't make tool calls** right now — the SDK we use drops a value the model " +
-      "attaches to function calls on the streaming path (an upstream issue; no setting fixes it). " +
-      "Conversations without tools work normally.",
+      "The provider reported a problem with the tool call's signature (`thought_signature`). " +
+      "It expects that signature in the follow-up request.",
   },
 ];
 

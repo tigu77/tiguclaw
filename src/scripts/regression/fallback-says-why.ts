@@ -19,7 +19,7 @@ import { srvEn } from "./_srv-text.js";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { errorDetail, fallbackReason } from "../../core/llm-runtime/index.js";
+import { errorDetail, fallbackReason, upstreamLimitNote } from "../../core/llm-runtime/index.js";
 import { redactSecrets } from "../../core/outbound-sanitize.js";
 import { assert, type Assertion, type RegressionCheck } from "./_framework.js";
 
@@ -58,10 +58,18 @@ export const check: RegressionCheck = {
       "context across turns. See https://ai.google.dev/gemini-api/docs/thinking for " +
       'details.","status":"INVALID_ARGUMENT","code":400}}' +
       " ".repeat(0);
-    const assembled = fallbackReason(errorDetail(new Error(upstream485)));
-    // ①해설이 **보인다** ②해설이 맨 앞이다 ③원문도 조금은 남는다 ④전체가 폭주하지 않는다
-    const noteVisible = assembled.startsWith("★ ") && /can't make tool calls/.test(assembled);
-    const bodyKept = /400/.test(assembled);
+    const detail = errorDetail(new Error(upstream485));
+    const assembled = fallbackReason(detail);
+    // ★비교 기준은 **제품이 지금 내는 해설**이다 — 고정 문구로 세면 해설이 바뀌어도(2026-12-01 정정)
+    //  옛 문구를 성공으로 센다. 해설이 비면 이 검사가 볼 것이 없으니 그 자체를 실패로 둔다.
+    const note = upstreamLimitNote(upstream485);
+    const countNote = (s: string): number => (note === "" ? 0 : s.split(`★ ${note}`).length - 1);
+    // ⓪제품 오류 안내(errorDetail)에 해설이 실린다 ①해설이 **보인다** ②맨 앞이다 ③원문 앞 200자가 그대로 남는다 ④폭주하지 않는다
+    const detailCarries = note !== "" && detail.includes(`★ ${note}`);
+    // ★원문 보존은 **정확히** 본다 — 해설 다음 줄이 상류 원문의 앞 200자(공백 정리)여야 한다. `/400/` 만 보면 상태 코드만 남겨도 통과한다.
+    const expectedBody = redactSecrets(upstream485).replace(/\s+/g, " ").trim().slice(0, 200);
+    const noteVisible = note !== "" && detailCarries && assembled === `★ ${note}\n${expectedBody}`;
+    const bodyKept = assembled.endsWith(`\n${expectedBody}`);
     const bounded = assembled.length < 600;
     // ★해설이 **두 번 들어가지 않는다** — `errorDetail` 을 두 번 지난 오류(감싸기)에서
     //  `replace` 는 첫 하나만 지웠다. 그 둘째가 본문 200자를 잡아먹는다.
@@ -70,7 +78,8 @@ export const check: RegressionCheck = {
     //   경계를 안 넘는 픽스처는 검사가 아니다.
     const short = "400 thought_signature missing";
     const doubled = fallbackReason(errorDetail(new Error(errorDetail(new Error(short)))));
-    const noDoubleNote = (doubled.match(/can't make tool calls/g) ?? []).length === 1;
+    // 짧은 본문이 두 번 감싸여도 결과는 «해설 한 번 + 원문» 그대로다.
+    const noDoubleNote = note !== "" && doubled === `★ ${note}\n${short}`;
     // ★**해설이 자르기보다 앞에 놓인다** (적대 검토 P1). 종전엔 해설이 본문 뒤에 붙고
     //  전체를 200자로 잘랐다 — 동기가 된 실측 오류가 **485자**라 해설이 통째로 잘려나갔다.
     //  즉 이 릴리스의 요점이 **정작 그 사례에서 안 보였다.** 자르는 건 상류 원문뿐이어야 한다.
@@ -97,7 +106,7 @@ export const check: RegressionCheck = {
         block !== "" && carries && fromAdapter && noteFirst && noDoubleNote,
         block === ""
           ? "★고지 블록을 못 찾음"
-          : `485자 오류 → ${assembled.length}자 · 첫머리="${assembled.slice(0, 24)}…" · 원문잔존=${String(bodyKept)} · 이중해설(짧은본문 ${short.length}자)=${(doubled.match(/can't make tool calls/g) ?? []).length}회`,
+          : `485자 오류 → ${assembled.length}자 · 첫머리="${assembled.slice(0, 24)}…" · 원문잔존=${String(bodyKept)} · 제품안내 해설=${String(detailCarries)} · 이중해설(짧은본문 ${short.length}자)=${countNote(doubled)}회`,
       ),
       assert(
         "★★그 사유가 **재액터를 지난다** — 상류 오류 본문엔 요청 헤더가 섞여 나올 수 있고, 이 문장은 화면과 기록으로 간다",

@@ -8,6 +8,18 @@
 
 ## [Unreleased]
 
+## [0.89.0] - 2026-12-01
+
+### 추가
+- macOS·Windows 에서 비서가 화면을 조작하는 중에 사용자가 키보드나 마우스를 쓰면, 비서는 다음 안전한 지점에서 멈추고 누르고 있던 키·버튼을 놓은 뒤 기다립니다. 중지 단추에 다음 확인까지 남은 시간이 표시되며, 기다리는 동안에는 확인만 하고 입력하거나 클릭하지 않습니다. 입력이 멎으면 남은 단계를 실행하지 않고 새 화면을 확인합니다. macOS 에서는 원격 접속 도구의 입력을 감지하지 못할 수 있습니다.
+- 이 대기에는 별도 시간 제한이 없습니다. 화면 조작을 중지하거나 작업이 끝나면 대기도 끝납니다. 같은 대화에 새 메시지를 보내면, 그 메시지가 처리 차례를 기다리는 중이어도 도착하는 즉시 대기가 끝납니다.
+- 대시보드의 computer-use 플러그인 설정에서 조작 표시 색을 고를 수 있습니다. 주황(기본)·파랑·초록·청록·보라·분홍·빨강 중에서 고르며, 바꾼 색은 다음에 표시가 뜰 때부터 적용됩니다.
+
+### 변경
+- 키보드로 화면 조작을 멈추려면 Shift+Esc 를 누르세요. Esc 하나로는 더 이상 멈추지 않으므로, 비서가 메뉴·대화상자를 닫으려고 보낸 Esc 에 조작이 멈추지 않습니다. 비서는 Shift+Esc 를 보낼 수 없습니다. Windows 에서 Chrome 이나 Edge 를 쓰는 중이면 브라우저 작업 관리자도 열릴 수 있습니다. macOS 원격 접속 중에 단축키가 작동하지 않으면 중지 단추나 `/stop` 을 쓰세요. 조작 표시가 보이지 않으면 대화에서 `/stop` 을 보내세요.
+- 중지 단추에 옅은 바깥 그림자를 넣어 흰 배경에서도 단추 경계가 보입니다.
+- OpenAI·OpenAI 호환 공급자에 쓰는 `@openai/agents` 를 0.23.0 으로 올렸습니다. 스트리밍 응답에 들어 있는 도구 호출 서명(`thought_signature`)을 다음 요청에 되돌려 보내며, 서명 오류 안내는 공급자가 다음 요청에 그 서명을 요구한다는 점만 설명합니다. 공급자가 이런 도구 호출을 실제로 받아들이는지는 확인하지 않았습니다.
+
 ## [0.88.1] - 2026-11-29
 
 ### 보안
@@ -2945,7 +2957,8 @@ First public release.
 - **HTTP bridge** — call the assistant from other local apps; data-driven custom endpoints and commands.
 - **Bilingual README** (English + 한국어) with step-by-step key/token guides and an uninstall guide.
 
-[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.88.1...HEAD
+[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.89.0...HEAD
+[0.89.0]: https://github.com/tigu77/tiguclaw/compare/v0.88.1...v0.89.0
 [0.88.1]: https://github.com/tigu77/tiguclaw/compare/v0.88.0...v0.88.1
 [0.88.0]: https://github.com/tigu77/tiguclaw/compare/v0.87.0...v0.88.0
 [0.87.0]: https://github.com/tigu77/tiguclaw/compare/v0.86.0...v0.87.0

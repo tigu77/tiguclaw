@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.89.0] - 2026-12-01
+
+### Added
+- On macOS and Windows, when you use the keyboard or mouse while the assistant is controlling the screen, it stops at the next safe point, releases any keys and buttons it was holding, and waits. The stop button shows when it will check again; while waiting, it only checks and doesn't type or click. Once your input stops, it takes a fresh screenshot instead of running the remaining steps. On macOS, input from remote-access tools may go undetected.
+- The wait has no separate time limit. It ends when you stop screen control or the task ends. A new message in the same conversation also ends it as soon as it arrives, even if the message is waiting its turn.
+- You can choose the color of the screen-control indicator in the computer-use plugin settings on the dashboard: orange (default), blue, green, teal, purple, pink, or red. The new color applies the next time the indicator appears.
+
+### Changed
+- To stop screen control from the keyboard, press Shift+Esc. Esc alone no longer stops it, so an Esc the assistant sends to close a menu or dialog no longer stops the action; the assistant can't send Shift+Esc. On Windows, the shortcut may also open the task manager in Chrome or Edge. If the shortcut doesn't work during remote access on macOS, use the stop button or `/stop`. If the indicator isn't visible, send `/stop` in the conversation.
+- The stop button now has a faint outer shadow, so its edge stays visible on white backgrounds.
+- Updated `@openai/agents`, used for OpenAI and OpenAI-compatible providers, to 0.23.0. Tool-call signatures (`thought_signature`) received in streaming responses are now sent back in the next request, and the signature error message now explains only that the provider expects the signature in that request. Whether a given provider accepts these tool calls hasn't been verified.
+
 ## [0.88.1] - 2026-11-29
 
 ### Security
@@ -1395,7 +1407,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries before 0.40.0 are available in Korean only — see [CHANGELOG.ko.md](CHANGELOG.ko.md).
 
-[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.88.1...HEAD
+[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.89.0...HEAD
+[0.89.0]: https://github.com/tigu77/tiguclaw/compare/v0.88.1...v0.89.0
 [0.88.1]: https://github.com/tigu77/tiguclaw/compare/v0.88.0...v0.88.1
 [0.88.0]: https://github.com/tigu77/tiguclaw/compare/v0.87.0...v0.88.0
 [0.87.0]: https://github.com/tigu77/tiguclaw/compare/v0.86.0...v0.87.0

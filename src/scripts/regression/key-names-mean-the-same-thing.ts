@@ -206,6 +206,89 @@ export const check: RegressionCheck = {
       ),
     );
 
+    // ── ★★겹쳐 누르기의 «같은 키» = 실행부 표의 같은 코드 (2026-11-30, `…-stop-combo.md` §6 한계 ①) ─────────────
+    //  `physicalKeyId` 는 손으로 적은 별칭이다 — 표에서 이름→코드를 뽑아 **같은 코드 ⇔ 같은 정체성** 을 양방향으로 잰다.
+    //  한쪽만 늘면(새 별칭을 표에만 넣음 → 이미 뗀 키 재해제 / 정체성만 넓힘 → 다른 키 동시 누름을 막음) 빨개진다.
+    //  ★Windows 의 배치 의존 글자(`VkKeyScan`)는 표가 없어 여기서 못 잰다 — `computer-use-steps-contract` 가 순수 사례로 본다.
+    const { physicalKeyId, MAC_KEY_CHARS } = await loadPluginModule<{ physicalKeyId: (k: string, p?: string) => string; MAC_KEY_CHARS: string }>(
+      "../../../plugins/computer-use/src/control.ts",
+    );
+    const codes = (src: string, open: string, close: string, re: RegExp): Map<string, string> => {
+      const s = src.indexOf(open);
+      const e = src.indexOf(close, s);
+      const out2 = new Map<string, string>();
+      if (s < 0 || e < 0) return out2;
+      const body = src.slice(s + open.length, e).split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
+      for (const hit of body.matchAll(re)) out2.set(hit[1] ?? hit[2] ?? "", (hit[3] ?? "").toLowerCase());
+      return out2;
+    };
+    const macRe = /(?:'([^']+)'|([A-Za-z][A-Za-z0-9]*))\s*:\s*(\d+)/g;
+    const winRe = /(?:'([^']+)'|([A-Za-z][A-Za-z0-9]*))\s*=\s*(0x[0-9A-Fa-f]+)/g;
+    const macKeys = codes(mac, "var K = {", "};", macRe);
+    const macMods = codes(mac, "var MODK = {", "}", macRe);
+    const winKeys = codes(win, "$VK=@{", "}", winRe);
+    const winMods = codes(win, "$MODVK=@{", "}", winRe);
+    // Windows 는 표보다 먼저 가로채 확장 플래그를 세우는 이름이 있다(`numenter`) — 같은 VK 라도 다른 키 이벤트다(독립 검토 R1).
+    //  코드는 실행 분기가 실제로 쏘는 VK 를 쓴다(표의 같은 이름 칸은 그 분기에선 안 읽힌다 — 독립 검토 R2).
+    //  (§7 v4: 풀이 `Res` 가 첫 입력 전에 `$v`·`$x`(확장 강제)를 정하고 발사는 그 풀이를 쓴다.)
+    const forcedExtVk = new Map([...win.matchAll(/-eq '([a-z0-9]+)'\)\{\$v=(0x[0-9A-Fa-f]+);\$x=\$true\}/g)].map((x) => [x[1] ?? "", (x[2] ?? "").toLowerCase()] as const));
+    const forcedExt = new Set(forcedExtVk.keys());
+    // ★눈이 살아 있나 — 계획기가 받는 이름(공통·Windows 전용·수식키)이 전부 코드와 함께 읽혀야 아래 대조가 공허하지 않다.
+    const { MODIFIERS } = await loadPluginModule<{ MODIFIERS: readonly string[] }>("../../../plugins/computer-use/src/control.ts");
+    const macCodeless = [...KEY_NAMES, ...MODIFIERS.filter((x) => x !== "win")].filter((k) => !macKeys.has(k) && !macMods.has(k));
+    const winCodeless = [...KEY_NAMES, ...winOnly, ...MODIFIERS].filter((k) => !winKeys.has(k) && !winMods.has(k));
+    out.push(
+      assert(
+        "★코드 파서의 눈 — 받는 이름이 전부 코드와 함께 읽히고, 표보다 먼저 가로채는 확장 키(`numenter`)도 읽힌다",
+        macCodeless.length === 0 && winCodeless.length === 0 && macMods.size === 4 && winMods.size === 5 && forcedExt.has("numenter"),
+        `맥 코드 없음: ${macCodeless.join(",") || "-"} · Windows 코드 없음: ${winCodeless.join(",") || "-"} · 수식 ${String(macMods.size)}/${String(winMods.size)} · 확장 강제: ${[...forcedExt].join(",") || "-"}`,
+      ),
+    );
+    // 맥 실행부가 키로 누르는 한 글자 = 표의 한 글자 항목(양방향) · 그 밖의 인쇄 가능 ASCII 는 붙여넣기 ⌘V = V 키.
+    const macTableChars = [...macKeys.keys()].filter((k) => k.length === 1).sort().join("");
+    // 붙여넣기(`uni()`)가 실제로 누르는 키코드 → 그 코드를 가진 표의 이름(독립 검토 R2 — 기대값을 손으로 박지 않는다).
+    const pasteCode = /function uni\(text\)\{[\s\S]*?CGEventCreateKeyboardEvent\(\$\(\), (\d+), true\)/.exec(mac)?.[1];
+    const pasteName = [...macKeys].find(([, c]) => c === pasteCode)?.[0];
+    const pasteWrong = [...Array(95).keys()].map((i) => String.fromCharCode(32 + i)).filter((ch) => {
+      const lower = ch.toLowerCase();
+      const want = macKeys.has(lower) ? lower : pasteName;
+      return physicalKeyId(ch, "darwin") !== want;
+    });
+    out.push(
+      assert(
+        "★★맥 한 글자 — `MAC_KEY_CHARS` = 실행부 표의 한 글자 항목, 표 밖 글자는 붙여넣기가 누르는 키(`uni()` 의 키코드)로 판정",
+        macTableChars === [...MAC_KEY_CHARS].sort().join("") && macTableChars.length >= 40 && pasteName !== undefined && pasteWrong.length === 0,
+        `표 ${macTableChars.length}자 · 목록 ${String(MAC_KEY_CHARS.length)}자 · 붙여넣기 키코드 ${String(pasteCode)}=${String(pasteName)} · 판정 어긋남: ${pasteWrong.map((c) => JSON.stringify(c)).join(",") || "없음"}`,
+      ),
+    );
+    for (const [plat, tbl] of [
+      // 맥은 일반 키·수식키가 같은 `CGEventCreateKeyboardEvent` 키코드 공간이다 — 같은 접두사로 견준다(독립 검토 R1).
+      ["darwin", new Map([...[...macKeys].map(([k, c]) => [k, `k${c}`] as const), ...[...macMods].map(([k, c]) => [k, `k${c}`] as const)])],
+      ["win32", new Map([
+        ...[...winKeys].map(([k, c]) => [k, forcedExtVk.has(k) ? `v${forcedExtVk.get(k) ?? ""}+ext` : `v${c}`] as const),
+        ...[...winMods].map(([k, c]) => [k, `v${c}`] as const),
+      ])],
+    ] as const) {
+      const names = [...tbl.keys()];
+      const bad: string[] = [];
+      let samePairs = 0;
+      for (let i = 0; i < names.length; i += 1)
+        for (let j = i + 1; j < names.length; j += 1) {
+          const a = names[i] ?? "";
+          const b = names[j] ?? "";
+          const sameCode = tbl.get(a) === tbl.get(b);
+          if (sameCode) samePairs += 1;
+          if (sameCode !== (physicalKeyId(a, plat) === physicalKeyId(b, plat))) bad.push(`${a}/${b}(코드 ${sameCode ? "같음" : "다름"})`);
+        }
+      out.push(
+        assert(
+          `★★${plat} 겹쳐 누르기의 «같은 키» = 실행부 표의 같은 코드(양방향) — 별칭을 놓치면 이미 뗀 키를 다시 떼고, 넓히면 다른 키 동시 누름을 막는다`,
+          names.length >= (plat === "darwin" ? 90 : 80) && samePairs >= 2 && bad.length === 0,
+          `이름 ${String(names.length)}개 · 같은 코드 쌍 ${String(samePairs)} · 어긋남: ${bad.join(",") || "없음"}`,
+        ),
+      );
+    }
+
     return out;
   },
 };

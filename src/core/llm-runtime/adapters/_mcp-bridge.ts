@@ -26,7 +26,8 @@ type CallToolResultContent = Awaited<ReturnType<MCPServer["callTool"]>>;
 
 // 무한 상한을 유한 수로 환산하는 **단일 판단** — 여기서 다시 만들면 한쪽만 늙는다.
 // (`worker-jobs` 는 어댑터를 정적 import 하지 않으므로 순환 없음.)
-import { asFiniteTimeoutMs } from "../../worker-jobs.js";
+import { asFiniteTimeoutMs, JOB_OWNING_TOOL_CALL_TIMEOUT_MS } from "../../worker-jobs.js";
+import { lifetimeToolsOf } from "../../mcp-registry.js";
 
 // MCP callTool 타임아웃 (2026-06-20, 본질 수정) — in-process bridge 라 네트워크 0,
 // 도구 *자체* 타임아웃(Bash execFile 120s/max 600s 등)이 진짜 경계다. MCP SDK 기본
@@ -75,6 +76,16 @@ export const adaptClaudeMcpServer = async (
     typeof callTimeoutMs === "number" && callTimeoutMs > 0
       ? asFiniteTimeoutMs(callTimeoutMs)
       : MCP_CALL_TIMEOUT_MS;
+  // ★**자기 수명을 가진 도구**는 잡 소유 천장을 받는다 (2026-11-30, 설계 `…-computer-use-yield-to-human.md` §16·§17). 위 불변식(바깥 ≥ 안쪽)의
+  //  도구별 적용이다 — 그 도구의 진짜 경계는 자기 종료 조건(사람의 중지·취소·턴 종료…)이라 11분 천장은 «바깥이 더 조임» 이 된다.
+  //  ★누가 정하나: 코어 등록부(`mcp-registry.ts` `lifetimeToolsOf` — 번들 플러그인만, 이 **인스턴스**에 묶임). 도구의 자기신고는 보지 않는다.
+  //  ★이 브리지의 기본 천장보다 조이지 않는다(`max`) — 설치자가 작업 수명을 짧게 둔 설치에서 그 도구만 더 일찍 잘리는 역전을 막는다.
+  const lifetimeTools = lifetimeToolsOf(config);
+  // 호출 옵션은 **한 곳에서** — 추적·일반 두 갈래가 같은 천장·신호를 쓴다(§17 R1-6).
+  const callOptions = (toolName: string, callSignal?: AbortSignal): { timeout: number; signal?: AbortSignal } => ({
+    timeout: lifetimeTools.has(toolName) ? Math.max(callTimeout, asFiniteTimeoutMs(JOB_OWNING_TOOL_CALL_TIMEOUT_MS())) : callTimeout,
+    ...(callSignal === undefined ? {} : { signal: callSignal }),
+  });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 
   const client = new Client(
@@ -122,7 +133,7 @@ export const adaptClaudeMcpServer = async (
       const res = await client.callTool(
         { name: toolName, arguments: args ?? {} },
         undefined,
-        { timeout: callTimeout, ...(callSignal === undefined ? {} : { signal: callSignal }) },
+        callOptions(toolName, callSignal),
       );
       return res.content as CallToolResultContent;
     }
@@ -136,7 +147,7 @@ export const adaptClaudeMcpServer = async (
     const p = client.callTool(
       { name: toolName, arguments: args ?? {} },
       undefined,
-      { timeout: callTimeout, ...(callSignal === undefined ? {} : { signal: callSignal }) },
+      callOptions(toolName, callSignal),
     );
     p.then(
       () => {

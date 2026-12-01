@@ -48,9 +48,11 @@ import {
   GLIDE_TICK_MS,
   keyDryEvents,
   postTimeoutMs,
+  yieldEnv,
   type LowEvent,
+  type YieldOpt,
 } from "./control.js";
-import { GLOW, watchIndicatorChild, type IndicatorHandle, type PillRect, type StopVia } from "./indicator.js";
+import { GLOW, SHADE, indicatorColorEnv, watchIndicatorChild, type IndicatorColor, type IndicatorHandle, type PillRect, type StopVia } from "./indicator.js";
 
 /**
  * 탐침 한 줄에서 **화면 사각형 목록**을 읽는다. 못 읽으면 `null` — «모른다» 이고,
@@ -740,6 +742,9 @@ const CONTROL_SCRIPT = [
   // ★**전면 창을 자식 «안» 에서 본다**(계약 1). 실측 0.030ms/회 — 따로 띄우면 64ms 라
   //  «매 step 마다» 가 원리적으로 불가능해진다.
   '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
+  // ★**마지막 입력 시각** — 양보 판정(2026-11-30 §8-1). 구조체는 C# 기본 배치(순차)라 `StructLayout` 를 적지 않는다(명령줄 예산).
+  "public struct LI { public uint s, t; }",
+  '[DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LI p);',
   "'@",
   "$SZ=[Runtime.InteropServices.Marshal]::SizeOf([type][TC.In+INPUT])",
   // ★★**빈 연습(dry run)** — `SendInput` 만 건너뛰고 **나머지는 전부 진짜로 돈다**
@@ -757,25 +762,37 @@ const CONTROL_SCRIPT = [
   // ★**«시도» 는 빈 연습에서도 센다** (2026-11-24, ⑤ Esc — 맥 `TRIED` 와 같은 뜻). `$FIRED` 는 빈 연습에서 늘 0 이라
   //  «멈춘 뒤 입력을 시도하지 않았다» 를 못 보인다. 빈 연습 `return` **앞**에서 센다(실 입력은 그대로 0).
   "$TRIED = 0",
-  "function Send($i){ $script:TRIED = $script:TRIED + 1; if($DRY){ return }; $script:FIRED = $script:FIRED + 1; [void][TC.In]::SendInput(1, @($i), $SZ) }",
+  // ★빈 연습의 **키 자취**(2026-11-30 §7 v4) — 키 입력의 VK(16진)·플래그를 순서대로 남겨 최종 줄 `keys` 로 낸다. `tried` 합계만으로는 Shift 를
+  //  **언제** 떼는지·어느 키인지 못 가른다(독립 검토). 실 입력에선 비어 있다.
+  "$TR=New-Object 'System.Collections.Generic.List[string]'",
+  "function Send($i){ if($YV -and !$HU -and (Hum)){$script:HU=1}; $script:LO=NE; $script:TRIED = $script:TRIED + 1; if($DRY){ if($i.type -eq 1){ $TR.Add(('{0:x}.{1}' -f $i.ki.wVk,$i.ki.dwFlags)) }; return }; $script:FIRED = $script:FIRED + 1; [void][TC.In]::SendInput(1, @($i), $SZ) }",
   // ★★**줄마다 flush 해야 도착한다** (2026-09-19 실측: 세 줄을 쓰고 SIGKILL 하면 flush 없이는
   //  **1/3**, `Out.Flush()` 를 붙이면 **3/3**). 없으면 「진행을 흘리고 있다」고 믿는데 실제로는
   //  안 온다 — 성능 문제가 아니라 **계약 3 의 성립 조건**이다.
   "function Emit($o){ [Console]::Out.WriteLine($o); [Console]::Out.Flush() }",
-  // ★**멈춤 요청 파일** (2026-11-24, ⑤ Esc — 맥 `POST_SCRIPT` 와 같은 규칙). 부모가 Esc 를 받으면 이 파일을 만든다.
+  // ★**멈춤 요청 파일** (2026-11-24, ⑤ Esc — 맥 `POST_SCRIPT` 와 같은 규칙). 부모가 사람의 중지(단추·중지 조합)를 받으면 이 파일을 만든다.
   //  실행부는 **키를 읽지 않는다**(감지는 표시 도우미 하나, 결정은 부모 한 곳). 단계 경계(`mark`)와 `wait` 도중에만 본다 —
   //  단계 **안**(글자별 유니코드·드래그 보간·클릭 down/up)에서 멈추면 버튼·수식키가 눌린 채 남는다. 빈 연습도 같은 코드가 진짜 파일을 본다.
   "$STOPF = [string]$env:TIGUCLAW_STOP_FILE",
   "function StopAsked(){ return (($STOPF -ne '') -and [IO.File]::Exists($STOPF)) }",
+  // ★★**사람이 쓰기 시작했나 — 양보 판정** (2026-11-30, 설계 `docs/decisions/2026-11-30-computer-use-yield-to-human.md` §8-1 — 맥 `POST_SCRIPT` 와 같은 식).
+  //  `TIGUCLAW_YIELD="ε,기준"`(epoch ms, 본 입력에만 — 그 밖은 빈 값 = 끔). 마지막 입력 L = 지금 − (GetTickCount 하위 32비트 − dwTime, 음수면 +2³² — 순환은 이 한 줄).
+  //  사람 = `L > 기준` 이고 `L > LO + ε`(LO = 마지막 발사 시도 시각). 발사구가 쏘기 직전마다 판정해 `$HU` 를 세우고(끈적), 멈춤은 안전 지점에서만.
+  //  ★명령줄 예산 때문에 빈 연습 시험 입력은 맥에만 있다 — Windows 의 판정식 실행 확인은 회사 인계(사람 입력)로.
+  "$YV=[string]$env:TIGUCLAW_YIELD;if($YV){$q=$YV.Split(',');$YE=[int64]$q[0];$YS=[int64]$q[1]}",
+  "function NE{[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}",
+  "function Hum{if(!$YV){return $false};$l=New-Object TC.In+LI;$l.s=8;[void][TC.In]::GetLastInputInfo([ref]$l);$d=([int64][Environment]::TickCount -band 4294967295)-$l.t;if($d -lt 0){$d+=4294967296};$L=(NE)-$d;$L -gt $YS -and $L -gt $LO+$YE}",
+  // 안전 지점의 멈춤 사유 — 사람의 중지(멈춤 요청 파일)가 먼저, 그다음 사람 입력. 없으면 빈 문자열.
+  "function Halt{if(StopAsked){'user-esc'}elseif($HU -or (Hum)){$script:HU=1;'user-active'}else{''}}",
   // `wait` 전용 — 기한(스톱워치)까지 ≤10ms 씩 자며 매번 멈춤을 본다. 멈춤이 없으면 **최소 ms** 를 지킨다(종전 `Start-Sleep ms` 한 번과 같은 하한).
   "function WaitOrStop($ms){",
   "  $sw = [Diagnostics.Stopwatch]::StartNew()",
   "  while($sw.ElapsedMilliseconds -lt $ms){",
-  "    if(StopAsked){ return $true }",
+  "    $h=Halt; if($h){ return $h }",
   "    $left = $ms - $sw.ElapsedMilliseconds",
   "    Start-Sleep -Milliseconds ([int][Math]::Max(1, [Math]::Min(10, $left)))",
   "  }",
-  "  return $false",
+  "  return ''",
   "}",
   "$CUR = -1; $STOP = $null",
   // 미끄러짐 박자 — `control.ts` 의 상수 하나(맥과 공유). 코드 상수라 스크립트에 박는다.
@@ -844,12 +861,13 @@ const CONTROL_SCRIPT = [
   //  ★`click hold:["shift"]` 는 되고 `shift+left` 는 안 됐다는 감별이 여기를 가리켰다.
   // 확장 키 — 탐색키 + 숫자패드 나눗셈·NumLock·메뉴키·미디어·브라우저 키(스캔코드 유도가 다른 키를 가리키지 않게).
   "$EXTVK=@(0x21,0x22,0x23,0x24,0x25,0x26,0x27,0x28,0x2D,0x2E,0x6F,0x90,0x5D,0xA6,0xA7,0xA8,0xA9,0xAA,0xAB,0xAC,0xAD,0xAE,0xAF,0xB0,0xB1,0xB2,0xB3)",
-  "function KeyVk($vk,$down,$forceExt=$false){",
+  // `$xt` 는 풀이(`Res`)가 정한 확장 여부 그대로 — 확장 판정은 그 한 곳(§7 v4). ★이름을 `$ext` 로 두면 PowerShell 은 대소문자를 안 가려 상수 `$EXT` 를 가린다.
+  "function KeyVk($vk,$down,$xt){",
   "  $i = New-Object TC.In+INPUT; $i.type = 1",
   "  $k = New-Object TC.In+KEYBDINPUT",
   "  $k.wVk = [uint16]$vk; $k.wScan = 0",
   "  $f = if($down){0}else{$KEYUP}",
-  "  if($forceExt -or ($EXTVK -contains [int]$vk)){ $f = $f -bor $EXT }",
+  "  if($xt){ $f = $f -bor $EXT }",
   "  $k.dwFlags = [uint32]$f",
   "  $i.ki = $k; Send $i",
   "}",
@@ -865,44 +883,68 @@ const CONTROL_SCRIPT = [
   "    }",
   "  }",
   "}",
-  // ★지금 눌러둔 수식키 — 아래 «유니코드로 새지 않게» 판정에 쓴다.
+  // ★지금 눌러둔 **명시** 수식키 — 아래 «배치 밖 글자를 유니코드로 새지 않게» 판정에만 쓴다(Shift 는 첫 입력 전 판정의 소유권이 맡는다).
   "$HELD=New-Object 'System.Collections.Generic.List[string]'",
-  "function KeyName($name,$down){",
-  "  $n = [string]$name",
-  "  if($MODVK.ContainsKey($n)){",
-  "    KeyVk $MODVK[$n] $down",
-  "    if($down){ [void]$HELD.Add($n) } else { [void]$HELD.Remove($n) }",
-  "    return",
+  // ★★**키 이름 → 물리 키 풀이 `Res`** (2026-11-30 §7 v4) — 열마다 **첫 입력 전에** 풀고(아래 판정), 발사는 같은 풀이를 쓴다(캐시 — 같은 프로세스 안).
+  //  종전엔 발사 **도중** 글자마다 `VkKeyScan` 을 불렀고 부모는 배치를 몰라, v3 는 «영문 밖 글자는 아무 키일 수 있다» 로 `a+1`·`num1+1` 까지 막았다.
+  //  순서는 종전 `KeyName` 그대로: 수식키 표 → `numenter`(VK_RETURN+확장 — 같은 VK 라 표가 아니라 여기서 가른다) → 이름 표 → 긴 이름은 던짐 → 한 글자 `VkKeyScan`.
+  //  ★★**글자 키는 «진짜 키»로 누른다** (2026-09-17 실기) — 유니코드 주입은 배치도 수식키도 안 타서 `ctrl+a` 가 «a» 삽입이 됐다.
+  //   `VkKeyScan` 이 **현재 배치**에서 키코드(하위 바이트)와 Shift 필요(상위 bit0)를 준다. 없으면(`-1`) `$null` = 이 배치에 키가 없는 글자(유니코드로 넣는다).
+  //  돌려주는 것: `v`(VK)·`x`(확장 — 판정은 여기 한 곳, `KeyVk` 는 받은 값을 쓴다)·`id`(물리 키 = VK/확장)·`k`(Shift 소유 — 1 명시 shift · 2 Shift 필요 글자 · 0 무관,
+  //   정상 열과 정리 열이 **같은 값**을 읽는다).
+  //  ★사전은 **대소문자 구분**이다 — PowerShell `@{}` 는 대소문자를 무시해 `a`·`A` 가 한 칸이 된다(Shift 비트가 다르다).
+  "$RES=New-Object 'System.Collections.Generic.Dictionary[string,object]'",
+  "function Res($n){",
+  " if($RES.ContainsKey($n)){return $RES[$n]}",
+  " $v=-1;$x=$false;$s=$false;$l=$n.ToLower();$m=$MODVK.ContainsKey($n)",
+  " if($m){$v=$MODVK[$n]}elseif($l -eq 'numenter'){$v=0x0D;$x=$true}elseif($VK.ContainsKey($l)){$v=$VK[$l]}elseif($n.Length -ne 1){throw ('알 수 없는 키 이름: '+$n)}",
+  " else{$c=[int][TC.In]::VkKeyScan([char]$n);if($c -ne -1){$v=$c -band 255;$s=(($c -shr 8) -band 1) -eq 1}}",
+  " $r=$null;if($v -ge 0){$v=[int]$v;$x=$x -or ($EXTVK -contains $v);$r=@{v=$v;x=$x;id=\"$v/$x\";k=$(if($m){[int]($v -eq 16)}elseif($s){2}else{0})}}",
+  " $RES[$n]=$r;return $r}",
+  "$evs=ConvertFrom-Json $env:TIGUCLAW_EVENTS;$ITEMS=@($evs).Count",
+  // ★★**첫 입력 전 판정** (2026-11-30 §7 v4) — `SendInput` 을 한 번도 부르기 전에 열 전체를 지금 배치로 풀어 본다.
+  //  ①**같은 물리 키를 겹쳐 누르면 거절**: 키는 눌림/뗌 둘뿐이라 겹치면 첫 뗌에 이미 떨어지고 중지·정리 때 이미 뗀 키에 keyup 이 간다(§6).
+  //   부모는 배치와 무관한 별칭·같은 이름만 막고, 서로 다른 글자(`;`/`:`·`x`/`X`·`q`/`@`)와 이름 키+글자는 여기서 가른다.
+  //   거절이면 `{"refused":…}` 한 줄을 내고 발사 루프를 건너뛴다(`items` 는 받은 수 그대로 · `fired`·`tried` 0 = 입력 0).
+  //  ②**Shift 소유권**: 물리 Shift = «명시 shift(`$SX`) 또는 Shift 필요 글자(`$OWN`)가 하나라도 눌림». 0→1 에서만 누르고 1→0 에서만 뗀다.
+  //   Shift 필요 글자는 **명시 shift 와 무관하게 언제나 소유자**다 — 그래야 장부의 같은 이름(`A`)이 같은 물리 상태를 뜻한다(정리 열 `keyup A` 가
+  //   Shift 를 떼야 하나를 이름만으로 안다 — 독립 검토 R1). 그래서 `shift↓ A↓ shift↑ A↑` 의 Shift 는 `A↑` 뒤에 한 번 떨어진다.
+  //   종전엔 down/up 에서 따로 계산해 `shift↓ A↓ shift↑ A↑`·`A↓ shift↓ shift↑ A↑`·`A↓ B↓ A↑ B↑` 이 **이미 뗀 Shift 를 한 번 더 뗐다**.
+  //  ③**정리 열**(앞 호출이 남긴 키를 떼는 새 프로세스): 열에서 처음 나오는 것이 `keyup` 인 키는 눌린 채로 시작한다(같은 규칙으로 소유자).
+  //   ★정리 프로세스는 이름을 **다시** 푼다 — 두 호출 사이에 배치가 바뀌면 같은 풀이라고 보장하지 않는다.
+  //  키마다 낼 `KeyVk` 인자 목록을 큐(`$KQ`)에 넣고 발사(`KeyName`)는 그것만 쏜다 — **판정 풀이 = 발사 풀이**.
+  "$KQ=New-Object 'System.Collections.Generic.Queue[object]';$DOWN=New-Object 'System.Collections.Generic.Dictionary[string,string]'",
+  "$OWN=New-Object 'System.Collections.Generic.List[string]';$F=New-Object 'System.Collections.Generic.Dictionary[string,string]';$SX=$false;$REF=$null;$si=-1",
+  "foreach($e in $evs){if(($e.t -eq 'keydown' -or $e.t -eq 'keyup') -and !$F.ContainsKey($e.key)){$F[$e.key]=$e.t}}",
+  "foreach($k in @($F.Keys)){if($F[$k] -eq 'keyup'){$r=Res $k;if($r){$DOWN[$r.id]=$k;if($r.k -eq 1){$SX=$true}elseif($r.k -eq 2){$OWN.Add($k)}}}}",
+  "foreach($e in $evs){",
+  " if($e.t -eq 'mark'){$si=$e.i;continue}",
+  " if($e.t -ne 'keydown' -and $e.t -ne 'keyup'){continue}",
+  " $n=[string]$e.key;$d=$e.t -eq 'keydown';$r=Res $n;$o=New-Object 'System.Collections.Generic.List[object]'",
+  " if($r){",
+  "  $h=$r.k -eq 1;$on=$SX -or $OWN.Count -gt 0",
+  "  if($d){",
+  "   if($DOWN.ContainsKey($r.id)){$REF='{\"refused\":\"key-already-down\",\"i\":'+$si+',\"key\":'+(ConvertTo-Json -Compress $n)+',\"held\":'+(ConvertTo-Json -Compress $DOWN[$r.id])+'}';break}",
+  "   $DOWN[$r.id]=$n;if($h){$SX=$true}elseif($r.k -eq 2){$OWN.Add($n)}",
+  "   if(!$on -and $r.k){$o.Add(@(16,$true,$false))};if(!$h){$o.Add(@($r.v,$true,$r.x))}",
+  "  }else{",
+  "   [void]$DOWN.Remove($r.id);if($h){$SX=$false}else{$o.Add(@($r.v,$false,$r.x));[void]$OWN.Remove($n)}",
+  "   if($on -and !$SX -and $OWN.Count -eq 0){$o.Add(@(16,$false,$false))}",
   "  }",
-  // 숫자패드 Enter = VK_RETURN + 확장 플래그(같은 VK 라 표가 아니라 여기서 가른다).
-  "  if($n.ToLower() -eq 'numenter'){ KeyVk 0x0D $down $true; return }",
-  "  if($VK.ContainsKey($n.ToLower())){ KeyVk $VK[$n.ToLower()] $down; return }",
-  "  if($n.Length -ne 1){ throw ('알 수 없는 키 이름: ' + $n) }",
-  // ★★**글자 키는 «진짜 키»로 누른다** (2026-09-17 실기로 확정).
-  //
-  //  종전엔 표에 없는 한 글자를 **유니코드 주입**으로 보냈다. 그런데 `KEYEVENTF_UNICODE`
-  //  는 자판 배치도 **수식키 상태도 타지 않는다** — 앱은 «글자 a 가 들어왔다» 만 받는다.
-  //  그래서 `ctrl+a` 가 *Ctrl 은 눌린 채로 «a» 한 글자 삽입*이 됐고, **함수는 성공을
-  //  반환했다.** 「보냈다 ≠ 됐다」가 가장 아프게 드러난 자리다.
-  //
-  //  ★`VkKeyScan` 이 **현재 자판 배치**에서 그 글자의 키코드와 shift 필요 여부를 준다 —
-  //   표를 손으로 늘리는 길(배치마다 틀린다)을 안 간다.
-  "  $sc = [int][TC.In]::VkKeyScan([char]$n)",
-  "  if($sc -ne -1){",
-  // 상위 바이트 bit0 = shift 가 필요하다는 뜻(대문자·기호). 이미 눌러뒀으면 또 안 누른다.
-  "    $needShift = ((($sc -shr 8) -band 1) -eq 1) -and (-not $HELD.Contains('shift'))",
-  "    if($needShift -and $down){ KeyVk $MODVK['shift'] $true }",
-  "    KeyVk ($sc -band 0xFF) $down",
-  "    if($needShift -and (-not $down)){ KeyVk $MODVK['shift'] $false }",
-  "    return",
-  "  }",
-  // ★이 배치에 없는 글자(한글 등). 유니코드로 «넣을» 수는 있지만, **수식키를 눌러둔
-  //  채로면 그건 «눌렀다» 가 아니라 «글자를 넣었다» 다** — 조용히 딴 일을 하느니 던진다.
-  "  if($HELD.Count -gt 0){ throw ('이 자판 배치에서 «' + $n + '» 는 키로 누를 수 없습니다 — 수식키(' + ($HELD -join '+') + ')와 함께 쓸 수 없습니다. 글자를 넣는 것이 목적이면 steps 의 type 원소를 쓰세요.') }",
-  "  if(-not $down){ return }",
-  "  Uni $n",
+  " }",
+  " $KQ.Enqueue($o)",
   "}",
-  "$evs = ConvertFrom-Json $env:TIGUCLAW_EVENTS",
+  "if($REF){Emit $REF;$evs=@()}",
+  // 발사 — 판정이 정한 동작만 쏜다. 배치 밖 글자(풀이 `$null`)는 종전 그대로: 명시 수식키를 누른 채면 던지고(이 배치에 키가 없다 — 수식키와
+  //  함께면 «눌렀다» 가 아니라 «글자를 넣었다» 가 된다), down 에서만 유니코드로 넣는다.
+  "function KeyName($n,$d){",
+  " $o=$KQ.Dequeue()",
+  " if($MODVK.ContainsKey($n)){if($d){[void]$HELD.Add($n)}else{[void]$HELD.Remove($n)}}",
+  " if($null -eq (Res $n)){",
+  "  if($HELD.Count -gt 0){ throw ('이 자판 배치에서 «' + $n + '» 는 키로 누를 수 없습니다 — 수식키(' + ($HELD -join '+') + ')와 함께 쓸 수 없습니다. 글자를 넣는 것이 목적이면 steps 의 type 원소를 쓰세요.') }",
+  "  if($d){Uni $n};return}",
+  " foreach($k in $o){KeyVk $k[0] $k[1] $k[2]}",
+  "}",
   "$last = $null",
   "foreach($e in $evs){",
   "  if($e.t -eq 'mousemove'){ Mouse $e.x $e.y 0 0; $last=@($e.x,$e.y) }",
@@ -927,24 +969,24 @@ const CONTROL_SCRIPT = [
   "  elseif($e.t -eq 'keyup'){ KeyName $e.key $false }",
   // ★입력이 아닌 원소는 **12ms 지연을 안 태운다** — 64개 열이면 0.77초가 그냥 샌다.
   // 단계 경계 — 멈춤 요청이면 이 단계는 **시작 전**이다(«미실행» 이 정확하다).
-  "  elseif($e.t -eq 'mark'){ if(StopAsked){ $STOP = '{\"stopped\":' + [int]$e.i + ',\"why\":\"user-esc\",\"saw\":\"\"}'; break }; $CUR = [int]$e.i; Emit('{\"step\":' + [int]$e.i + '}'); continue }",
+  "  elseif($e.t -eq 'mark'){ $h=Halt; if($h){ $STOP = '{\"stopped\":' + [int]$e.i + ',\"why\":\"' + $h + '\",\"saw\":\"\"}'; break }; $CUR = [int]$e.i; Emit('{\"step\":' + [int]$e.i + '}'); continue }",
   // `wait` 도중 멈춤 — 그 `wait` 단계는 다 못 기다렸으므로 그 단계부터 «미실행» 이다.
-  "  elseif($e.t -eq 'wait'){ if(WaitOrStop ([int]$e.ms)){ $STOP = '{\"stopped\":' + $CUR + ',\"why\":\"user-esc\",\"saw\":\"\"}'; break }; continue }",
+  "  elseif($e.t -eq 'wait'){ $h=WaitOrStop ([int]$e.ms); if($h){ $STOP = '{\"stopped\":' + $CUR + ',\"why\":\"' + $h + '\",\"saw\":\"\"}'; break }; continue }",
   // ★**미끄러짐** (맥과 같은 규칙, 0.1초 후보): 길이는 경과 시간(Stopwatch)으로 · ease-out 3차(목표 직전 감속) · 눌린 것 없음 ·
   //  도중·끝 멈춤 = 이 단계 «미실행». `Start-Sleep` 이 타이머 해상도로 더 쉬어도 길이는 시간이 정한다(점만 성겨진다).
   "  elseif($e.t -eq 'glide'){",
   "    $c0 = [System.Windows.Forms.Cursor]::Position",
   "    $gdx = [double]$e.x - $c0.X; $gdy = [double]$e.y - $c0.Y; $gd = [Math]::Sqrt($gdx * $gdx + $gdy * $gdy)",
   "    $gT = 0.0; if($gd -gt 0){ $gT = [Math]::Min([double]$GLIDE_MAX, $GLIDE_MIN + $gd * $GLIDE_PER_PX) }",
-  "    $gu = 0.0; if($gT -le 0){ $gu = 1.0 }; $gstop = $false; $gsw = [Diagnostics.Stopwatch]::StartNew()",
+  "    $gu = 0.0; if($gT -le 0){ $gu = 1.0 }; $gstop = ''; $gsw = [Diagnostics.Stopwatch]::StartNew()",
   "    while($gu -lt 1){",
-  "      if(StopAsked){ $gstop = $true; break }",
+  "      $gstop=Halt; if($gstop){ break }",
   "      Start-Sleep -Milliseconds $GLIDE_TICK",
   "      $gu = [Math]::Min(1.0, $gsw.Elapsed.TotalMilliseconds / $gT); $gs = 1 - (1 - $gu) * (1 - $gu) * (1 - $gu)",
   "      Mouse ([int][Math]::Round($c0.X + $gdx * $gs)) ([int][Math]::Round($c0.Y + $gdy * $gs)) 0 0",
   "    }",
-  "    if((-not $gstop) -and (StopAsked)){ $gstop = $true }",
-  "    if($gstop){ $STOP = '{\"stopped\":' + $CUR + ',\"why\":\"user-esc\",\"saw\":\"\"}'; break }",
+  "    if(-not $gstop){ $gstop=Halt }",
+  "    if($gstop){ $STOP = '{\"stopped\":' + $CUR + ',\"why\":\"' + $gstop + '\",\"saw\":\"\"}'; break }",
   "    continue",
   "  }",
   "  elseif($e.t -eq 'guard'){",
@@ -966,8 +1008,12 @@ const CONTROL_SCRIPT = [
   //  (한 항목이 여러 번 쏘기도 하고, 빈 연습이면 0이다).
   //  `ConvertFrom-Json` 은 원소가 하나면 배열이 아니라 객체를 준다 — `@()` 로 감싸 센다.
   "if($null -ne $STOP){ Emit($STOP) }",
-  "Emit('{\"items\":' + @($evs).Count + ',\"fired\":' + $FIRED + ',\"tried\":' + $TRIED + ',\"stopped\":' + $(if($null -ne $STOP){$STOP}else{'null'}) + '}')",
-].join("\n");
+  // ★열 끝도 안전 지점이다(§9-2) — 멈춤·거절 없이 끝났는데 끝 무렵 사람 입력을 봤으면 알린다(단계 상태는 그대로 «완료»).
+  "$BZ=0;if(($null -eq $STOP) -and !$REF -and $YV -and ($HU -or (Hum))){$BZ=1;Emit '{\"busy\":1}'}",
+  "Emit('{\"items\":' + $ITEMS + ',\"fired\":' + $FIRED + ',\"tried\":' + $TRIED + ',\"keys\":\"' + ($TR -join ' ') + '\",\"stopped\":' + $(if($null -ne $STOP){$STOP}else{'null'}) + ',\"busy\":' + $BZ + '}')",
+  // ★줄 앞 들여쓰기는 **보내지 않는다**(2026-11-30 §3-1) — PowerShell 에선 뜻이 없고 `-EncodedCommand` 는 1자 ≈ 2.67자라, 양보 판정을 더해도
+  //  명령줄 예산(31,500 — 회귀)을 지키려는 같은 기능의 압축이다. 여기 문자열 리터럴이 줄을 넘어 이어지는 곳은 없다(here-string 닫는 `'@` 는 원래 줄 첫머리).
+].map((l) => l.trimStart()).join("\n");
 
 /**
  * **조작 프리플라이트** — Windows 엔 mac 의 «손쉬운 사용» 같은 **동의 스위치가 없다.**
@@ -1010,8 +1056,11 @@ const IDLE_SCRIPT = [
   "'@",
   "$l = New-Object TC.Idle+LASTINPUTINFO",
   "$l.cbSize = [uint32][Runtime.InteropServices.Marshal]::SizeOf([type][TC.Idle+LASTINPUTINFO])",
-  "[void][TC.Idle]::GetLastInputInfo([ref]$l)",
-  "[Console]::Out.WriteLine('{\"s\":' + ([math]::Round((([TC.Idle]::GetTickCount() - $l.dwTime) / 1000.0), 3)) + '}')",
+  // ★조회 실패를 «유휴» 로 읽지 않는다(2026-11-30 양보 구현 R1) — 실패면 `dwTime` 이 0 그대로라 «부팅 뒤 내내 유휴» 가 된다. `null` 을 내면 부모가
+  //  «모름 = 쓰는 중» 으로 읽는다. 틱 차는 32비트 순환을 실행부(`CONTROL_SCRIPT` 의 `Hum`)와 같은 식으로 맞춘다(음수면 +2³²).
+  "if(-not [TC.Idle]::GetLastInputInfo([ref]$l)){ [Console]::Out.WriteLine('{\"s\":null}'); return }",
+  "$d = [int64][TC.Idle]::GetTickCount() - [int64]$l.dwTime; if($d -lt 0){ $d += 4294967296 }",
+  "[Console]::Out.WriteLine('{\"s\":' + ([math]::Round(($d / 1000.0), 3)) + '}')",
 ].join("\n");
 
 export const idleSeconds = async (onFailure?: (diagnostic: string) => void): Promise<number | null> => {
@@ -1051,14 +1100,16 @@ export const idleSeconds = async (onFailure?: (diagnostic: string) => void): Pro
  * 조작 스크립트에 넘기는 env — **한 곳**(순수). `TIGUCLAW_DRY`·`TIGUCLAW_STOP_FILE` 은 **언제나 명시**한다(없으면 `"0"`·빈 문자열) —
  * 자식은 `process.env` 를 물려받으므로 어디선가 켜져 있으면 진짜 조작이 조용히 아무것도 안 하거나 엉뚱한 파일에 멈춘다.
  */
-export const controlEnv = (events: readonly LowEvent[], dry: boolean, stopFile?: string): Record<string, string> => ({
+export const controlEnv = (events: readonly LowEvent[], dry: boolean, stopFile?: string, yieldOpt?: YieldOpt): Record<string, string> => ({
   TIGUCLAW_EVENTS: JSON.stringify(events),
   TIGUCLAW_DRY: dry ? "1" : "0",
   TIGUCLAW_STOP_FILE: stopFile ?? "",
+  // 양보 판정(2026-11-30 §9-6) — 본 입력의 `yield` 가 있을 때만 값, 그 밖은 빈 값(끔)을 **명시**한다.
+  TIGUCLAW_YIELD: yieldEnv(yieldOpt),
 });
 
-const runControl = (events: readonly LowEvent[], dry: boolean, signal?: AbortSignal, stopFile?: string): Promise<RunOk | RunFail> =>
-  runScript(CONTROL_SCRIPT, controlEnv(events, dry, stopFile), postTimeoutMs(events, CHILD_TIMEOUT_MS), signal);
+const runControl = (events: readonly LowEvent[], dry: boolean, signal?: AbortSignal, stopFile?: string, yieldOpt?: YieldOpt): Promise<RunOk | RunFail> =>
+  runScript(CONTROL_SCRIPT, controlEnv(events, dry, stopFile, yieldOpt), postTimeoutMs(events, CHILD_TIMEOUT_MS), signal);
 
 /**
  * 조작 자식을 **흘려 읽으며** 띄울 인자 — 제품과 같은 스크립트·인자·env(2026-11-24). Windows 회귀가 진행 줄(`{"step":i}`)을 본 뒤
@@ -1075,10 +1126,10 @@ export const post = async (
   events: readonly LowEvent[],
   signal?: AbortSignal,
   /**
-   * `stopFile` = Esc 의 멈춤 요청 파일(있으면 실행부가 단계 경계·`wait` 도중에 본다 — 2026-11-24, ⑤ Windows) ·
+   * `stopFile` = 사람의 중지(단추·중지 조합)의 멈춤 요청 파일(있으면 실행부가 단계 경계·`wait` 도중에 본다 — 2026-11-24, ⑤ Windows) ·
    * `dry` = 빈 연습(입력 0) — 검사가 제품 `post` 를 지나 env 전달까지 같이 재게 한다(맥 `post` 와 같은 모양).
    */
-  opts?: { stopFile?: string; dry?: boolean },
+  opts?: { stopFile?: string; dry?: boolean; yield?: YieldOpt },
 ): Promise<
   | {
       ok: true;
@@ -1099,7 +1150,7 @@ export const post = async (
 > => {
   if (events.length === 0) return { ok: true, fired: 0, stdout: "" };
   // ★`TIGUCLAW_DRY` 를 **명시적으로 끈다**(`controlEnv`) — 켜는 쪽이 아니라 **끄는 쪽**을 못 박는다.
-  const r = await runControl(events, opts?.dry === true, signal, opts?.stopFile);
+  const r = await runControl(events, opts?.dry === true, signal, opts?.stopFile, opts?.yield);
   if (!r.ok) return r;
   try {
     const v = JSON.parse(r.stdout.trim().split("\n").pop() ?? "") as { fired?: number };
@@ -1239,9 +1290,11 @@ export const frontWindow = async (): Promise<string | null> => {
  *  (맥 `GLOW_JS` 와 같은 값 한 곳 — 값이 바뀌면 소스 해시가 바뀌어 exe 도 새로 만든다).
  *
  * ★하는 일 넷(맥 `INDICATOR_SCRIPT` 와 같다): ①화면마다 가장자리 주황 빛(가운데 투명 — 픽셀 알파 창 `UpdateLayeredWindow`, 아래 `ShowGlow`) ②주 화면 위쪽 **중지 단추**(누르면 `{"stop":1}`)
- *  ③**실제 커서** 둘레 고리(가짜 포인터 없음 · 버튼이 눌린 동안 굵게 번쩍임) ④Esc 감시 — `GetAsyncKeyState(VK_ESCAPE)` 최상위 비트의
- *  위→아래 엣지면 `{"esc":1}` 한 줄. **묻는 키는 Esc 하나뿐**이다(훅·원시 입력·키보드 상태 배열 없음 — 키를 모으지 않는다).
- *  누른 Esc 는 삼키지 않는다. 표시는 Esc 를 안내하지 않는다(감지 보장이 없다 — 맥 `INDICATOR_SCRIPT` 주석·설계 §11).
+ *  ③**실제 커서** 둘레 고리(가짜 포인터 없음 · 버튼이 눌린 동안 굵게 번쩍임) ④중지 조합 감시 — `GetAsyncKeyState(VK_ESCAPE)` 와
+ *  `GetAsyncKeyState(VK_SHIFT)` 최상위 비트가 **함께** 선 상태의 위→아래 엣지면 `{"keys":1}` 한 줄(`STOP_KEYS` — 2026-11-30, 설계 `…-stop-combo.md`).
+ *  단독 Esc 는 멈춤이 아니다 — `GetAsyncKeyState` 는 `SendInput` 합성 입력도 보므로 옛 단독 Esc 감지는 비서가 앱에 보낸 Esc 에도 멈췄다.
+ *  이 조합은 부모가 우리 열에서 막는다(`stopKeysAt`). **묻는 키는 이 둘뿐**이다(훅·원시 입력·키보드 상태 배열 없음 — 키를 모으지 않는다).
+ *  누른 키는 삼키지 않는다.
  * ★**원격 화면에도 보인다** (⑤ r4): 캡처 제외(`WDA_EXCLUDEFROMCAPTURE`)를 **걸지 않는다** — 화면 공유 도구는 캡처로 화면을 보내므로
  *  제외하면 원격으로 보는 사람에게 표시가 안 보인다. 그래서 우리 `look` 그림에도 찍힌다(응답이 그렇게 말한다).
  * ★단추만 클릭을 받는다(`WS_EX_TRANSPARENT` 없음 · `WM_MOUSEACTIVATE` → `MA_NOACTIVATE`) — **언제나**(통과 모드 없음: 사람의 중지 클릭이
@@ -1255,7 +1308,7 @@ export const frontWindow = async (): Promise<string | null> => {
  * ★예외 대화상자(WinForms·WER)는 포커스를 가져간다 — 처리 안 된 예외를 던지게 두고 전부 잡아 `{"error":…}` 한 줄 후 종료 1.
  * ★고아 방지: 부모가 열어 둔 stdin 이 끝나면(부모 종료로 파이프가 닫힘) 스스로 끝난다(맥 `getppid()===1` 자리).
  * ★C# 5 다 — .NET Framework 4 `csc.exe` 는 식 본문 멤버(`=>`)·문자열 보간을 거절한다.
- * ★**실기 미검증**: 컴파일(C# 5)·포커스·단추 클릭과 비활성·표식 통과·클릭 통과·Esc 감지·우리 `esc` 입력이 잡히는 비율·혼합 DPI
+ * ★**실기 미검증**: 컴파일(C# 5)·포커스·단추 클릭과 비활성·표식 통과·클릭 통과·중지 조합 감지(사람의 Shift+Esc)·단독 Esc 가 멈추지 않음·혼합 DPI
  *  ·원격 표시(설계 §6·§11).
  */
 export const INDICATOR_CS = String.raw`using System;
@@ -1281,11 +1334,22 @@ static class TiguclawIndicator {
   [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
   [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
-  const int VK_ESCAPE = 0x1B;
+  const int VK_ESCAPE = 0x1B, VK_SHIFT = 0x10;
   const double GLOW_W = ${String(GLOW.width)}, GLOW_A = ${String(GLOW.alpha)}, GLOW_P = ${String(GLOW.falloff)};
-  const int GLOW_R = ${String(GLOW.rgb[0])}, GLOW_G = ${String(GLOW.rgb[1])}, GLOW_B = ${String(GLOW.rgb[2])};
+  // 빛 색 — 기본은 내장 주황(GLOW.rgb), 설정 색(TIGUCLAW_INDICATOR_GLOW = "r,g,b")을 엄격히 읽었으면 그것(Main 에서 한 번 — Rgb).
+  static int GLOW_R = ${String(GLOW.rgb[0])}, GLOW_G = ${String(GLOW.rgb[1])}, GLOW_B = ${String(GLOW.rgb[2])};
+  // 단추 바깥 그림자(2026-11-30) — indicator.ts SHADE 값 그대로(맥 SHADE_JS 와 같은 한 곳). Shade = 클릭 통과 그림자 창(없으면 그림자만 없다).
+  const double SHADE_W = ${String(SHADE.width)}, SHADE_A = ${String(SHADE.alpha)}, SHADE_P = ${String(SHADE.falloff)};
+  static Overlay Shade;
+  // "r,g,b"(각 1~3자리 정수 · 0~255)만 받는다 — 맥 RGB_JS 와 같은 규칙. 틀리면 null(내장 주황). ★끝은 \z — .NET 의 $ 는 끝 줄바꿈 앞에서도 맞는다(JS $ 와 다르다).
+  static int[] Rgb(string s) {
+    System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(s ?? "", @"^([0-9]{1,3}),([0-9]{1,3}),([0-9]{1,3})\z");
+    if (!m.Success) return null;
+    int r = int.Parse(m.Groups[1].Value), g = int.Parse(m.Groups[2].Value), b = int.Parse(m.Groups[3].Value);
+    return (r <= 255 && g <= 255 && b <= 255) ? new int[] { r, g, b } : null;
+  }
   static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
-  const uint SWP_NOSIZE = 0x0001, SWP_NOACTIVATE = 0x0010;
+  const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOACTIVATE = 0x0010;
   static readonly object Gate = new object();
   static string Env(string k) { return Environment.GetEnvironmentVariable(k) ?? ""; }
   static string Esc(string s) { return (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", " ").Replace("\n", " "); }
@@ -1298,7 +1362,9 @@ static class TiguclawIndicator {
   [STAThread]
   static int Main() {
     try { Console.OutputEncoding = new UTF8Encoding(false); } catch {}
-    if (Env("TIGUCLAW_DRY") == "1") { Emit("{\"ready\":1,\"dry\":1,\"glow\":" + GlowProbe() + "}"); return 0; }
+    int[] glowRgb = Rgb(Env("TIGUCLAW_INDICATOR_GLOW"));
+    if (glowRgb != null) { GLOW_R = glowRgb[0]; GLOW_G = glowRgb[1]; GLOW_B = glowRgb[2]; }
+    if (Env("TIGUCLAW_DRY") == "1") { Emit("{\"ready\":1,\"dry\":1,\"glow\":" + GlowProbe() + ",\"shade\":" + ShadeProbe() + "}"); return 0; }
     try {
       Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
       Run();
@@ -1316,10 +1382,13 @@ static class TiguclawIndicator {
     });
     watch.IsBackground = true;
     watch.Start();
-    Color tint = Color.FromArgb(255, 140, 0);
+    // 단추·고리 색 — 설정 색(TIGUCLAW_INDICATOR_TINT)을 엄격히 읽었으면 그것, 아니면 내장 주황(지금 그대로).
+    int[] tintRgb = Rgb(Env("TIGUCLAW_INDICATOR_TINT"));
+    Color tint = tintRgb != null ? Color.FromArgb(tintRgb[0], tintRgb[1], tintRgb[2]) : Color.FromArgb(255, 140, 0);
     // 화면 목록·배율 조회까지 빛 쪽 실패는 여기서 끝난다 — 아래 단추·고리·준비 줄은 언제나 간다.
     try { foreach (Screen s in Screen.AllScreens) ShowGlow(s.Bounds); } catch (Exception) {}
     string label = Env("TIGUCLAW_INDICATOR_LABEL");
+    string waitLabel = Env("TIGUCLAW_INDICATOR_WAIT_LABEL");
     string movePath = Env("TIGUCLAW_INDICATOR_MOVE");
     Size ts = TextRenderer.MeasureText(label, Overlay.LabelFont);
     Rectangle pb = Screen.PrimaryScreen.Bounds;
@@ -1329,6 +1398,11 @@ static class TiguclawIndicator {
     Overlay tag = new Overlay(new Rectangle(pillX, topY, lw, lh), Overlay.Kind.Label, tint, label);
     tag.Clicked = delegate () { Emit("{\"stop\":1}"); };
     tag.Show();
+    // 바깥 그림자(2026-11-30) — 클릭 통과 창(Kind.Shade · WS_EX_TRANSPARENT)을 단추 창 **바로 아래**에(PlaceShade). 단추 창 크기·클릭 영역·PillJson 은 그대로다.
+    //  배율·창 생성이 실패하면 그림자만 없다 — 단추·고리·준비 줄은 언제나 간다(빛과 같은 방향).
+    double shadeK = 1.0;
+    try { shadeK = ScaleOf(pb); Shade = new Overlay(new Rectangle(pillX, topY, lw, lh), Overlay.Kind.Shade, Color.Empty, ""); Shade.Show(); } catch (Exception) { HideShade(); }
+    PlaceShade(tag, shadeK);
     bool pillShown = true;
     const int R = 18;
     Overlay halo = new Overlay(new Rectangle(0, 0, R * 2, R * 2), Overlay.Kind.Halo, tint, "");
@@ -1338,13 +1412,25 @@ static class TiguclawIndicator {
     bool wasDown = false;
     bool atTop = true;
     string lastMove = "";
+    // 대기 모드(2026-11-30 §8-4) — 시작 epoch ms·주기 ms. 0 이면 실행 모드. 대기 중엔 단추를 위쪽 가운데에 두고 고리를 숨기며 문구에 남은 초를 넣는다.
+    long waitS = 0, waitC = 0; long lastN = -1;
+    Action relabel = delegate () {
+      if (waitLabel != "") tag.SetText(waitLabel.Replace("{n}", lastN.ToString()));
+      Size ws = TextRenderer.MeasureText(tag.Label, Overlay.LabelFont);
+      int nw = ws.Width + 24;
+      tag.Bounds = new Rectangle(pb.X + (pb.Width - nw) / 2, topY, nw, lh);
+      tag.Region = Overlay.Capsule(nw, lh);
+      tag.Invalidate();
+      PlaceShade(tag, shadeK);
+    };
     int flashUntil = Environment.TickCount;
     System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
     timer.Interval = 20;
     timer.Tick += delegate (object sender, EventArgs e) {
       try {
-        bool down = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
-        if (down && !wasDown) Emit("{\"esc\":1}");
+        // 사람의 중지 조합(STOP_KEYS) — Esc 와 Shift(좌·우 공통 VK)가 함께 눌린 상태의 엣지. 상태 기반이라 누른 순서와 무관하다.
+        bool down = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0 && (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+        if (down && !wasDown) Emit("{\"keys\":1}");
         wasDown = down;
         // 비켜 달라는 요청(부모가 씀) — ';' 로 끝난 새 내용일 때만(반쯤 쓰인 요청·공유 위반은 다음 틱에). 받으면 위↔아래로 옮기고
         //  **옮긴 뒤 실제 사각형**을 응답한다 — 옮김 실패면 옛 사각형(부모가 다시 겹침을 보고 거절), 사각형을 못 읽으면 단추를 내리고 null.
@@ -1353,12 +1439,26 @@ static class TiguclawIndicator {
           try { if (File.Exists(movePath)) mv = File.ReadAllText(movePath); } catch (IOException) {} catch (UnauthorizedAccessException) {}
           if (mv != lastMove && mv.EndsWith(";")) {
             lastMove = mv;
-            atTop = !atTop;
-            int y = atTop ? topY : botY;
-            // 옮김이 성공하고 **실제 창 사각형**을 읽었을 때만 새 자리를 알린다 — 실패하면 실행부가 기다리다 «미실행» 으로 끝난다.
-            if (!SetWindowPos(tag.Handle, HWND_TOPMOST, pillX, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE)) atTop = !atTop;
+            long ws0, wc0;
+            if (WaitReq(mv, out ws0, out wc0)) {
+              // 대기 요청 — 위쪽 가운데로 · 고리 숨김 · 카운트다운 문구(응답 **전에** 바꿔 응답 사각형이 대기 모드의 것이 되게).
+              waitS = ws0; waitC = wc0; atTop = true; halo.Hide();
+              lastN = WaitN(waitS, waitC, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+              relabel();
+            } else {
+              atTop = !atTop;
+              int y = atTop ? topY : botY;
+              // 옮김이 성공하고 **실제 창 사각형**을 읽었을 때만 새 자리를 알린다 — 실패하면 실행부가 기다리다 «미실행» 으로 끝난다.
+              if (!SetWindowPos(tag.Handle, HWND_TOPMOST, pillX, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE)) atTop = !atTop;
+              PlaceShade(tag, shadeK);
+            }
             Emit("{\"pill\":" + PillJson(tag, ref pillShown) + ",\"req\":\"" + Esc(mv) + "\"}");
           }
+        }
+        if (waitC > 0) {
+          long nn = WaitN(waitS, waitC, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+          if (nn != lastN) { lastN = nn; relabel(); }
+          return;
         }
         Point p = Cursor.Position;
         SetWindowPos(halo.Handle, HWND_TOPMOST, p.X - R, p.Y - R, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
@@ -1449,7 +1549,7 @@ static class TiguclawIndicator {
   }
 
   // 화면 하나의 가장자리 빛. ★띠 하나의 준비(픽셀 배열·창 생성)부터 표시까지 **전부** 그 띠의 try 안이다 — 실패하면 그 띠만 없다.
-  //  빛은 장식이고, 단추(확실한 중지 수단)·고리·Esc 를 끌어내리지 않는다(표시 실패가 조작을 막지 않는다와 같은 방향).
+  //  빛은 장식이고, 단추(확실한 중지 수단)·고리·중지 조합 감시를 끌어내리지 않는다(표시 실패가 조작을 막지 않는다와 같은 방향).
   static void ShowGlow(Rectangle s) {
     double k = ScaleOf(s);
     int band = GlowBand(s, k);
@@ -1464,17 +1564,92 @@ static class TiguclawIndicator {
     }
   }
 
+  // 단추 바깥 그림자 한 점(미리 곱한 검정 — 알파만) — 캡슐 가장자리에서 바깥으로 d 물리 픽셀을 배율 k 로 나눠 내린 계단(맥 고리 j 와 같다).
+  //  캡슐 안(d < 0)은 0번 고리 값 — Windows 단추는 불투명이라 가려지고, 영역(Region) 가장자리 계단의 틈만 메운다(맥은 단추가 알파 0.9 라 안을 비운다).
+  static int ShadePixel(double d, double k) {
+    double t = d < 0 ? 0 : Math.Floor(d / k);
+    if (t >= SHADE_W) return 0;
+    double a = SHADE_A * Math.Pow(1 - t / SHADE_W, SHADE_P);
+    return (int)Math.Round(a * 255) << 24;
+  }
+  static int ShadeBand(double k) { return (int)Math.Ceiling(SHADE_W * k); }
+  // 단추 w×h(Overlay.Capsule 과 같은 캡슐 — 지름 = 짧은 변)를 사방 band 키운 사각형의 픽셀. 거리 = 픽셀 가운데에서 캡슐 가운데 선분까지 − 반지름.
+  static int[] ShadePixels(int w, int h, double k, int band) {
+    int W = w + 2 * band, H = h + 2 * band;
+    double r = Math.Min(w, h) / 2.0;
+    int[] px = new int[W * H];
+    for (int y = 0; y < H; y++) {
+      for (int x = 0; x < W; x++) {
+        double cx = x + 0.5 - band, cy = y + 0.5 - band;
+        double dx = cx - Math.Min(Math.Max(cx, r), w - r), dy = cy - Math.Min(Math.Max(cy, r), h - r);
+        px[y * W + x] = ShadePixel(Math.Sqrt(dx * dx + dy * dy) - r, k);
+      }
+    }
+    return px;
+  }
+  // 그림자 창을 단추 창의 **실제** 사각형에 맞춰 픽셀을 새로 올리고(자리·크기 한 번에) 단추 창 바로 **아래**로 둔다.
+  //  ★단추를 HWND_TOPMOST 로 옮기면 단추가 맨 위로 오므로 옮길 때마다 부른다. 실패하면 그림자만 내린다(단추·중지는 그대로 — Fail 없음).
+  static void PlaceShade(Form tag, double k) {
+    if (Shade == null) return;
+    try {
+      RECT wr;
+      if (!GetWindowRect(tag.Handle, out wr)) throw new InvalidOperationException("GetWindowRect");
+      int w = wr.Right - wr.Left, h = wr.Bottom - wr.Top, band = ShadeBand(k);
+      // ★순서를 먼저 — 단추 아래로 못 보내면 그림자를 보이지 않고 내린다(SetWindowPos 는 실패를 false 로 돌려준다, 독립 검토 R1-3). 픽셀은 그 뒤에 올린다.
+      if (!SetWindowPos(Shade.Handle, tag.Handle, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) throw new InvalidOperationException("SetWindowPos");
+      Shade.SetPixels(new Rectangle(wr.Left - band, wr.Top - band, w + 2 * band, h + 2 * band), ShadePixels(w, h, k, band));
+    } catch (Exception) { HideShade(); }
+  }
+  static void HideShade() {
+    if (Shade == null) return;
+    try { Shade.Close(); } catch {}
+    Shade = null;
+  }
+  // 빈 연습 줄에 싣는 그림자 표본 — 창 없이 **실제 픽셀 경로**(ShadeBand → ShadePixels)로 60×20 단추를 배율 1·1.5 로 만들어
+  //  점별 픽셀([캡슐 기준 x, y, 값])을 낸다. 회귀가 SHADE 식으로 기대값을 따로 계산해 대조한다(Windows 기계에서).
+  static string ShadeProbe() {
+    int w = 60, h = 20;
+    int[,] pts = { { 30, 10 }, { 30, -1 }, { 30, -3 }, { 30, -5 }, { -1, 10 }, { -4, 10 }, { 30, 20 }, { 30, 24 }, { -3, -3 }, { 65, 25 }, { 0, 0 } };
+    double[] ks = { 1.0, 1.5 };
+    StringBuilder b = new StringBuilder("[");
+    for (int i = 0; i < ks.Length; i++) {
+      int band = ShadeBand(ks[i]);
+      int[] px = ShadePixels(w, h, ks[i], band);
+      if (i > 0) b.Append(',');
+      b.Append("{\"k\":" + ks[i].ToString(System.Globalization.CultureInfo.InvariantCulture) + ",\"w\":" + w + ",\"h\":" + h + ",\"band\":" + band + ",\"n\":" + px.Length + ",\"px\":[");
+      for (int q = 0; q < pts.GetLength(0); q++) {
+        int x = pts[q, 0], y = pts[q, 1];
+        if (q > 0) b.Append(',');
+        b.Append("[" + x + "," + y + "," + ((uint)px[(y + band) * (w + 2 * band) + (x + band)]).ToString() + "]");
+      }
+      b.Append("]}");
+    }
+    return b.Append(']').ToString();
+  }
+
+  // 대기 요청 — "<uuid>:wait:<시작 epoch ms>:<주기 ms>;"(끝에만 ';' — 접두사는 ';' 로 끝나지 않는다). 맥 WAIT_JS 와 같은 규칙(2026-11-30).
+  static bool WaitReq(string mv, out long s, out long c) {
+    s = 0; c = 0;
+    if (!mv.EndsWith(";") || mv.IndexOf(';') != mv.Length - 1) return false;
+    string[] p = mv.Substring(0, mv.Length - 1).Split(':');
+    if (p.Length != 4 || p[0] == "" || p[1] != "wait") return false;
+    if (!long.TryParse(p[2], out s) || !long.TryParse(p[3], out c) || s < 0 || c <= 0) { s = 0; c = 0; return false; }
+    return true;
+  }
+  // 남은 초 = ⌈(주기 − (max(0, 지금 − 시작) mod 주기)) / 1000⌉ — 부모의 재확인 격자와 같다(맥 WAIT_JS 의 waitN).
+  static long WaitN(long s, long c, long now) { long d = Math.Max(0, now - s) % c; return Math.Max(1, (c - d + 999) / 1000); }
+
   // 단추의 **실제** 사각형(물리 픽셀 — 실행부와 같은 DPI v2 좌표)을 JSON 으로. 못 읽으면 자리 모르는 단추는 두지 않는다 — 내리고 null.
   static string PillJson(Form tag, ref bool shown) {
     RECT wr;
     if (shown && GetWindowRect(tag.Handle, out wr)) return "{\"x\":" + wr.Left + ",\"y\":" + wr.Top + ",\"w\":" + (wr.Right - wr.Left) + ",\"h\":" + (wr.Bottom - wr.Top) + "}";
-    if (shown) { tag.Hide(); shown = false; }
+    if (shown) { tag.Hide(); shown = false; HideShade(); }
     return "null";
   }
 }
 
 class Overlay : Form {
-  public enum Kind { Glow, Label, Halo }
+  public enum Kind { Glow, Label, Halo, Shade }
   public static readonly Font LabelFont = new Font("Segoe UI", 10f, FontStyle.Bold);
   static readonly Color Key = Color.FromArgb(1, 2, 3);
   const int WM_MOUSEACTIVATE = 0x0021, MA_NOACTIVATE = 3;
@@ -1488,11 +1663,14 @@ class Overlay : Form {
   [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFOHEADER bi, uint usage, out IntPtr bits, IntPtr section, uint offset);
   readonly Kind kind;
   readonly Color tint;
-  readonly string text;
+  string text;
   bool flash;
   public Action Clicked;
 
   public void SetFlash(bool on) { if (on == flash) return; flash = on; Invalidate(); }
+  // 대기 모드 문구(2026-11-30 §8-4) — 크기·영역은 부르는 쪽이 맞춘다.
+  public void SetText(string t) { text = t ?? ""; }
+  public string Label { get { return text; } }
 
   public Overlay(Rectangle bounds, Kind kind, Color tint, string text) {
     this.kind = kind; this.tint = tint; this.text = text;
@@ -1500,8 +1678,8 @@ class Overlay : Form {
     ShowInTaskbar = false;
     StartPosition = FormStartPosition.Manual;
     AutoScaleMode = AutoScaleMode.None;
-    // 빛(Glow)은 픽셀 알파(UpdateLayeredWindow)로 그린다 — 색 키(TransparencyKey)를 걸면 그 창엔 UpdateLayeredWindow 가 실패한다.
-    if (kind != Kind.Glow) {
+    // 빛(Glow)·단추 그림자(Shade)는 픽셀 알파(UpdateLayeredWindow)로 그린다 — 색 키(TransparencyKey)를 걸면 그 창엔 UpdateLayeredWindow 가 실패한다.
+    if (kind != Kind.Glow && kind != Kind.Shade) {
       BackColor = kind == Kind.Label ? tint : Key;
       TransparencyKey = Key;
     }
@@ -1595,7 +1773,8 @@ export const indicatorSelfCheck = async (): Promise<{ ok: true; stdout: string; 
   // 진단은 재시도 간격을 무시한다 — 사람이 고친 뒤 점검하면 바로 새로 컴파일해 본다.
   const built = await ensureExe(INDICATOR_EXE, { ignoreBackoff: true });
   if (!built.ok) return { ok: false, detail: `${INDICATOR_COMPILE_FAILED}: ${built.detail}` };
-  const r = await runChild(built.exe, [], { TIGUCLAW_DRY: "1" });
+  // 기본색으로 잰다 — 바깥 env 에 남은 색이 자가 점검에 새지 않게 색 env 를 명시한다(색 설정 R1-2).
+  const r = await runChild(built.exe, [], { TIGUCLAW_DRY: "1", ...indicatorColorEnv(undefined) });
   return r.ok ? { ok: true, stdout: r.stdout, exe: built.exe } : { ok: false, detail: `표시 도우미 빈 연습 실패: ${r.detail}` };
 };
 
@@ -1603,7 +1782,7 @@ export const indicatorSelfCheck = async (): Promise<{ ok: true; stdout: string; 
  * **도우미를 띄운다** — `IndicatorBackend.start` 의 Windows 구현(맥 `mac.startIndicator` 의 형제).
  *
  * ★**동기로 핸들을 돌려준다**(계약). 처음엔 컴파일이 필요해 실제 기동은 그 뒤다 — 그 사이 `stop()` 이 불렸으면 **띄우지 않는다**
- *  (내린 표시가 늦은 컴파일로 되살아나지 않게). 컴파일 중에는 표시도 Esc 도 없다(«표시가 Esc 를 말할 때만 Esc 가 있다»).
+ *  (내린 표시가 늦은 컴파일로 되살아나지 않게). 컴파일 중에는 표시도 중지 조합도 없다(«표시가 조합을 말할 때만 조합이 있다»).
  * ★실패 단계 이름은 **여기 한 곳**: 컴파일 경로(컴파일러 없음·백신 차단 포함) = «표시 도우미 컴파일 실패: <원문>» → `onGone` 한 번.
  *  기동 거부·실행 뒤 종료는 `watchIndicatorChild` 가 같은 이름 규칙으로 말한다. 표시 실패는 조작을 막지 않는다.
  * ★`windowsHide: false` — 도우미는 `/target:winexe` 라 콘솔이 없고, `true` 면 Node 가 `SW_HIDE` 를 줘 **첫 창이 숨을 수 있다.**
@@ -1611,7 +1790,11 @@ export const indicatorSelfCheck = async (): Promise<{ ok: true; stdout: string; 
  */
 export const startIndicator = (o: {
   label: string;
+  /** 대기 모드 문구 템플릿(`{n}` = 남은 초) — 2026-11-30 §8-4. 없으면 빈 값. */
+  waitLabel?: string;
   moveFile: string;
+  /** 조작 표시 색 — 없거나 기본(주황)이면 빈 env(내장값). */
+  color?: IndicatorColor;
   onStop: (via: StopVia) => void;
   onGone: (why: string) => void;
   onReady?: (pill: PillRect | null) => void;
@@ -1638,7 +1821,7 @@ export const startIndicator = (o: {
       spawn(r.exe, [], {
         stdio: ["pipe", "pipe", "ignore"],
         windowsHide: false,
-        env: { ...process.env, TIGUCLAW_DRY: "0", TIGUCLAW_INDICATOR_LABEL: o.label, TIGUCLAW_INDICATOR_MOVE: o.moveFile },
+        env: { ...process.env, TIGUCLAW_DRY: "0", TIGUCLAW_INDICATOR_LABEL: o.label, TIGUCLAW_INDICATOR_WAIT_LABEL: o.waitLabel ?? "", TIGUCLAW_INDICATOR_MOVE: o.moveFile, ...indicatorColorEnv(o.color) },
       }),
       o,
     );

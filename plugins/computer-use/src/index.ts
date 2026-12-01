@@ -59,6 +59,7 @@ import {
   forgetHeld,
   frameCheck,
   frameRejection,
+  frameRejectionReason,
   normalizeKey,
   postFailureMessage,
   rememberFrame,
@@ -70,11 +71,17 @@ import {
   userStopped,
   resumeByHuman,
   releaseAtTurnEnd,
+  stopKeysAt,
+  STOP_KEYS,
   STEPS_MAX,
   SCROLL_MAX,
+  SELF_INPUT_EPSILON_MS,
+  YIELD_RECHECK_MS,
+  userIsActive,
   type Button,
   type CallStop,
   type Desktop,
+  type DoEntry,
   type Step,
   type StepsOutcome,
 } from "./control.js";
@@ -83,9 +90,15 @@ import {
   showIndicator,
   settleIndicator,
   hideIndicator,
+  humanMessageArrival,
+  awaitIndicatorReady,
+  pokeIndicatorWaiters,
+  stopButtonUp,
+  indicatorColorOf,
   humanReceivedAt,
   clearPillFor,
   settleZombies,
+  setIndicatorWaiting,
   indicatorMark,
   indicatorMaybeInShot,
   type Indicator,
@@ -147,6 +160,17 @@ export interface Wiring {
    * ★데스크톱과 같이 **싱글턴**이다 — 서비스(이벤트 구독)와 턴별 도구가 같은 것을 써야 한다.
    */
   indicator?: Indicator;
+  /**
+   * **양보 대기의 시간** (2026-11-30, 설계 `…-yield-to-human.md` §10-4) — 검사가 가짜 시간(시계·잠)으로 경계를 재는 자리. 제품은 비워 둔다
+   * (`YIELD_RECHECK_MS` · `Date.now` · 실제 타이머). `sleep(ms, until)` 은 `ms` 가 지나거나 `until` 이 풀리면 돌아온다. 대기 상한은 없다(§17).
+   */
+  yieldTiming?: {
+    recheckMs?: number;
+    now?: () => number;
+    /** 검사용 — 깨움 구독을 걸 때마다 지금 살아 있는 구독 수(대기가 길어도 쌓이지 않는지, §17 R1-3). */
+    liveWakes?: (n: number) => void;
+    sleep?: (ms: number, until: Promise<void>) => Promise<void>;
+  };
 }
 
 /** **표시 도우미 실행부** — 관측·조작과 같은 모양으로 플랫폼마다 고른다(2026-11-24, ⑤ Windows 확대). 없으면 null. */
@@ -262,6 +286,19 @@ export const nextAfterCapture = (frameId: string | undefined, hasImage: boolean)
 };
 
 /**
+ * **양보 대기 뒤 재관찰의 다음 수** (2026-11-30, 설계 `…-yield-to-human.md` §9-9·§10-3). id·그림 유무의 사실은 `nextAfterCapture` 와 같은 입력으로 말하되,
+ * 다음 행동은 **«이 일에 화면 조작이 계속 필요할 때만»** 조건을 단다 — 사람이 쓴 뒤 화면으로 돌아가는 것을 권하지 않는다(화면 조작은 최후 수단).
+ */
+export const nextAfterYield = (frameId: string | undefined, hasImage: boolean): string =>
+  frameId === undefined
+    ? "★**쓸 수 있는 새 화면 id 를 내지 못했습니다**(옛 id 는 전부 무효)" +
+      (hasImage ? " — 아래 그림은 참고용이고 그 좌표로는 조작할 수 없습니다." : " — 그림도 싣지 못했습니다.") +
+      " 이 일에 화면 조작이 계속 필요할 때만, 그때 화면을 다시 보고 보내지 않은 단계를 정하세요."
+    : `옛 화면 id 는 전부 무효가 됐고 **새 id \`${frameId}\`** 가 있습니다(위에 함께 적혀 있습니다)` +
+      (hasImage ? " — 좌표는 아래 그림 기준입니다." : " — ★다만 그림은 싣지 못했습니다(옛 좌표를 그대로 쓰지 마세요).") +
+      " 이 일에 화면 조작이 계속 필요할 때만 새 화면 기준으로 **보내지 않은 단계만** 다시 정하세요.";
+
+/**
  * 우리 그림에 찍혔을 수 있는 조작 표시 안내 — 모델이 표시를 화면 내용으로 읽지 않게(⑤ r4, 설계 §11-1).
  * ★«보이면» 으로 말한다 — 찍힌 순간의 표시 여부를 확정할 수 없다(촬영과 표시 기동·내림이 겹친다). 거짓 양성은 무해, 거짓 음성은 아니다.
  * ★가려진 것은 추측하지 않게 한다 — 단추 아래 대상은 그림에 없다.
@@ -278,7 +315,14 @@ const captureScene = async (
    * ★**행동 뒤 관측이면 대상을 넓힐 수 있다**(`region` → 그 화면 전체). 판단은 순수부
    *  `afterActionTarget` 이 하고, 여기서는 «화면 배치를 안 뒤에» 그것을 부르는 배관만 한다.
    */
-  opts?: { afterAction?: boolean },
+  opts?: {
+    afterAction?: boolean;
+    /**
+     * **찍기 직전의 마지막 확인** (2026-11-30, 양보 구현 R1) — 실제 촬영(`backend.capture`)을 시작하는 바로 앞에서 부른다. 글을 돌려주면 찍지 않고
+     * 그 글만 돌려준다(양보 대기 뒤 재관찰: 그 사이 중지·취소가 왔으면 사람이 쓰는 화면을 찍지 않는다).
+     */
+    beforeCapture?: () => string | null;
+  },
 ): Promise<{
   content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string; _meta?: Record<string, unknown> }>;
   /**
@@ -293,6 +337,8 @@ const captureScene = async (
    * ★그래서 다음 수는 **그림이 아니라 id 로** 정한다 — 그게 그 문장이 실제로 약속하는 것이다.
    */
   frameId?: string;
+  /** `beforeCapture` 가 막아 찍지 않았다 — `content` 는 그 사유 한 줄뿐이다. */
+  vetoed?: true;
 }> => {
   // ★**먼저 탐침을 돌린다.** 캡처를 시도했다가 매달리면 턴이 MCP 천장(11분)까지 묶인다.
   //  ★재는 것이 플랫폼마다 다르다: mac 은 **화면 기록 권한**, Windows 는 **데스크톱
@@ -300,6 +346,9 @@ const captureScene = async (
   //   무엇을 바꿔야 하는지 말하고 끝낸다» 는 같은 모양이다.
   const backend = w.observe;
   if (backend === null) return textOnly("이 플랫폼에서는 화면 관측을 지원하지 않습니다.");
+  // ★막을 사유가 이미 있으면 **탐침부터** 하지 않는다 — 탐침도 화면을 1×1 로 읽는다(맥 `screencapture -R0,0,1,1` · Windows `CopyFromScreen`, 양보 구현 R2).
+  const vetoFirst = opts?.beforeCapture?.() ?? null;
+  if (vetoFirst !== null) return { ...textOnly(vetoFirst), vetoed: true };
   const probe = await backend.preflight();
   const warn = preflightMessage(probe, w.platform);
   if (warn !== null) {
@@ -356,6 +405,8 @@ const captureScene = async (
   const ctlForFront = w.control;
   // 촬영 앞뒤 표본(세대·떠 있나) — 한쪽이라도 떠 있거나 세대가 바뀌었으면(도중에 떴다 내려감) 찍혔을 수 있다(⑤ r4, 독립 검토 R2).
   const indicatorBefore = indicatorMark(w.indicator);
+  const veto = opts?.beforeCapture?.() ?? null;
+  if (veto !== null) return { ...textOnly(veto), vetoed: true };
   const [shot, front] = await Promise.all([
     backend.capture(okTarget.target, outPath),
     ctlForFront === null ? Promise.resolve(null) : ctlForFront.frontWindow(),
@@ -392,6 +443,8 @@ const captureScene = async (
   //  «화면 id 를 말했나» 와 «다음 수가 그 id 를 쓰라고 하나» 가 **따로** 정해졌다. 그래서
   //  바이트 상한 경로가 «id: 4dfd…» 와 «옛 id 는 전부 무효» 를 한 답에 같이 실었다(실측).
   const issuedId = w.desktop.frames.get(owner)?.some((f) => f.id === frameId) === true ? frameId : undefined;
+  // 그림을 실을지(바이트 상한)를 본문보다 **먼저** 한 번 정한다 — 본문과 생략 분기가 같은 값을 쓴다(빠지면 «이 그림의 픽셀» 이 없는 그림을 가리킨다, 2026-11-30 §11-1).
+  const imageAttached = shot.bytes <= FRAME_MAX_BYTES;
   const meta = observationMeta({
     target: okTarget.target,
     at,
@@ -402,6 +455,7 @@ const captureScene = async (
     ...(issuedId === undefined ? {} : { frameId: issuedId }),
     ...(clippedFrom === undefined ? {} : { clippedFrom }),
     spansScreens: okTarget.spans,
+    imageAttached,
   });
   // ★**관측 사실은 항상 남는다**(설계 §5-1 규칙 2). 승인이 소프트 강제인 만큼,
   //  «봤다» 가 보이는 것이 대가로 붙는 의무다.
@@ -411,7 +465,7 @@ const captureScene = async (
   //  실패하면 원본 PNG(실측 3.8MB → base64 ≈5.1MB)가 그대로 실려, 2026-09-15 에 세운
   //  payload 바운드가 이 경로로 샌다. 큰 걸 억지로 싣느니 **없이 말하는 게** 낫다 —
   //  파일 경로는 메타에 있으니 사람은 열어볼 수 있고, 모델은 다시 찍으면 된다.
-  if (shot.bytes > FRAME_MAX_BYTES) {
+  if (!imageAttached) {
     host?.log(`관측 그림 생략 — ${shot.bytes.toLocaleString()}B > 상한 ${FRAME_MAX_BYTES.toLocaleString()}B`);
     // ★**그림만 없고 화면 id 는 유효하다** — 등록이 이 검사보다 먼저다. 그 사실을 같이
     //  돌려주지 않으면 부르는 쪽이 «전부 무효» 라고 말해 **쓸 수 있는 id 를 버리게 만든다**
@@ -738,6 +792,9 @@ const reportSteps = (describes: readonly string[], oc: StepsOutcome): string => 
       : stopped.why === "user-esc"
         ? // ★Esc 의 «제어 반환» 안내는 마무리(`withEscHead`)가 한 번 붙인다 — 여기는 **어디서 멈췄나**만 말한다.
           `★**${String(stopped.i + 1)}번째부터 입력을 보내지 않았습니다 — 중지 요청을 받았습니다.**`
+        : stopped.why === "user-active"
+        ? // 양보(2026-11-30 §3-1) — 그 뒤 기다림의 결과는 `yieldSummary` 가 붙인다.
+          `★**${String(stopped.i + 1)}번째부터 입력을 보내지 않았습니다 — 사람이 키보드·마우스를 쓰기 시작해 양보했습니다.**`
         : stopped.why === "front-unknown"
         ? `★**${String(stopped.i + 1)}번째 직전에 멈췄습니다 — 전면 창을 읽을 수 없었습니다.** ` +
           "모르는 상태에서는 누르지 않습니다."
@@ -772,14 +829,14 @@ type RunResult = {
 };
 
 /**
- * Esc 머리 — 기본(멈춤을 전했거나 전할 필요가 없었다) / 발사 중 멈춤 요청 파일을 못 만들었다.
- * ★**«사용자가 눌렀다» 고 단정하지 않는다** (2026-11-24, ⑤ Windows 확대 — 설계 `…-indicator-esc-windows.md` §3-5). 감지는 키 상태
- *  하나라 이 조작이 보낸 `esc` 키와 사람의 Esc 를 못 가른다(Windows `GetAsyncKeyState` 는 `SendInput` 도 본다 · 맥은 미검증).
- *  가르려면 모든 키를 받아야 해서 하지 않고, 감지된 Esc 는 언제나 멈춤이다(물리 사용자 중단 우선) — 대신 문구가 정직하다.
+ * 중지 머리 — 기본(멈춤을 전했거나 전할 필요가 없었다) / 발사 중 멈춤 요청 파일을 못 만들었다.
+ * ★중지 수단은 표시의 중지 단추와 사람의 중지 조합(`STOP_KEYS`)이다 (2026-11-30, 설계 `…-stop-combo.md`). 단독 `esc` 는 더는 멈춤이 아니고,
+ *  우리 열은 그 조합을 만들 수 없게 입구에서 막는다(`stopKeysAt`) — 그래서 11-24 의 «우리 `esc` 와 구별되지 않습니다» 문장은 걷었다.
+ *  그래도 누가 눌렀는지는 감지가 말하지 않으므로 «사용자가 눌렀다» 고 쓰지 않는다.
  */
 const ESC_HEAD =
-  "★**중지 요청이 감지되어 조작을 멈췄습니다 — 제어는 사용자에게 돌아갔습니다.** (화면 표시의 중지 단추이거나 Esc 입니다. " +
-  "Esc 는 이 조작이 보낸 `esc` 키일 수도 있습니다 — 둘은 구별되지 않습니다.) 아래 안내에 «다시 시도» 가 있어도 " +
+  `★**중지 요청이 감지되어 조작을 멈췄습니다 — 제어는 사용자에게 돌아갔습니다.** (화면 표시의 중지 단추 또는 ${STOP_KEYS.label} 입니다.) ` +
+  "아래 안내에 «다시 시도» 가 있어도 " +
   "**다시 시도하지 마세요** — 사용자가 새 메시지를 보낼 때까지 `do` 는 거절됩니다. 어디까지 했는지 알리고 지시를 기다리세요.";
 const ESC_HEAD_UNDELIVERED =
   "★**중지 요청이 감지됐지만 진행 중이던 입력에 멈춤을 전하지 못했습니다** — 아래 단계 상태대로 남은 단계가 " +
@@ -814,7 +871,7 @@ const ESC_RELEASE_OWNER = "중지 뒤 입력 정리";
 const onUserStop = async (w: Wiring, host: PluginHost | undefined, via: StopVia): Promise<void> => {
   const d = w.desktop;
   const log = (m: string): void => host?.log(m);
-  const what = via === "button" ? "중지 단추" : "Esc";
+  const what = via === "button" ? "중지 단추" : `중지 조합(${STOP_KEYS.label})`;
   userStopped(d, Date.now());
   if (w.indicator !== undefined) hideIndicator(w.indicator, what, log);
   log(`${what} 감지 — 제어를 사용자에게 돌려줌(사람이 새 메시지를 보낼 때까지 조작 잠금)`);
@@ -830,6 +887,8 @@ const onUserStop = async (w: Wiring, host: PluginHost | undefined, via: StopVia)
       }
     }
   }
+  // ★양보 대기 중인 호출은 위 `hideIndicator` 의 깨움(`wake(ind)` — 표시가 이미 내려가 있어도 깨운다)으로 일어나 `requested` 를 보고 «중지» 로 끝난다.
+  //  중지는 표시 도우미에서만 오므로 따로 깨울 길을 두지 않는다(변이로 확인한 중복 — 2026-11-30 양보 구현).
   const ctl = w.control;
   if (ctl === null || d.active !== null || (d.held.keys.length === 0 && d.held.buttons.length === 0)) return;
   d.active = { owner: ESC_RELEASE_OWNER, startedMs: Date.now() };
@@ -847,14 +906,228 @@ const onUserStop = async (w: Wiring, host: PluginHost | undefined, via: StopVia)
 };
 
 /** 표시 문구 — 사용자 화면에 닿는 글이라 카탈로그로(설정 언어). */
+/**
+ * ★중지 조합 이름은 **번역 밖에서 붙인다** (2026-11-30, 구현 R1). 사용자 홈 카탈로그가 같은 키를 덮을 수 있어(`i18n.ts` 홈 우선),
+ *  자리표시자로 넣으면 옛 번역을 둔 설치에선 조합이 표시에서 사라진다 — 번역이 무엇이든 작동 중 조합은 보여야 한다.
+ */
 const indicatorLabel = (host: PluginHost | undefined): string =>
-  translate("srv.computerUse.indicator", undefined, host?.locale);
+  `${translate("srv.computerUse.indicator", undefined, host?.locale)} · ${STOP_KEYS.label}`;
 
+/** 대기 모드 문구 — 카탈로그 템플릿(`{n}` 그대로 둔다 — 도우미가 남은 초로 채운다) 뒤에 중지 조합(번역 밖, `indicatorLabel` 과 같은 이유). */
+const indicatorWaitLabel = (host: PluginHost | undefined): string =>
+  `${translate("srv.computerUse.indicatorWait", { n: "{n}" }, host?.locale)} · ${STOP_KEYS.label}`;
+
+/** 양보 대기가 끝난 길 — `idle` 만 재관찰(촬영)로 가고, 나머지는 글만 돌려준다(사람이 쓰는 중일 수 있다). */
+type YieldEnd = "idle" | "stopped" | "cancelled" | "turn-ended" | "halted" | "message" | "no-stop";
+interface YieldDone {
+  end: YieldEnd;
+  waitedMs: number;
+  checks: number;
+}
+
+/**
+ * **대기를 끝낼 사유 — 판정 한 곳** (2026-11-30, 설계 `…-yield-to-human.md` §11-4·§17). 우선순위: 사람의 중지 → 취소(`/stop`) → 그 소유자의 턴 종료 → 플러그인 종료 →
+ * 그 대화의 새 사람 메시지. 대기 루프의 맨 앞 판정과 재확인 조회 경주가 **같은 함수**를 부른다 — 표시 준비·응답·소멸 같은 깨움은 사유가 아니라 진행 중 조회를 버리지 않는다.
+ */
+const yieldEndReason = (w: Wiring, entry: DoEntry, call: CallStop, signal?: AbortSignal): Exclude<YieldEnd, "idle" | "no-stop"> | null =>
+  call.requested ? "stopped"
+  : signal?.aborted === true ? "cancelled"
+  : entry.turnEnded ? "turn-ended"
+  : w.indicator?.halted === true ? "halted"
+  : entry.messaged === true ? "message"
+  : null;
+
+/**
+ * **사람이 쓰는 동안 같은 호출 안에서 기다린다** (2026-11-30, 설계 `docs/decisions/2026-11-30-computer-use-yield-to-human.md` §8-3·§9·§10·§11·§17).
+ *
+ * ★부르기 전에 우리가 눌러 둔 키·버튼은 이미 놓았다(부르는 쪽). 여기서는 **입력·촬영·모델 호출 0** — 하는 일은 표시를 대기 모드로 바꾸고,
+ *  `시작 + k×주기` 마다 유휴를 **조회만** 하는 것이다(자동 입력 아님). 사용 중이면 같은 호출에서 반복한다.
+ * ★끝: 사람의 중지·취소·턴 종료·플러그인 종료·새 사람 메시지(`yieldEndReason`) · 유휴. **시간 상한은 없다**(§17 — 호출 수명은 코어 천장이 정하고,
+ *  그 천장이 자르면 MCP 취소가 `signal` 로 와 «취소» 로 끝난다). 어느 길이든 깨움·리스너를 걷는다(표시 내림은 부르는 쪽).
+ */
+const yieldWait = async (
+  w: Wiring,
+  host: PluginHost | undefined,
+  entry: DoEntry,
+  call: CallStop,
+  /** 중지 단추를 (다시) 띄운다 — 떠 있으면 `true`. 이 호출을 시작할 때 띄운 것과 같은 표시(부르는 쪽이 같은 인자로). */
+  restoreStop: (giveUp: () => boolean) => Promise<boolean>,
+  signal?: AbortSignal,
+): Promise<YieldDone> => {
+  const ctl = w.control as NonNullable<Wiring["control"]>;
+  const log = (m: string): void => host?.log(m);
+  const t = w.yieldTiming;
+  const now = t?.now ?? Date.now;
+  const recheck = t?.recheckMs ?? YIELD_RECHECK_MS;
+  const start = now();
+  const sleep =
+    t?.sleep ??
+    ((ms: number, until: Promise<void>): Promise<void> =>
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, ms);
+        void until.then(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      }));
+  // ★깨움은 **한 번 기다리는 동안만** 사는 구독이다(§17 R1-3) — 상한이 없어 대기가 길어도 오래 사는 약속에 콜백이 쌓이지 않게,
+  //  기다림이 끝나면 걷는다. 종료 사유는 깨어난 쪽이 `yieldEndReason` 으로 본다.
+  const subs = new Set<() => void>();
+  const wake = (): void => {
+    for (const f of [...subs]) f();
+    // 표시를 기다리는 중(되살리기 — 잔존 정리·준비)이면 그 기다림도 끝 사유를 다시 보게 한다(§17 R3-2).
+    if (w.indicator !== undefined) pokeIndicatorWaiters(w.indicator);
+  };
+  const nap = (): { until: Promise<void>; off: () => void } => {
+    let f!: () => void;
+    const until = new Promise<void>((r) => { f = r; });
+    subs.add(f);
+    t?.liveWakes?.(subs.size);
+    return { until, off: () => { subs.delete(f); } };
+  };
+  const ind = w.indicator;
+  const arm = (): void => {
+    if (ind !== undefined && !ind.waiters.includes(wake)) ind.waiters.push(wake);
+  };
+  entry.wake = wake;
+  signal?.addEventListener("abort", wake);
+  let checks = 0;
+  const done = (end: YieldEnd): YieldDone => {
+    log(`양보 대기 끝 — ${end} · ${String(Math.round((now() - start) / 1000))}초 · 재확인 ${String(checks)}회`);
+    return { end, waitedMs: now() - start, checks };
+  };
+  // ★중지 단추 없이 기다리지 않는다(§17 R1-4) — 상한이 없으니 «단추가 사라진 채 무기한» 이 생길 수 있다. 사라졌으면(도우미 종료) 다시 띄우고
+  //  대기 모드로 돌려놓는다 — 못 띄우면 입력·촬영 없이 끝낸다. 표시가 없는 배선(`indicator` 없음)은 해당 없다.
+  const ended = (): boolean => yieldEndReason(w, entry, call, signal) !== null;
+  const stopShown = async (): Promise<boolean> => {
+    if (ind === undefined) return true;
+    // 떠 있으나 누를 단추가 없으면(한 번도 준비 안 됨 · 단추 자리를 못 읽어 숨김 — Windows `pill: null`) 준비 시한까지 본다 — 안 되면 내리고 아래에서 다시 띄운다
+    //  (§17 R2-2·R3-1). 이미 준비된 단추는 카운트다운 응답이 없어도 그대로 둔다(중지 단추가 대기 문구보다 중요 — §8-4). 기다리는 중 끝 사유가 오면 바로 그만둔다.
+    if (ind.current !== null && !stopButtonUp(ind) && !(await awaitIndicatorReady(ind, signal, ended)) && ind.current !== null && !ended()) {
+      hideIndicator(ind, "누를 단추가 없는 표시", log);
+    }
+    if (ended()) return false;
+    if (ind.current !== null) return true;
+    log("양보 대기 — 중지 단추가 사라져 다시 띄웁니다");
+    if (!(await restoreStop(ended))) return false;
+    await setIndicatorWaiting(ind, start, recheck, log, signal);
+    return stopButtonUp(ind);
+  };
+  try {
+    log(`양보 대기 시작 — 재확인 ${String(Math.round(recheck / 1000))}초마다(유휴 조회만 · 입력·촬영 0)`);
+    if (ind !== undefined && ind.current !== null) await setIndicatorWaiting(ind, start, recheck, log, signal);
+    for (let k = 1; ; k += 1) {
+      const due = start + k * recheck;
+      for (;;) {
+        const e = yieldEndReason(w, entry, call, signal);
+        if (e !== null) return done(e);
+        if (!(await stopShown())) return done(yieldEndReason(w, entry, call, signal) ?? "no-stop");
+        // ★되살리는 동안(await) 온 끝 사유를 다시 본다 — 그 사이엔 깨울 구독이 없었다(§17 R2-1). 여기서 다음 구독까지는 동기라 틈이 없다.
+        const e1 = yieldEndReason(w, entry, call, signal);
+        if (e1 !== null) return done(e1);
+        const at = now();
+        if (at >= due) break;
+        arm();
+        const n = nap();
+        try {
+          await sleep(due - at, n.until);
+        } finally {
+          n.off();
+        }
+      }
+      // 재확인 — 조회만. 종료 사유로 깨면 결과를 버리고 끝낸다(조회 자식은 읽기 전용이라 제 시한까지 돌다 끝난다). 표시 깨움은 같은 조회를 계속 기다린다.
+      checks += 1;
+      const q = ctl.idleSeconds((diagnostic) => log(diagnostic)).then((v) => ({ v }));
+      let idle: number | null;
+      for (;;) {
+        arm();
+        const n = nap();
+        let r: { v: number | null } | null;
+        try {
+          r = await Promise.race([q, n.until.then(() => null)]);
+        } finally {
+          n.off();
+        }
+        if (r !== null) {
+          idle = r.v;
+          break;
+        }
+        const e = yieldEndReason(w, entry, call, signal);
+        if (e !== null) return done(e);
+        if (!(await stopShown())) return done(yieldEndReason(w, entry, call, signal) ?? "no-stop");
+        const e1 = yieldEndReason(w, entry, call, signal); // 되살리는 동안 온 끝 사유(§17 R2-1)
+        if (e1 !== null) return done(e1);
+      }
+      const e2 = yieldEndReason(w, entry, call, signal);
+      if (e2 !== null) return done(e2);
+      // 사용 중 = 지난 한 주기 안의 사람 입력(유휴를 못 읽으면 «쓰는 중» — `userIsActive` 규칙).
+      if (!userIsActive(idle, now(), w.desktop.lastSelfInputMs, { windowMs: recheck })) return done("idle");
+      log(`양보 대기 — 재확인 ${String(checks)}회: 아직 사용 중(유휴 ${idle === null ? "모름" : `${idle.toFixed(1)}초`})`);
+    }
+  } finally {
+    entry.wake = undefined;
+    signal?.removeEventListener("abort", wake);
+    subs.clear();
+    if (ind !== undefined) {
+      const i = ind.waiters.indexOf(wake);
+      if (i >= 0) ind.waiters.splice(i, 1);
+    }
+  }
+};
+
+/** 양보 대기 결과를 모델에게 — 어디서 들어왔나(`from`)와 어떻게 끝났나. 다음 행동은 조건부로만 말한다(§8-5). */
+const yieldSummary = (y: YieldDone, from: "first" | "mid" | "end"): string => {
+  const waited = `약 ${String(Math.max(1, Math.round(y.waitedMs / 1000)))}초 · 재확인 ${String(y.checks)}회 · 대기 중 입력·촬영 없음`;
+  switch (y.end) {
+    case "idle":
+      return from === "first"
+        ? `★**입력을 하나도 보내지 않았습니다** — 시작하려는 때 사람이 이 컴퓨터를 쓰고 있어 이 호출 안에서 기다렸고(${waited}) 손을 뗀 것을 확인했습니다. ` +
+            "사람이 쓴 뒤라 화면·입력 대상이 바뀌었을 수 있어 **이 열을 그대로 보내지 않았습니다.**"
+        : from === "mid"
+          ? `사람이 쓰는 동안 이 호출 안에서 기다렸고(${waited}) 손을 뗀 것을 확인했습니다. 사람이 쓴 뒤라 화면·입력 대상이 바뀌었을 수 있어 ` +
+            "**보내지 않은 단계는 자동으로 이어 보내지 않았습니다** — «완료» 인 단계는 다시 보내지 마세요."
+          : `모든 단계를 보냈고, 끝 무렵 사람이 쓰기 시작해 사후 화면을 찍기 전에 기다렸고(${waited}) 손을 뗀 것을 확인했습니다.`;
+    case "no-stop":
+      return `사람이 쓰는 동안 기다리던 중 중지 단추(조작 표시)가 사라졌고 다시 띄우지 못해 기다림을 그만두었습니다(${waited}) — 사람이 아직 쓰는 중일 수 있습니다.`;
+    case "message":
+      // ★대기가 사람의 말을 붙잡지 않는다(§17) — 이 호출을 끝내야 모델이 그 메시지를 본다. 사람이 아직 쓰는 중일 수 있어 촬영하지 않는다.
+      return `사람이 쓰는 동안 기다리던 중 이 대화에 사람의 새 메시지가 와서 기다림을 그만두었습니다(${waited}) — 그 메시지를 먼저 보세요.`;
+    case "stopped":
+      return `사람이 쓰는 동안 기다리던 중 중지 요청을 받았습니다(${waited}).`;
+    case "turn-ended":
+      return `이 작업이 끝나 기다림을 그만두었습니다(${waited}).`;
+    case "cancelled":
+    case "halted":
+      return `조작이 취소되어 기다림을 그만두었습니다(${waited}).`;
+  }
+};
+
+/**
+ * **`do` 한 호출 — 진행 중 기록의 수명을 쥔다** (2026-11-30 §10-1). 첫 `await` 전에 `inflight` 에 넣고 어느 반환·예외든 뺀다 —
+ * 그 사이 끝난 턴(`onTurnEnd`)이 이 기록에 남는다. 입력 점유·리스는 그대로 `beginAction` 통과 뒤에만.
+ */
 const runSteps = async (
   w: Wiring,
   frameId: string,
   raw: readonly RawStep[],
   host: PluginHost | undefined,
+  signal?: AbortSignal,
+): Promise<RunResult> => {
+  const entry: DoEntry = { owner: host?.turn?.threadKey ?? "unknown", startedMs: Date.now(), turnEnded: false };
+  w.desktop.inflight.add(entry);
+  try {
+    return await runStepsIn(w, frameId, raw, host, entry, signal);
+  } finally {
+    w.desktop.inflight.delete(entry);
+  }
+};
+
+const runStepsIn = async (
+  w: Wiring,
+  frameId: string,
+  raw: readonly RawStep[],
+  host: PluginHost | undefined,
+  entry: DoEntry,
   signal?: AbortSignal,
 ): Promise<RunResult> => {
   const cancelled = (): boolean => signal?.aborted === true;
@@ -866,7 +1139,8 @@ const runSteps = async (
   //  **뒤에** 시각을 잡아서, 로그의 «검사까지» 가 do 진입부터가 아니었다 — Windows 는
   //  권한 확인이 프로세스 호출이라 거기서 예산을 먹을 수 있는데 그 구간이 통째로 빠졌다.
   //  ★구간 이름과 재는 구간을 **일치**시킨다. 안 잰 시간을 실측처럼 쓰지 않는다.
-  const tDo = Date.now();
+  // ★진입 시각·소유자는 진행 중 기록(`entry`)이 정한 값 하나를 쓴다 — 턴 종료 경계와 호출 예산이 같은 기준을 본다(양보 구현 R1 선택 개선).
+  const tDo = entry.startedMs;
   let tPreflight = tDo;
   let tIdle = tDo;
 
@@ -875,6 +1149,25 @@ const runSteps = async (
     const st = toStep(r);
     if (typeof st === "string") return textOnly(`열을 받지 못했습니다 — ${st}`);
     steps.push(st);
+  }
+  // ★**사람의 중지 조합은 예약이다 — 입구에서, 무엇도 하기 전에** (2026-11-30, 설계 `…-stop-combo.md` §3-2). 권한 확인·리스·표시·장부 갚기·
+  //  입력 어느 것보다 먼저 거절한다(부작용 0). 표시가 있는 배선만 — 감지가 있는 곳에서만 그 조합이 «중지» 다.
+  //  ★예약 열은 **첫 `await` 전에 반드시 돌아간다**(구현 R1). 잠겨 있으면 «열을 고쳐 보내라» 가 아니라 잠금 안내(«다시 시도하지 마라»)로 —
+  //   잠금이라고 건너뛰어 아래 `beginAction` 에 맡기면, 권한 확인을 기다리는 사이 사람 메시지가 잠금을 풀 때 그 열이 그대로 나간다.
+  if (w.indicator !== undefined) {
+    const at = stopKeysAt(steps);
+    if (at !== null && w.desktop.handback !== null) {
+      host?.log(`조작 거절 — user-stopped · 중지 조합(${STOP_KEYS.label}) 예약 열`);
+      return textOnly(beginRejection({ ok: false, reason: "user-stopped" }));
+    }
+    if (at !== null) {
+      host?.log(`조작 거절 — 중지 조합(${STOP_KEYS.label}) 예약 · ${String(at + 1)}번째`);
+      return textOnly(
+        `열을 보내지 않았습니다 — ${String(at + 1)}번째에서 **${STOP_KEYS.label} 가 함께 눌린 상태**가 됩니다. 그 조합은 사람이 조작을 중지하는 키라 ` +
+          "비서는 보낼 수 없습니다(아무 입력도 보내지 않았습니다). 단독 `esc` 는 그대로 앱에 갑니다 — `esc` 를 누를 때 `shift` 나 한 글자 키를 " +
+          "같이 누르고 있지 않게 열을 고쳐 보내세요(`esc` 를 누른 채의 한 글자 키도 Shift 를 함께 누를 수 있어 막힙니다).",
+      );
+    }
   }
 
   const perm = await ctl.controlPreflight();
@@ -895,15 +1188,18 @@ const runSteps = async (
     );
   }
 
-  const owner = host?.turn?.threadKey ?? "unknown";
+  const owner = entry.owner;
   // ★**단계별 소요를 잰다 — 정책은 안 바꾼다** (2026-09-20, 긴급 인계서 C).
   //  «캡처 → 응답 반환 → do 도착 → preflight/idle → 실제 실행» 중 **어디가 예산을
   //  먹는지** 아무도 안 재고 있었다. TTL 후보를 고르기 전에 그 분해가 먼저다.
+  // ★양보 판정의 기준은 유휴 조회 **호출 직전** 시각이다(2026-11-30 §9-1) — 표본은 호출 안의 어느 순간이라, 그 뒤의 사람 입력은 표본이 봤거나 실행부가 본다.
+  const tIdleStart = Date.now();
   const idle = await ctl.idleSeconds((diagnostic) => host?.log(diagnostic));
   tIdle = Date.now();
   if (cancelled()) return cancelledBeforeInput();
   const now = tIdle;
-  const begin = beginAction(w.desktop, owner, now, idle);
+  // ★사람이 쓰는 중이면 거절하지 않고 이 호출 안에서 기다린다(`waitFirst` — 2026-11-30 §3-2). 잠금·유휴 모름·다른 소유자는 종전 그대로 거절.
+  const begin = beginAction(w.desktop, owner, now, idle, { yieldToUser: true });
   if (!begin.ok) {
     // ★**같은 소유자가 같은 이유로 연달아 막힌 횟수를 센다** — 모델은 매 호출이 독립이라
     //  스스로 못 센다. 소유자나 이유가 바뀌면 1부터 다시(다른 상황이다).
@@ -937,13 +1233,34 @@ const runSteps = async (
     ...(w.indicator !== undefined ? { file: path.join(w.indicator.stopDir, `tiguclaw-cu-stop-${randomUUID()}`) } : {}),
   };
   w.desktop.calls.add(call);
+  /** 이 호출의 표시(중지 단추) — 시작 때와 양보 대기 중 되살릴 때 **같은 인자**로 띄운다. */
+  const showStop = (ind: Indicator): void =>
+    showIndicator(ind, owner, indicatorLabel(host), (via) => void onUserStop(w, host, via), (m) => host?.log(m), indicatorWaitLabel(host),
+      // 조작 표시 색(설정 — 쓸 때마다 읽는다 · 모르는 값은 주황). 이미 떠 있는 표시는 그대로이고 다음 기동부터 바뀐다.
+      indicatorColorOf((host?.settings as Readonly<Record<string, unknown>> | undefined)?.["indicatorColor"]));
+  /**
+   * 양보 대기 중 사라진 중지 단추를 다시 띄운다(§17 R1-4) — 중지·취소·플러그인 종료 뒤엔 띄우지 않는다(`false`).
+   * `giveUp` = 부르는 쪽의 끝 사유(사람의 새 메시지·턴 종료 등) — 잔존 정리·준비를 기다리는 중에도 그것이 오면 바로 그만둔다(§17 R3-2).
+   */
+  const restoreStop = async (giveUp: () => boolean): Promise<boolean> => {
+    const ind = w.indicator;
+    if (ind === undefined || ind.current !== null) return true;
+    const quit = (): boolean => ind.halted || call.requested || cancelled() || giveUp();
+    if (quit()) return false;
+    if (ind.zombies.size > 0) await settleZombies(ind, signal, quit);
+    if (quit()) return false;
+    showStop(ind);
+    if (ind.current === null) return false;
+    // 프로세스를 띄운 것만으로는 단추가 아니다 — 실제 단추 자리 보고까지 확인한다. 안 되면 내린다(그 세대의 늦은 콜백은 무효 · §17 R2-2·R3-1).
+    if (await awaitIndicatorReady(ind, signal, quit)) return true;
+    if (ind.current !== null) hideIndicator(ind, "되살린 표시가 준비되지 않음", (m) => host?.log(m));
+    return false;
+  };
   if (w.indicator !== undefined) {
     // 앞서 내린 표시가 끝나기를 잠깐 기다린 뒤 띄운다(정상은 수 ms) — 안 끝났으면 `showIndicator` 가 새로 띄우지 않고, 누름은 `clearPillFor` 가 막는다.
     if (w.indicator.zombies.size > 0) await settleZombies(w.indicator, signal);
     // 기다리는 사이 중지·취소됐으면 띄우지 않는다(중지로 내린 표시가 리스 없이 되살아나지 않게 — R6). 플러그인 종료는 `halted` 가 막는다.
-    if (!call.requested && !cancelled()) {
-      showIndicator(w.indicator, owner, indicatorLabel(host), (via) => void onUserStop(w, host, via), (m) => host?.log(m));
-    }
+    if (!call.requested && !cancelled()) showStop(w.indicator);
   }
   try {
     return withEscHead(await afterBegin(), call);
@@ -972,6 +1289,13 @@ const runSteps = async (
   // ★**쐈나, 쐈는지 모르나** — 프레임을 버릴지 가를 유일한 기준이다(계약: 화면이 안 바뀌었으면
   //  프레임은 여전히 유효하다). 발사 **직전**에 세운다.
   let fired = false;
+  // ★양보 대기(2026-11-30 §8-3) — 들어온 길과 결과. 있으면 끝의 응답이 달라진다(재관찰만 촬영 · 나머지는 글만).
+  let yieldDone: YieldDone | undefined;
+  let humanSeenNoWait = false;
+  const endYieldDisplay = (): void => {
+    // 대기가 어느 길로 끝나든 표시를 내린다(복귀 요청 없음 — 다음 `do` 가 다시 띄운다). 중지는 이미 `onUserStop` 이 내렸다.
+    if (w.indicator !== undefined && w.indicator.current !== null && w.indicator.owner === owner) hideIndicator(w.indicator, "양보 대기 끝", (m) => host?.log(m));
+  };
   try {
     // ★★**이전 정리 실패분을 먼저 갚는다**(아스트라 외부 검토 ⑩). 잔여가 있으면 화면 상태가
     //  **이미 오염**돼 있다(shift 가 눌린 채면 다음 클릭이 범위 선택이 된다).
@@ -992,6 +1316,16 @@ const runSteps = async (
         );
       }
     }
+    if (begin.ok && begin.waitFirst === true) {
+      // ★첫 입력 전 양보(§8-3) — 잔여 해제(위) 뒤, 프레임 검사·계획보다 **먼저** 기다린다: 프레임 거절의 자동 촬영이 사람이 쓰는 화면을 찍지 않게.
+      //  끝나면 이 열은 보내지 않는다(사람이 쓴 뒤 — §8-2). 재관찰 대상은 원 프레임(못 찾으면 주 화면 + 그 이유).
+      const fc0 = frameCheck(w.desktop.frames.get(owner), frameId, owner);
+      if (fc0.ok) sceneTarget = fc0.frame.target;
+      host?.log(`조작 양보 — 첫 입력 전 사람 사용(유휴 ${idle === null ? "모름" : `${idle.toFixed(1)}초`})`);
+      yieldDone = await yieldWait(w, host, entry, call, restoreStop, signal);
+      endYieldDisplay();
+      report = (fc0.ok ? "" : `${frameRejectionReason(fc0.why)}\n`) + yieldSummary(yieldDone, "first");
+    } else {
     const fc = frameCheck(w.desktop.frames.get(owner), frameId, owner);
     if (!fc.ok) {
       host?.log(
@@ -1051,6 +1385,11 @@ const runSteps = async (
     if (cancelled()) return cancelledBeforeInput();
     // ★사용자 Esc — MCP 취소와 **따로** 본다(문구가 다르다). 이 검사와 `posting = true` 사이에 `await` 가 없다.
     if (call.requested) return textOnly("중지 요청이 감지되어 입력을 보내지 않았습니다.");
+    // 실행부가 입력 0 으로 거절하면 둘 다 되돌린다(아래 — 누르지 않은 키를 떼지 않게 · 사람의 최근 입력을 «우리 입력» 으로 덮지 않게).
+    const heldBeforePost = w.desktop.held;
+    const selfInputBefore = w.desktop.lastSelfInputMs;
+    // ★양보 판정(§8-1·§9-1) — 기준 = 유휴 조회 호출 직전과 우리 마지막 입력(잔여 해제 포함) 중 늦은 것. 본 입력에만 켠다(해제 post 는 멈추면 안 된다).
+    const yieldOpt = { epsMs: SELF_INPUT_EPSILON_MS, sinceMs: Math.max(tIdleStart, selfInputBefore ?? 0) };
     w.desktop.held = mergeHeld(w.desktop.held, p.touched);
     fired = true;
     call.posting = true;
@@ -1058,7 +1397,7 @@ const runSteps = async (
     let sent: Awaited<ReturnType<ControlBackend["post"]>>;
     try {
       // 멈춤 요청 파일은 **본 입력에만** — 해제 post 는 멈추면 안 된다.
-      sent = await ctl.post(p.events, signal, call.file !== undefined ? { stopFile: call.file } : undefined);
+      sent = await ctl.post(p.events, signal, { ...(call.file !== undefined ? { stopFile: call.file } : {}), yield: yieldOpt });
     } catch (e) {
       postThrew = true;
       // 실행부의 예상 밖 거부도 정리와 현재 결과를 건너뛰지 않는다. 진행은 알 수 없다.
@@ -1082,6 +1421,16 @@ const runSteps = async (
     const oc: StepsOutcome = postThrew
       ? { status: steps.map(() => "불명") }
       : stepsOutcome(sent.stdout, steps.length, sent.ok);
+    if (oc.refused !== undefined) {
+      // ★실행부가 **첫 입력 전에** 지금 자판 배치로 풀어 겹쳐 누르기를 거절했다(Windows — 2026-11-30 §7 v4). 완전한 거절 줄은 발사 루프 전에만
+      //  나오므로 **입력 0** 이 확정이다 — 그 뒤 취소돼 `ok:false` 로 와도 같다(독립 검토 R1: `touched` 로 두면 누르지 않은 키를 뗀다).
+      //  장부·자기 입력 시각은 발사 전 값으로(이 열은 아무것도 안 눌렀다), 화면이 안 바뀌었으니 프레임을 남긴다.
+      w.desktop.held = heldBeforePost;
+      w.desktop.lastSelfInputMs = selfInputBefore;
+      fired = false;
+      host?.log(`조작 거절 — 실행부 배치 판정(key-already-down: ${oc.refused.key} / ${oc.refused.held})`);
+      return textOnly(planRejection("key-already-down", `«${oc.refused.key}»(이 자판 배치에서 이미 누른 «${oc.refused.held}» 와 같은 키)`));
+    }
     if (sent.ok && sent.fired === 0) {
       // ★한 번도 안 쐈다 — 누른 것이 없으니 **뗄 것도 없다.** 여기서 비우지 않으면 아래
       //  정리가 **누른 적 없는 키에 keyup 을 쏜다**(아스트라가 경계한 «무조건 해제»).
@@ -1092,10 +1441,17 @@ const runSteps = async (
       // ★**완주했을 때만** 줄인다 — 짝이 맞은 것은 이미 떼어졌으므로, 뒤따르는 정리가
       //  이미 뗀 키를 또 떼지 않는다(쓸데없이 유휴 시계를 리셋한다).
       w.desktop.held = { keys: [...p.holds.keys], buttons: [...p.holds.buttons] };
+    } else if (sent.ok && oc.stoppedAt !== undefined && p.heldBefore[oc.stoppedAt.i] !== undefined) {
+      // ★★**실행부가 멈춘 단계를 정상 보고한 부분 중단 — 장부 = 그 단계 직전까지 실제로 누른 것** (2026-11-30, `…-stop-combo.md` §6 후속).
+      //  종전엔 여기도 `touched` 그대로라 **아직 안 누른 키·이미 뗀 키에도 keyup** 이 갔다(맥 합성 실측: 중지 뒤 `keyup x`,
+      //  키 뗌에 반응하는 표적에선 멈춘 뒤 동작 1회). 멈춘 단계는 키를 하나도 쏘지 않았다(`planSteps` `heldBefore` 주석).
+      //  완주 가지처럼 대입한다 — 발사 전 장부는 위(`afterBegin` 첫머리)에서 갚았거나 거절했으므로 이 열의 것뿐이다.
+      w.desktop.held = { keys: [...(p.heldBefore[oc.stoppedAt.i] ?? [])], buttons: [] };
     }
-    // ★그 밖(부분 중단·실패)은 장부를 **`touched` 그대로** 둔다. `touched` 는 «도중에 누르는
-    //  것 전부» 라 실제로 눌린 것의 **상위집합**이다 — 안 눌린 키에 keyup 이 한 번 더 가는
-    //  것은 무해하지만, **눌린 채 남는 키는 사용자 기계에 미아로 남는다.** 값이 다르다.
+    // ★그 밖(실패·예외·멈춘 단계 번호가 열 밖)은 장부를 **`touched` 그대로** 둔다. 어디까지 쐈는지 모르므로 실제로 눌린 것의
+    //  **상위집합**을 놓는다 — 눌린 채 남는 키는 사용자 기계에 미아로 남는다(고아 keyup 보다 나쁘다).
+    //  ★한계(종전과 같음): 성공 종료인데 멈춤 줄만 빠지면 `stepsOutcome` 이 «완주» 로 읽어 위 완주 가지(`holds`)로 간다 — 실행부가 진행 줄을
+    //   바로 쓰고(맥)·줄마다 비워(Windows) 그런 유실은 관측된 적 없다(독립 검토 R1 비차단).
 
     let releaseFailure = "";
     // ★★**정리는 «성공/실패» 가 아니라 «장부에 남았나» 로 한다**(계약 2). 가드가 멈춘
@@ -1119,7 +1475,10 @@ const runSteps = async (
       host?.log(`조작 실패 — ${sent.reason}: ${sent.detail}`);
       // MCP 요청 취소 뒤에는 응답이 버려질 수 있다. 입력 내용 없이 부분 진행을 장부 로그에도 남긴다.
       host?.log(`조작 부분 결과 — ${oc.status.map((status, i) => `${i + 1}:${status}`).join(", ")}`);
-      report = `${postFailureMessage(sent.reason, sent.detail)}\n\n${reportSteps(p.describes, oc)}`;
+      // ★실행부가 루프를 끝냈다는 증거(`busy` 줄)가 있으면 «어디까지 나갔는지 모른다» 가 아니다 — 입력은 끝까지 나갔고 최종 응답만 실패했다(양보 구현 R3).
+      report = oc.status.every((s) => s === "완료")
+        ? `★**입력은 끝까지 보냈습니다**(실행부 진행 줄로 확인) — 다만 실행부의 최종 응답이 실패로 끝났습니다(${sent.detail}). **같은 행동을 다시 보내지 마세요.**\n\n${reportSteps(p.describes, oc)}`
+        : `${postFailureMessage(sent.reason, sent.detail)}\n\n${reportSteps(p.describes, oc)}`;
     } else {
       const done = oc.status.filter((s) => s === "완료").length;
       host?.log(
@@ -1133,13 +1492,49 @@ const runSteps = async (
       host?.log(warning);
       report += `\n\n${warning}`;
     }
+    // ★열 도중·열 끝 양보(§8-3·§9-2) — 실행부가 사람 입력을 보고 멈췄거나 끝 무렵 봤으면, 우리 것을 **놓은 뒤에만** 같은 호출 안에서 기다린다.
+    //  사람의 중지가 겹쳤으면 중지가 이기고(기다리지 않는다), 놓지 못했으면 눌린 채 기다리지 않는다(위 경고로 끝).
+    // ★사람 입력의 증거(실행부 줄)와 대기 조건을 가른다(양보 구현 R2) — 증거는 실행부가 실패로 끝나도 남는다(줄을 낸 뒤 취소·판독 실패).
+    //  기다리는 것은 정상 종료 + 중지 없음 + 놓기 성공일 때뿐이고, 증거가 있는데 못 기다리면 **사후 화면을 찍지 않는다** — 사람이 쓰는 화면이다.
+    const yieldFrom = oc.stoppedAt?.why === "user-active" ? "mid" : oc.busyAfter === true ? "end" : null;
+    if (yieldFrom !== null && (!sent.ok || call.requested || releaseFailure !== "")) humanSeenNoWait = true;
+    if (yieldFrom !== null && sent.ok && !call.requested) {
+      if (releaseFailure !== "") report += "\n\n사람이 쓰기 시작한 것을 봤지만 눌린 입력을 놓지 못해 기다리지 않았습니다(사후 화면은 찍지 않았습니다).";
+      else {
+        host?.log(`조작 양보 — ${yieldFrom === "mid" ? `${String((oc.stoppedAt?.i ?? 0) + 1)}번째 직전` : "열 끝"} 사람 사용 · 놓은 키 ${String(p.touched.keys.length)}개 이하`);
+        yieldDone = await yieldWait(w, host, entry, call, restoreStop, signal);
+        endYieldDisplay();
+        report += `\n\n${yieldSummary(yieldDone, yieldFrom)}`;
+      }
+    }
+    }
   } finally {
     // ★성공이든 실패든 **반드시** 활성 행동과 리스를 정리한다(§14-2).
     //  ★★단 **프레임은 «쐈을 때만» 버린다** — 계획 단계 거절은 화면을 안 바꿨으므로,
     //   거절 문구가 말하는 *"좌표를 고쳐 다시"* 가 실제로 가능해야 한다.
-    endAction(w.desktop, owner, Date.now(), { keepFrames: !fired });
+    // ★사람이 쓰는 동안 기다렸으면(어느 끝이든) 그 전 화면 id 는 낡았다 — 다음 `do` 가 옛 좌표로 누르지 않게 버린다(§14 · 재관찰은 이 뒤에 새 id 를 낸다).
+    endAction(w.desktop, owner, Date.now(), { keepFrames: !fired && yieldDone === undefined });
     // 표시 수명 = 리스 유효성 — 행동이 끝날 때마다 유휴 타이머를 다시 건다.
     if (w.indicator !== undefined) settleIndicator(w.indicator, w.desktop, (m) => host?.log(m));
+  }
+  if (humanSeenNoWait) return textOnly(report);
+  // 재관찰 직전 확인 — 그 사이 중지·취소·턴 종료가 왔거나 대기 표시가 아직 꺼지지 않았으면 찍지 않는다(양보 구현 R1). 실제 촬영 경계에서 한 번 더 본다.
+  let beforeCapture: (() => string | null) | undefined;
+  if (yieldDone !== undefined) {
+    // 턴이 끝나 대기를 그만뒀으면 그 소유자의 리스도 놓는다(§9-3) — `endAction` 이 시각을 갱신해 `releaseAtTurnEnd` 가 늦은 종료로 거절하므로 여기서.
+    if (yieldDone.end === "turn-ended" && w.desktop.lease !== null && w.desktop.lease.owner === owner) w.desktop.lease = null;
+    // 재관찰(유휴)만 찍는다 — 나머지는 사람이 쓰는 중일 수 있어 글만(§8-3).
+    if (yieldDone.end !== "idle") return textOnly(report);
+    const settled = w.indicator === undefined ? true : await settleZombies(w.indicator, signal);
+    beforeCapture = (): string | null => {
+      const e = yieldEndReason(w, entry, call, signal);
+      if (e === "stopped") return "재관찰 직전에 중지 요청을 받아 화면을 다시 찍지 않았습니다.";
+      if (e === "turn-ended") return "재관찰 직전에 이 작업이 끝나 화면을 다시 찍지 않았습니다.";
+      if (e === "message") return "재관찰 직전에 이 대화에 사람의 새 메시지가 와서 화면을 다시 찍지 않았습니다 — 그 메시지를 먼저 보세요.";
+      if (e !== null) return "재관찰 직전에 조작이 취소되어 화면을 다시 찍지 않았습니다.";
+      if (!settled) return `대기 표시가 아직 꺼진 것을 확인하지 못해 화면을 다시 찍지 않았습니다. ${nextAfterYield(undefined, false)}`;
+      return null;
+    };
   }
 
   // ★★**사후 장면** — 행동이 끝나면 **지금 상태를 돌려준다**(§15-23·§15-26).
@@ -1151,7 +1546,8 @@ const runSteps = async (
   try {
     // ★★**행동한 그 화면**을 다시 본다 — `{kind:"screen"}` 고정이 아니다(2026-09-19).
     //  보조 모니터 위에서 행동하고 주 모니터를 돌려주면 모델이 **다른 화면으로 판정**한다.
-    const scene = await captureScene(w, sceneTarget, host, { afterAction: true });
+    const scene = await captureScene(w, sceneTarget, host, { afterAction: true, ...(beforeCapture === undefined ? {} : { beforeCapture }) });
+    if (scene.vetoed === true) return textOnly(`${report}\n\n${scene.content.map((c) => (c.type === "text" ? c.text : "")).join("")}`);
     // ★**그림이 아니라 «쓸 수 있는 새 id 를 냈나»로 정한다** (2026-09-21 적대 검토 P1·P2).
     //  둘은 갈린다 — 상한 초과는 «그림 없는데 id 유효», 기하 실패는 «그림 있는데 id 없음».
     //  다음 수가 약속하는 것은 그림이 아니라 **id** 이므로 그것을 잰다.
@@ -1159,14 +1555,14 @@ const runSteps = async (
       content: [
         {
           type: "text" as const,
-          text: `${report}\n${nextAfterCapture(scene.frameId, scene.content.some((c) => c.type === "image"))}`,
+          text: `${report}\n${(yieldDone !== undefined ? nextAfterYield : nextAfterCapture)(scene.frameId, scene.content.some((c) => c.type === "image"))}`,
         },
         ...scene.content,
       ],
     };
   } catch (e) {
     return textOnly(
-      `${report}\n${nextAfterCapture(undefined, false)}\n\n★사후 화면을 찍지 못했습니다(${String(e).slice(0, 80)}).`,
+      `${report}\n${(yieldDone !== undefined ? nextAfterYield : nextAfterCapture)(undefined, false)}\n\n★사후 화면을 찍지 못했습니다(${String(e).slice(0, 80)}).`,
     );
   }
   }
@@ -1185,7 +1581,11 @@ const actionTools = (w: Wiring, host?: PluginHost) => [
       "★**화면이 바뀌어야 다음을 정할 수 있는 지점은 열 안에 두지 마세요.** 거기서 끊고 " +
       "돌려받은 그림을 본 뒤 새 `do` 를 부르세요 — `wait` 는 시간만 보낼 뿐 **확인이 아닙니다**.\n" +
       "★글자·키를 내기 **직전마다 전면 창이 그대로인지** 확인합니다. 달라졌으면 **그 자리에서 " +
-      "멈추고** 어디까지 했는지 알려 드립니다(남의 창에 글자가 들어가는 것을 막습니다).",
+      "멈추고** 어디까지 했는지 알려 드립니다(남의 창에 글자가 들어가는 것을 막습니다).\n" +
+      // 양보(2026-11-30, 설계 `…-yield-to-human.md`) — 모델이 «막혔다» 로 읽고 재시도·포기하지 않게.
+      "★**사람이 키보드·마우스를 쓰기 시작하면** 다음 안전 지점에서 멈추고 우리가 누른 키를 놓은 뒤 **이 호출 안에서 기다립니다**" +
+      `(${String(YIELD_RECHECK_MS / 1000)}초마다 재확인만 · 대기 중 입력·촬영 없음 · 시간 상한 없음 — 손을 떼거나 중지·취소되거나 이 대화에 새 메시지가 올 때까지). ` +
+      "사람이 쓴 뒤엔 남은 단계를 자동으로 보내지 않고 새 화면을 돌려줍니다 — 이미 보낸 단계는 다시 보내지 마세요.",
     {
       frameId: z
         .string()
@@ -1251,10 +1651,10 @@ const actionTools = (w: Wiring, host?: PluginHost) => [
                   "Windows 는 캐럿을 옮기지만 **맥은 화면만 스크롤하고 삽입점은 그대로**입니다(2026-09-19 실측). " +
                   "줄 맨 앞/끝은 맥에서 `cmd`+`left`/`right` 입니다. 받아는 주지만 **결과가 갈립니다.**\n" +
                   "★**누른 것은 반드시 이 열 안에서 뗍니다** — 짝이 안 맞으면 거절합니다" +
-                  // ★표시가 있는 플랫폼만 (2026-11-24, ⑤ Windows 확대 §3-5) — 감지가 키 상태 하나라 우리 `esc` 와 사람의 Esc 를 못 가른다.
+                  // ★표시가 있는 플랫폼만 (2026-11-30, 설계 `…-stop-combo.md`) — 거기서만 그 조합이 사람의 중지이고 입구가 막는다(`stopKeysAt`).
                   (w.indicator !== undefined
-                    ? "\n★제어 표시가 떠 있는 동안 보낸 `esc` 는 사용자의 Esc(멈춤·제어 반환)와 구별되지 않을 수 있습니다 — " +
-                      "메뉴·대화상자는 닫기 단추 등 다른 길이 있으면 그쪽을 쓰세요."
+                    ? `\n★\`shift\`+\`esc\`(${STOP_KEYS.label})는 **사람의 중지 조합**이라 보낼 수 없습니다 — 그 상태가 되는 열은 아무것도 보내지 않고 거절합니다` +
+                      "(`esc` 를 누른 채의 한 글자 키도 Shift 를 함께 누를 수 있어 막힙니다). 단독 `esc` 는 그대로 앱에 갑니다."
                     : ""),
               ),
             ms: z.number().int().min(0).max(5_000).optional().describe("wait 이 보낼 시간(ms)"),
@@ -1303,8 +1703,30 @@ const onTurnEnd = (
   const owner = ev.payload["threadKey"];
   if (typeof owner !== "string") return;
   if (ev.type === "llm.turn_error" && ev.payload["hasFallback"] === true) return;
+  // ★진행 중 `do` 에 **먼저 기록**하고 대기 중이면 깨운다(2026-11-30 §9-3·§10-1) — 그 호출 시작 뒤의 종료만. 대기 전·유휴 조회 중 도착분도 이 기록이 진다.
+  for (const e of w.desktop.inflight) {
+    if (e.owner === owner && ev.ts >= e.startedMs) {
+      e.turnEnded = true;
+      e.wake?.();
+    }
+  }
   if (!releaseAtTurnEnd(w.desktop, owner, ev.ts)) return;
   if (w.indicator !== undefined && w.indicator.owner === owner) hideIndicator(w.indicator, "작업 종료", log);
+};
+
+/**
+ * **그 대화의 진행 중 `do` 에 사람의 새 메시지를 기록하고 대기 중이면 깨운다** (§17) — 상한 없는 대기가 사람의 말을 붙잡지 않게.
+ * 그 호출 시작 뒤에 **받은** 말만(`humanMessageArrival`) · 다른 대화는 무관.
+ */
+const onHumanMessage = (d: Desktop, ev: { type: string; ts: number; payload: Readonly<Record<string, unknown>> }): void => {
+  const m = humanMessageArrival(ev);
+  if (m === null) return;
+  for (const e of d.inflight) {
+    if (e.owner === m.thread && m.atMs >= e.startedMs) {
+      e.messaged = true;
+      e.wake?.();
+    }
+  }
 };
 
 export default class ComputerUsePlugin {
@@ -1321,8 +1743,8 @@ export default class ComputerUsePlugin {
   }
 
   /**
-   * 캡처는 도구 호출 때만 일어난다. 상시로 하는 일은 둘 — **사람의 새 메시지가 Esc 잠금을 푸는지** 본다(⑤) · **작업이 끝나면
-   * 리스를 놓고 표시를 내린다**(`onTurnEnd`).
+   * 캡처는 도구 호출 때만 일어난다. 상시로 하는 일은 둘 — **사람의 새 메시지가 Esc 잠금을 푸는지·그 대화의 양보 대기를 끝내는지** 본다(⑤ · §17) ·
+   * **작업이 끝나면 리스를 놓고 표시를 내린다**(`onTurnEnd`).
    * ★채널이 찍은 수신 시각(`receivedAt`)이 잠금 시각보다 엄격히 클 때만 푼다(`resumeByHuman`).
    */
   async startService(_bus?: unknown, host?: PluginHost): Promise<void> {
@@ -1332,8 +1754,11 @@ export default class ComputerUsePlugin {
     const offs = [
       host.on("channel.message.in", (ev) => {
         const at = humanReceivedAt(ev);
-        if (at !== null && resumeByHuman(d, at)) host.log("사람의 새 메시지 — Esc 조작 잠금을 풀었습니다");
+        if (at !== null && resumeByHuman(d, at)) host.log("사람의 새 메시지 — 중지 조작 잠금을 풀었습니다");
+        onHumanMessage(d, ev);
       }),
+      // 줄에 선 말의 도착 알림 — 화면 인입보다 먼저 온다(§17 R1-1). 잠금 해제는 종전대로 화면 인입만.
+      host.on("channel.message.queued", (ev) => onHumanMessage(d, ev)),
       // 작업이 끝나면 표시를 바로 내린다(유휴 60초는 종료 신호가 없을 때의 안전망) — `onTurnEnd`.
       ...TURN_END_EVENTS.map((type) => host.on(type, (ev) => onTurnEnd(this.w, ev, (m) => host.log(m)))),
     ];

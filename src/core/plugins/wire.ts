@@ -34,7 +34,24 @@ import {
 import { createPluginHost, type PluginHost, type PluginTurn } from "./host.js";
 import type { EventBus } from "../eventbus.js";
 import { appRoot } from "../paths.js";
-import type { LoadedPlugin } from "./loader.js";
+import { isBundledRoot, type LoadedPlugin } from "./loader.js";
+
+/**
+ * **코어가 수명을 맡기는 번들 플러그인 도구** (2026-11-30, 정태님 «개발본에 적용 · 별도 대기 상한 없음», 설계
+ * `docs/decisions/2026-11-30-computer-use-yield-to-human.md` §16·§17).
+ *
+ * ★목록은 **신뢰 결정**이라 판정식으로 바꿀 수 없다 — 그래서 여기 한 곳에만 둔다. 이 도구들은 Codex·OpenAI 브리지에서 잡 소유 천장
+ *  (`JOB_OWNING_TOOL_CALL_TIMEOUT_MS` — 설치자의 작업 수명 + 5분, 기본 무한)을 받는다(Claude 는 모든 도구가 이미 그 천장이다).
+ * ★**번들 뿌리에서 로드된 그 이름의 플러그인**에만 준다(`isBundledPlugin`) — 홈의 동명 플러그인은 로더가 이미 거절하지만(`refusalToRun`),
+ *  여기서도 뿌리를 다시 본다. 다른 플러그인·같은 이름의 도구·외부 MCP·도구 자기신고로는 풀리지 않는다(`mcp-registry.ts` `lifetimeToolsOf`).
+ * - `computer-use` `do`: 사람이 쓰는 동안 같은 호출 안에서 기다린다 — 끝은 유휴·중지·취소·턴 종료·플러그인 종료·새 사람 메시지(그 도구 자신의 종료 조건).
+ */
+const LIFETIME_OWNING_BUNDLED_TOOLS: Readonly<Record<string, readonly string[]>> = {
+  "computer-use": ["do"],
+};
+
+/** 이 플러그인이 앱 설치 루트의 번들 뿌리(`<appRoot>/plugins/<이름>`)에서 왔나. */
+const isBundledPlugin = (lp: LoadedPlugin): boolean => isBundledRoot(path.dirname(lp.pluginDir));
 
 /** 배선 결과 — 회귀가 콘솔 대신 이 값을 본다. */
 export interface WireResult {
@@ -237,18 +254,25 @@ export const wirePlugin = async (
           undo.push(() => {
             unregisterMcpServer(lp.manifest.name);
           });
-          registerMcpServer(lp.manifest.name, (ctx) => {
-            // ★턴 좌표를 **호스트로 감싸서** 준다 — 플러그인은 좌표가 아니라 능력을 받는다.
-            const fresh = getMcpServer(
-              createPluginHost(lp.manifest.name, needs, ctx, lp.manifest.settings ?? [], ctx?.abortSignal),
-            );
-            if (fresh === undefined) {
-              throw new Error(
-                `plugin '${lp.manifest.name}' getMcpServer() 가 이번엔 undefined 를 돌려줬습니다`,
+          registerMcpServer(
+            lp.manifest.name,
+            (ctx) => {
+              // ★턴 좌표를 **호스트로 감싸서** 준다 — 플러그인은 좌표가 아니라 능력을 받는다.
+              const fresh = getMcpServer(
+                createPluginHost(lp.manifest.name, needs, ctx, lp.manifest.settings ?? [], ctx?.abortSignal),
               );
-            }
-            return fresh;
-          });
+              if (fresh === undefined) {
+                throw new Error(
+                  `plugin '${lp.manifest.name}' getMcpServer() 가 이번엔 undefined 를 돌려줬습니다`,
+                );
+              }
+              return fresh;
+            },
+            // 신뢰는 **이 등록(번들 뿌리의 그 플러그인 `getMcpServer`)** 에만 — 같은 플러그인의 `getTools` 서버(`<이름>-tools`)는 받지 않는다.
+            isBundledPlugin(lp) && Object.hasOwn(LIFETIME_OWNING_BUNDLED_TOOLS, lp.manifest.name)
+              ? LIFETIME_OWNING_BUNDLED_TOOLS[lp.manifest.name]
+              : undefined,
+          );
           result.wired.push("mcp");
           console.log(
             `registered mcp server from plugin: ${lp.manifest.name} (from ${relDir})`,

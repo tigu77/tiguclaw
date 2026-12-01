@@ -35,9 +35,11 @@ import {
   GLIDE_TICK_MS,
   keyDryEvents,
   postTimeoutMs,
+  yieldEnv,
   type LowEvent,
+  type YieldOpt,
 } from "./control.js";
-import { GLOW, watchIndicatorChild, type IndicatorHandle, type PillRect, type StopVia } from "./indicator.js";
+import { GLOW, SHADE, indicatorColorEnv, watchIndicatorChild, type IndicatorColor, type IndicatorHandle, type PillRect, type StopVia } from "./indicator.js";
 
 /** 자식 하나의 시한 — 캡처는 보통 수백 ms 다. 넘으면 권한 대화상자를 의심한다. */
 const CHILD_TIMEOUT_MS = 4_000;
@@ -360,14 +362,36 @@ export const POST_SCRIPT = [
   // ★**«시도» 는 빈 연습에서도 센다** (2026-11-24, ⑤ Esc). `FIRED` 는 빈 연습에서 늘 0 이라 «멈춘 뒤 입력을
   //  시도하지 않았다» 를 못 보인다. `TRIED`·`UNI` 는 빈 연습 조기 반환 **앞**에서 센다(실 입력·클립보드는 그대로 0).
   "var TRIED = 0; var UNI = 0;",
-  "function post(ev){ TRIED = TRIED + 1; if (DRY) { return; } FIRED = FIRED + 1; $.CGEventPost(SESSION_TAP, ev); }",
-  // ★**멈춤 요청 파일** (2026-11-24, ⑤ Esc) — 부모가 사용자 Esc 를 받으면 이 파일을 만든다. 실행부는 **키를 읽지
+  // ★★**사람이 쓰기 시작했나 — 양보 판정** (2026-11-30, 설계 `docs/decisions/2026-11-30-computer-use-yield-to-human.md` §8-1·§9).
+  //  `TIGUCLAW_YIELD="ε,기준"`(epoch ms) — 본 입력 post 에만 값이 오고 그 밖은 빈 값(끔). 사람 입력 = 마지막 입력 L 이 `L > 기준` 이고 `L > LO + ε`(LO = 우리가
+  //  마지막으로 쏜·시도한 시각). OS 는 마지막 입력 시각 **하나**만 주므로 우리 발사 직후 ε 안의 사람 입력은 구별할 수 없다 — 양성 증거만 사람이다.
+  //  ★발사구에서 쏘기 **직전마다** 판정해 `HU` 를 세운다(끈적) — 우리 다음 발사가 «마지막 입력» 을 덮어도 그 전에 본 증거가 남는다. 멈추는 것은 안전 지점에서만.
+  //  ★빈 연습 시험 입력(`TIGUCLAW_DRY_LAST_INPUT`, 빈 연습일 때만): `at:<ms>` = 실행부 시작 + ms 의 가짜 마지막 입력 · `tried:<k>` = k 번째 발사 시도 직전 판정 순간의 가짜 입력 ·
+  //   `self:<ms>` = OS 가 **우리 발사**를 ms 늦게 기록한 것(마지막 발사 시도 + ms — 자기 입력 여유 ε 의 양쪽을 재는 용도).
+  "function envOf(k){ var v = $.NSProcessInfo.processInfo.environment.objectForKey(k); return (v && !v.isNil()) ? String(v.js) : ''; }",
+  "var YV = envOf('TIGUCLAW_YIELD'); var YON = false; var YE = 0; var YS = 0;",
+  "if (YV !== '') { var yq = YV.split(','); YE = Number(yq[0]); YS = Number(yq[1]); YON = isFinite(YE) && isFinite(YS); }",
+  "var PROBE = DRY ? envOf('TIGUCLAW_DRY_LAST_INPUT') : '';",
+  "function nowEp(){ return Number($.NSDate.date.timeIntervalSince1970) * 1000; }",
+  "var T0E = nowEp(); var LO = 0; var HU = false; var PL = null; var BUSY = 0;",
+  "function lastInput(){ if (PROBE.indexOf('at:') === 0) { return T0E + Number(PROBE.slice(3)); } if (PROBE.indexOf('self:') === 0) { return LO === 0 ? -Infinity : LO + Number(PROBE.slice(5)); } if (PROBE !== '') { return PL === null ? -Infinity : PL; } return nowEp() - Number($.CGEventSourceSecondsSinceLastEventType(1, 0xFFFFFFFF)) * 1000; }",
+  "function human(){ if (!YON) { return false; } var n = nowEp(); var L = lastInput(); return L <= n && L > YS && L > LO + YE; }",
+  "function post(ev){",
+  "  if (YON && PROBE.indexOf('tried:') === 0 && PL === null && TRIED + 1 === Number(PROBE.slice(6))) { PL = nowEp(); }",
+  "  if (YON && !HU && human()) { HU = true; }",
+  "  TRIED = TRIED + 1;",
+  "  if (!DRY) { FIRED = FIRED + 1; $.CGEventPost(SESSION_TAP, ev); }",
+  "  LO = nowEp();",
+  "}",
+  // ★**멈춤 요청 파일** (2026-11-24, ⑤ Esc) — 부모가 사람의 중지(단추·중지 조합)를 받으면 이 파일을 만든다. 실행부는 **키를 읽지
   //  않는다**(감지는 표시 도우미 하나, 결정은 부모 한 곳). 단계 경계(`mark`)와 `wait` 도중에만 본다 — 단계 **안**
   //  (붙여넣기 V down/up·드래그 보간)에서 멈추면 키·버튼·클립보드가 남는다. 빈 연습도 같은 코드가 진짜 파일을 본다.
   "var STOPV = $.NSProcessInfo.processInfo.environment.objectForKey('TIGUCLAW_STOP_FILE');",
   "var STOPF = (STOPV && !STOPV.isNil()) ? String(STOPV.js) : '';",
   "var FM = $.NSFileManager.defaultManager;",
   "function stopAsked(){ return STOPF !== '' && FM.fileExistsAtPath($(STOPF)); }",
+  // 안전 지점의 멈춤 사유 — **사람의 중지(멈춤 요청 파일)가 먼저**, 그다음 사람 입력(양보). 없으면 빈 문자열.
+  "function halt(){ if (stopAsked()) { return 'user-esc'; } if (HU || human()) { HU = true; return 'user-active'; } return ''; }",
   // ★**진행을 흘린다**(계약 3). 최종식만으로는 중간 출력이 안 되므로 **파일 핸들에 직접**
   //  쓴다. 실측(2026-09-19): 세 줄을 쓰고 SIGKILL 하면 **3/3 이 도착한다** — 죽은 자식이
   //  어디까지 갔는지를 말할 수 있는 유일한 길이다.
@@ -387,7 +411,7 @@ export const POST_SCRIPT = [
   "function pause(s){ var until = PI.systemUptime + s; while (PI.systemUptime < until) { delay(0.001); } }",
   // `wait` 원소 전용 — 멈춤 요청이 오면 **그 자리에서** 끝내고 참을 돌려준다(입력이 없는 구간이라 끊어도 남는 것이 없다).
   //  ★날 `delay(` 는 `pause` 몸통 한 곳뿐이다(회귀가 센다) — 여기는 `pause` 를 짧게 되풀이한다.
-  "function waitOrStop(s){ var end = PI.systemUptime + s; while (PI.systemUptime < end) { if (stopAsked()) { return true; } pause(0.001); } return false; }",
+  "function waitOrStop(s){ var end = PI.systemUptime + s; while (PI.systemUptime < end) { var wh = halt(); if (wh) { return wh; } pause(0.001); } return ''; }",
   "var T0 = PI.systemUptime;",
   // ★**전면 창 — 자식 «안» 에서 본다**(계약 1). 실측 0.10ms/회. 따로 띄우면 64ms 라
   //  «매 step 마다» 가 아예 불가능해진다.
@@ -494,9 +518,9 @@ export const POST_SCRIPT = [
   "  var e = evs[i];",
   // ★입력이 아닌 원소는 **간격(`pause(0.012)`)을 안 태운다** — 64개 열이면 0.77초가 그냥 샌다.
   // 단계 경계 — 멈춤 요청이면 이 단계는 **시작 전**이다(«미실행» 이 정확하다).
-  "  if (e.t === 'mark') { if (stopAsked()) { STOP = {stopped: e.i, why: 'user-esc', saw: ''}; break; } CUR = e.i; emit({step: e.i}); continue; }",
+  "  if (e.t === 'mark') { var mh = halt(); if (mh) { STOP = {stopped: e.i, why: mh, saw: ''}; break; } CUR = e.i; emit({step: e.i}); continue; }",
   // `wait` 도중 멈춤 — 그 `wait` 단계는 다 못 기다렸으므로 그 단계부터 «미실행» 이다(끊긴 대기를 «완료» 로 보고하지 않는다).
-  "  if (e.t === 'wait') { if (waitOrStop(e.ms / 1000)) { STOP = {stopped: CUR, why: 'user-esc', saw: ''}; break; } continue; }",
+  "  if (e.t === 'wait') { var wr = waitOrStop(e.ms / 1000); if (wr) { STOP = {stopped: CUR, why: wr, saw: ''}; break; } continue; }",
   // ★**미끄러짐** (2026-11-24, ⑤ r4 → 0.1초 후보) — 실제 커서를 지금 자리에서 목표까지 옮긴다(눌린 것 없음). 길이는 **경과 시간**으로
   //  정한다(`control.ts` GLIDE_*) · 곡선은 ease-out 3차(목표 직전 감속). 도중·끝 멈춤 요청 = 이 단계 «미실행»(포인터만 움직였다).
   "  if (e.t === 'glide') {",
@@ -504,17 +528,17 @@ export const POST_SCRIPT = [
   //  목표는 실제 조작과 같은 절대좌표 분기를 지난다.
   "    var c0 = (DRY && e.from) ? e.from : $.CGEventGetLocation($.CGEventCreate($()));",
   "    var gdx = e.x - c0.x; var gdy = e.y - c0.y; var gd = Math.sqrt(gdx * gdx + gdy * gdy);",
-  "    var gT = gd > 0 ? Math.min(GLIDE_MAX, GLIDE_MIN + gd * GLIDE_PER_PX) : 0; var gu = gT > 0 ? 0 : 1; var gstop = false; var g0 = PI.systemUptime;",
+  "    var gT = gd > 0 ? Math.min(GLIDE_MAX, GLIDE_MIN + gd * GLIDE_PER_PX) : 0; var gu = gT > 0 ? 0 : 1; var gstop = ''; var g0 = PI.systemUptime;",
   "    while (gu < 1) {",
-  "      if (stopAsked()) { gstop = true; break; }",
+  "      gstop = halt(); if (gstop) { break; }",
   "      pause(GLIDE_TICK);",
   "      gu = Math.min(1, (PI.systemUptime - g0) * 1000 / gT); var gs = 1 - (1 - gu) * (1 - gu) * (1 - gu);",
   "      post($.CGEventCreateMouseEvent($(), 5, {x: c0.x + gdx * gs, y: c0.y + gdy * gs}, 0));",
   "    }",
-  "    if (!gstop && stopAsked()) { gstop = true; }",
+  "    if (!gstop) { gstop = halt(); }",
   // 빈 연습만: 실행부가 **실제로 쓴** 거리·정한 목표 시간(T)·걸린 시간(같은 단조시계) — 회귀가 다른 실행 간 시간 차에 기대지 않게.
   "    if (DRY) { emit({glide: {d: gd, T: gT, ms: Math.round((PI.systemUptime - g0) * 1000)}}); }",
-  "    if (gstop) { STOP = {stopped: CUR, why: 'user-esc', saw: ''}; break; }",
+  "    if (gstop) { STOP = {stopped: CUR, why: gstop, saw: ''}; break; }",
   "    continue;",
   "  }",
   "  if (e.t === 'guard') {",
@@ -561,17 +585,19 @@ export const POST_SCRIPT = [
   "  pause(e.t === 'mousedown' ? CLICK_HOLD : 0.012);",
   "}",
   "if (STOP) { emit(STOP); }",
-  "JSON.stringify({items: evs.length, fired: FIRED, tried: TRIED, uni: UNI, stopped: STOP, ms: Math.round((PI.systemUptime - T0) * 1000)})",
+  // ★열 끝도 안전 지점이다(§9-2) — 멈춤 없이 끝났는데 끝 무렵 사람 입력을 봤으면 알린다(단계 상태는 그대로 «완료»). 부모가 사후 촬영 전에 기다린다.
+  "else if (YON && (HU || human())) { BUSY = 1; emit({busy: 1}); }",
+  "JSON.stringify({items: evs.length, fired: FIRED, tried: TRIED, uni: UNI, stopped: STOP, busy: BUSY, ms: Math.round((PI.systemUptime - T0) * 1000)})",
 ].join("\n");
 
 export const post = async (
   events: readonly LowEvent[],
   signal?: AbortSignal,
   /**
-   * `stopFile` = 사용자 Esc 의 멈춤 요청 파일(있으면 실행부가 단계 경계·`wait` 도중에 본다) ·
+   * `stopFile` = 사람의 중지(단추·중지 조합)의 멈춤 요청 파일(있으면 실행부가 단계 경계·`wait` 도중에 본다) ·
    * `dry` = 빈 연습(입력·클립보드 0) — `dryPost`·`selfCheck` 가 **이 함수를 지나** env 전달까지 같이 검사되게 한다.
    */
-  opts?: { stopFile?: string; dry?: boolean },
+  opts?: { stopFile?: string; dry?: boolean; yield?: YieldOpt; dryLastInput?: string },
 ): Promise<
   | {
       ok: true;
@@ -592,10 +618,13 @@ export const post = async (
   // ★`TIGUCLAW_DRY` 를 **명시적으로 끈다** — `win.ts` 와 같은 이유다. 자식은 `process.env`
   //  를 물려받으므로 어디선가 그 이름이 켜져 있으면 **진짜 조작이 조용히 아무것도 안 한다.**
   //  ★`TIGUCLAW_STOP_FILE` 도 **명시적으로** 넣는다(없으면 빈 문자열) — 같은 이유다.
+  // ★양보 판정 두 변수도 **언제나 명시**한다(2026-11-30 §9-6) — 본 입력의 `yield` 가 있을 때만 값, 빈 연습 시험 입력은 빈 연습이고 시험이 줄 때만. 그 밖은 빈 값(끔).
   const r = await jxa(POST_SCRIPT, {
     TIGUCLAW_EVENTS: JSON.stringify(events),
     TIGUCLAW_DRY: opts?.dry === true ? "1" : "0",
     TIGUCLAW_STOP_FILE: opts?.stopFile ?? "",
+    TIGUCLAW_YIELD: yieldEnv(opts?.yield),
+    TIGUCLAW_DRY_LAST_INPUT: opts?.dry === true ? (opts.dryLastInput ?? "") : "",
   }, postTimeoutMs(events, CHILD_TIMEOUT_MS), signal);
   if (!r.ok) return { ...r, stdout: r.out };
   try {
@@ -744,21 +773,22 @@ export const frontWindow = async (): Promise<string | null> => {
 /**
  * **제어 표시 도우미** — 리스를 쥔 동안만 사는 `osascript` 자식 하나.
  *
- * ★하는 일 넷: ①화면마다 가장자리 주황 빛(`GLOW_JS` — 가운데는 투명) ②주 화면 위쪽 가운데 **중지 단추**(캡슐 «조작 중 · 눌러서 중지» — `PILL_JS`) ③**실제 커서** 둘레 고리
- *  (가짜 포인터 없음 · 버튼이 눌린 동안 채워 번쩍임 — 클릭 자리) ④멈춤 감지 — 단추 클릭이면 `{"stop":1}`, HID 키 상태
- *  (`CGEventSourceKeyState(1, 53)`)의 위→아래 엣지면 `{"esc":1}`. **감지는 여기 하나**이고 결정은 부모(`onUserStop`)가 한다.
+ * ★하는 일 넷: ①화면마다 가장자리 주황 빛(`GLOW_JS` — 가운데는 투명) ②주 화면 위쪽 가운데 **중지 단추**(캡슐 «조작 중 · 눌러서 중지» — `PILL_JS` · 바깥 옅은 그림자는 클릭 통과 창 — `SHADE_JS`) ③**실제 커서** 둘레 고리
+ *  (가짜 포인터 없음 · 버튼이 눌린 동안 채워 번쩍임 — 클릭 자리) ④멈춤 감지 — 단추 클릭이면 `{"stop":1}`, HID 키 상태에서
+ *  **Esc(53)와 Shift(왼 56 · 오른 60)가 함께 눌림**(`STOP_KEYS` — 2026-11-30, 설계 `…-stop-combo.md`)의 위→아래 엣지면 `{"keys":1}`.
+ *  단독 Esc 는 멈춤이 아니다(앱으로 간다). **감지는 여기 하나**이고 결정은 부모(`onUserStop`)가 한다.
  * ★**원격 화면에도 보인다** (⑤ r4, 설계 §11-1). 창의 `sharingType` 을 `ReadOnly(1)` 로 둔다 — 종전 `None(0)` 은 화면 공유·원격
  *  접속이 쓰는 캡처에서 창을 빼서, 원격으로 보는 사람에게 표시가 전혀 안 보였다(11-24 원격 시험). 같은 플래그가 우리 `look` 캡처에도
  *  걸리므로 «원격엔 보이고 우리 캡처엔 안 보이게» 는 이 플래그로 못 가른다 — 그래서 우리 그림에도 찍히고, `look` 응답이 그렇게 말한다.
- * ★Esc 는 **하드웨어(HID) 키보드만** 본다 — 원격 접속 도구의 키는 세션 층으로 들어와 이 상태표에 안 남는다(11-24 실측: 원격 Esc 5회가
- *  앞 창엔 갔는데 HID 키 누름 시각은 며칠 전 그대로). 그래서 표시는 Esc 를 안내하지 않는다 — 확실한 길은 단추와 `/stop` 이다.
+ * ★중지 조합은 **하드웨어(HID) 키보드만** 본다 — 원격 접속 도구의 키는 세션 층으로 들어와 이 상태표에 안 남는다(11-24 실측: 원격 Esc 5회가
+ *  앞 창엔 갔는데 HID 키 누름 시각은 며칠 전 그대로). 원격에서 확실한 길은 단추와 `/stop` 이다. 묻는 키는 이 셋뿐이다(키를 모으지 않는다).
  * ★단추만 클릭을 받는다(테두리·고리는 통과) — **언제나**(통과 모드 없음: 사람의 중지 클릭이 아래 앱으로 새면 안 된다, 독립 검토 R1).
  *  우리 클릭이 단추에 닿지 않게 하는 것은 **부모**다(`clearPillFor`): 도우미가 준비 줄과 옮김 응답에 실제 단추 자리를 싣고(`{"ready":1,"pill":…}`·
  *  `{"pill":…,"req":…}`), 부모가 발사 **전에** 누를 점과 대조해 겹치면 `TIGUCLAW_INDICATOR_MOVE` 에 요청을 쓴다 → 도우미가 위↔아래로 옮겨 응답.
  * ★창은 전부 `NSPanel`(테두리 없음 + 활성화 안 함) · 투명 · 화면보호기 레벨 · 모든 공간. 단추 클릭도 앱을 활성화하지 않는다
  *  (비활성 패널 + `acceptsFirstMouse`). 앱은 Accessory 이고 `activate` 를 부르지 않는다 — 포커스를 뺏으면 전면 창 가드가 모든 글자 입력을 멈춘다.
  * ★클릭을 받으려면 `app.run` 이어야 한다(손으로 꺼내는 루프엔 마우스 이벤트가 안 왔다) — 감시는 16ms 타이머(데몬 자식 실측 ~38ms)에서.
- * ★부모가 죽으면(`getppid()===1`) 스스로 끝난다 — 고아 표시가 남지 않게. 누른 Esc 는 삼키지 않는다(앞 창에도 간다).
+ * ★부모가 죽으면(`getppid()===1`) 스스로 끝난다 — 고아 표시가 남지 않게. 누른 키는 삼키지 않는다(앞 창에도 간다).
  * ★빈 연습(`TIGUCLAW_DRY=1`)은 창을 만들지 않고 키를 읽지 않고 `{"ready":1,"dry":1}` 만 낸다(입력·화면 0).
  * ★문구·표식 경로는 `$env` 로 준다 — 스크립트에 끼워 넣지 않는다(`POST_SCRIPT` 와 같은 이유).
  */
@@ -769,8 +799,9 @@ export const frontWindow = async (): Promise<string | null> => {
  * ★따로 내보내는 이유: 회귀가 이 조각 그대로를 창 없이 화면 밖 비트맵에 그려 알파를 잰다(사용자 화면 0).
  */
 export const GLOW_JS = [
-  `var GLOW_W = ${String(GLOW.width)}; var GLOW_C = [];`,
-  `for (var gj = 0; gj < GLOW_W; gj++) { GLOW_C.push($.NSColor.colorWithSRGBRedGreenBlueAlpha(${String(GLOW.rgb[0] / 255)}, ${String(GLOW.rgb[1] / 255)}, ${String(GLOW.rgb[2] / 255)}, ${String(GLOW.alpha)} * Math.pow(1 - gj / GLOW_W, ${String(GLOW.falloff)}))); }`,
+  // 빛 색 — 도우미가 설정 색을 판독했으면(`CU_GLOW` — 아래 `INDICATOR_SCRIPT`) 그것, 아니면 내장 주황(`GLOW.rgb` — 지금 그대로). 조각 단독 실행(회귀)도 내장값.
+  `var GLOW_W = ${String(GLOW.width)}; var GLOW_C = []; var GLOW_RGB = (typeof CU_GLOW !== 'undefined' && CU_GLOW) ? CU_GLOW : null;`,
+  `for (var gj = 0; gj < GLOW_W; gj++) { GLOW_C.push($.NSColor.colorWithSRGBRedGreenBlueAlpha(GLOW_RGB ? GLOW_RGB[0] / 255 : ${String(GLOW.rgb[0] / 255)}, GLOW_RGB ? GLOW_RGB[1] / 255 : ${String(GLOW.rgb[1] / 255)}, GLOW_RGB ? GLOW_RGB[2] / 255 : ${String(GLOW.rgb[2] / 255)}, ${String(GLOW.alpha)} * Math.pow(1 - gj / GLOW_W, ${String(GLOW.falloff)}))); }`,
   "function glowInto(root, w, h){ for (var j = 0; j < GLOW_W && 2 * j < Math.min(w, h); j++) { var L = $.CALayer.layer; L.setFrame($.NSMakeRect(j, j, w - 2 * j, h - 2 * j)); L.setBorderWidth(1); L.setBorderColor(GLOW_C[j].CGColor); root.addSublayer(L); } }",
 ].join("\n");
 
@@ -783,13 +814,50 @@ export const GLOW_JS = [
  *  부모의 누름 회피(`clearPillFor`)는 그대로 창 사각형 전체로 본다(보수 쪽).
  */
 export const PILL_JS = [
-  "var TINT = $.NSColor.colorWithSRGBRedGreenBlueAlpha(1.0, 0.55, 0.0, 0.9);",
+  // 단추·고리 색 — 판독한 설정 색(`CU_TINT`)이 있으면 그것, 아니면 내장 주황(지금 그대로). 알파 0.9 는 같다.
+  "var TINT = (typeof CU_TINT !== 'undefined' && CU_TINT) ? $.NSColor.colorWithSRGBRedGreenBlueAlpha(CU_TINT[0] / 255, CU_TINT[1] / 255, CU_TINT[2] / 255, 0.9) : $.NSColor.colorWithSRGBRedGreenBlueAlpha(1.0, 0.55, 0.0, 0.9);",
   "function pillInto(L, h){ L.setBackgroundColor(TINT.CGColor); L.setCornerRadius(h / 2); }",
+  // 포인터 고리 — 단추와 같은 색(TINT). 회귀가 이 함수 그대로를 화면 밖에 그려 색을 잰다.
+  "function haloInto(L, r){ L.setBorderWidth(3); L.setBorderColor(TINT.CGColor); L.setCornerRadius(r); }",
   // 창 안 좌표(x,y)가 w×h 캡슐(양끝 반지름 h/2) 안인가 — 가운데 선분까지의 거리 ≤ 반지름.
   "function inCapsule(x, y, w, h){ var r = h / 2; if (x < 0 || y < 0 || x > w || y > h) { return false; } var cx = Math.min(Math.max(x, r), w - r); var dx = x - cx, dy = y - r; return dx * dx + dy * dy <= r * r; }",
   // 단추 창의 마우스 누름이 중지인가 — 창 안 좌표로 캡슐 판정. 좌표를 못 읽으면 중지(참).
   "function stopClick(ev, w, h){ try { var q = ev.locationInWindow; return inCapsule(Number(q.x), Number(q.y), w, h); } catch (e) { return true; } }",
 ].join("\n");
+
+/**
+ * **중지 단추 바깥 그림자** (2026-11-30 — 수치·식은 `indicator.ts` `SHADE`). `w×h` 캡슐의 바깥에 1pt 두께 캡슐 고리를 `SHADE.width` 겹 쌓는다
+ *  (고리 j = 가장자리에서 j~j+1pt 바깥, 모서리 반지름 h/2+j+1 — 빛 `glowInto` 와 같은 방식). 캡슐 안은 칠하지 않는다(맥 단추는 알파 0.9 — 단추 색 그대로).
+ *  `root` 는 캡슐보다 사방 `SHADE_W` 큰 레이어다(캡슐 원점 = (SHADE_W, SHADE_W)). 부를 때마다 고리를 새로 깐다 — 암묵 애니메이션 없이(대기 문구 폭이 바뀌어도 깜빡이지 않게).
+ * ★색은 `CGColorCreateSRGB` 로 만든다 — **회색(r=g=b) `NSColor` 의 `.CGColor` 를 JXA 로 넘기면 도우미가 SIGKILL 된다**(2026-11-30 macOS 26.3.1 실측:
+ *  검정·흰색·0.5 회색 전부 죽고 0,0,0.01 은 산다 — 위 번쩍임 주석의 PAC 사고와 같은 부류). 만든 색은 `SHADE_C` 에 붙잡아 둔다(처음 그릴 때 한 번).
+ * ★따로 내보내는 이유: 회귀가 이 조각 그대로를 창 없이 화면 밖 비트맵에 그려 고리 알파·단추 안 색을 잰다(사용자 화면 0).
+ */
+export const SHADE_JS = [
+  // ★색은 처음 그릴 때 만든다 — 조각을 싣는 것만으로는 아무것도 부르지 않는다(색 생성이 실패해도 그 예외는 `shadeInto` 를 부른 쪽의 `try` 안이다, 독립 검토 R1-1).
+  `var SHADE_W = ${String(SHADE.width)}; var SHADE_C = null;`,
+  `function shadeColors(){ if (SHADE_C === null) { var c = []; for (var sj = 0; sj < SHADE_W; sj++) { c.push($.CGColorCreateSRGB(0, 0, 0, ${String(SHADE.alpha)} * Math.pow(1 - sj / SHADE_W, ${String(SHADE.falloff)}))); } SHADE_C = c; } return SHADE_C; }`,
+  // ★트랜잭션은 `finally` 로 반드시 닫는다 — 도중 예외에 열린 채 남으면 그 뒤 레이어 변경이 커밋되지 않는다(독립 검토 R1-2).
+  "function shadeInto(root, w, h){ var C = shadeColors(); $.CATransaction.begin; try { $.CATransaction.setDisableActions(true); root.setSublayers($()); for (var j = 0; j < SHADE_W; j++) { var L = $.CALayer.layer; L.setFrame($.NSMakeRect(SHADE_W - j - 1, SHADE_W - j - 1, w + 2 * (j + 1), h + 2 * (j + 1))); L.setBorderWidth(1); L.setBorderColor(C[j]); L.setCornerRadius(h / 2 + j + 1); root.addSublayer(L); } } finally { $.CATransaction.commit; } }",
+].join("\n");
+
+/**
+ * **대기 모드 판독·카운트다운 — 순수 JS 조각** (2026-11-30, 설계 `…-yield-to-human.md` §8-4). 도우미가 이 조각 그대로를 쓰고, 회귀가 같은 문자열을 실행해 잰다.
+ * ★요청 `<uuid>:wait:<시작 epoch ms>:<주기 ms>;` — `;` 는 **끝에 하나뿐**이라 반쯤 쓰인 내용(접두사)은 `;` 로 끝나지 않아 도우미가 읽지 않는다. 그 밖의 `…;` 는 종전 비킴.
+ * ★카운트다운 n = ⌈(주기 − (max(0, 지금 − 시작) mod 주기)) / 1000⌉ — 부모의 재확인 격자(시작 + k×주기)와 같은 격자. 시계가 시작보다 이르면 주기 그대로.
+ */
+export const WAIT_JS = [
+  "var WAIT_RE = /^[^;:]+:wait:([0-9]+):([0-9]+);$/;",
+  "function waitReq(mv){ var m = WAIT_RE.exec(mv); if (!m) { return null; } var c = Number(m[2]); return c > 0 ? {s: Number(m[1]), c: c} : null; }",
+  "function waitN(w, now){ var d = Math.max(0, now - w.s) % w.c; return Math.max(1, Math.ceil((w.c - d) / 1000)); }",
+].join("\n");
+
+/**
+ * **색 판독 — 순수 JS 조각** (2026-11-30, 조작 표시 색 설정). `"r,g,b"`(각 1~3자리 정수 · 0~255)만 받고 그 밖(빈 값·공백·음수·소수·범위 밖·여분)은 `null`.
+ * 회귀가 이 조각 그대로를 실행해 잰다(Windows 도우미의 `Rgb` 와 같은 규칙).
+ */
+export const RGB_JS =
+  "function rgbOf(s){ var m = /^([0-9]{1,3}),([0-9]{1,3}),([0-9]{1,3})$/.exec(s); if (!m) { return null; } var v = [Number(m[1]), Number(m[2]), Number(m[3])]; return (v[0] <= 255 && v[1] <= 255 && v[2] <= 255) ? v : null; }";
 
 export const INDICATOR_SCRIPT = [
   "ObjC.import('Foundation'); ObjC.import('AppKit'); ObjC.import('CoreGraphics'); ObjC.import('QuartzCore'); ObjC.import('unistd');",
@@ -798,6 +866,10 @@ export const INDICATOR_SCRIPT = [
   "var DRY = envStr('TIGUCLAW_DRY') === '1';",
   "var LABEL = envStr('TIGUCLAW_INDICATOR_LABEL');",
   "var MOVE = envStr('TIGUCLAW_INDICATOR_MOVE');",
+  "var WAITL = envStr('TIGUCLAW_INDICATOR_WAIT_LABEL');",
+  // 조작 표시 색(2026-11-30 설정) — `r,g,b`(각 0~255 정수)만 받는다. 모양이 틀리거나 범위 밖이면 null → 조각이 내장 주황으로 그린다.
+  RGB_JS,
+  "var CU_TINT = rgbOf(envStr('TIGUCLAW_INDICATOR_TINT')); var CU_GLOW = rgbOf(envStr('TIGUCLAW_INDICATOR_GLOW'));",
   "var OUT = $.NSFileHandle.fileHandleWithStandardOutput;",
   "function emit(o){ OUT.writeData($(JSON.stringify(o) + '\\n').dataUsingEncoding($.NSUTF8StringEncoding)); }",
   "function orphan(){ return $.getppid() === 1; }",
@@ -805,6 +877,8 @@ export const INDICATOR_SCRIPT = [
   "else {",
   "  var app = $.NSApplication.sharedApplication; app.setActivationPolicy(1);",
   PILL_JS,
+  SHADE_JS,
+  WAIT_JS,
   // 중지 단추 — 클릭을 받아 `{"stop":1}`. 첫 클릭도 받는다(`acceptsFirstMouse`) — 비활성 패널이라 앱은 앞으로 안 나온다.
   "  ObjC.registerSubclass({ name: 'TiguclawStopView', superclass: 'NSView', methods: {",
   "    'mouseDown:': { types: ['void', ['id']], implementation: function (ev) { if (stopClick(ev, tag.frame.size.width, tag.frame.size.height)) { emit({stop: 1}); } } },",
@@ -841,10 +915,16 @@ export const INDICATOR_SCRIPT = [
   // 글자 위를 덮는 투명 단추 뷰 — 맨 위 형제라 클릭이 글자칸이 아니라 여기로 온다.
   "  var stopView = $.TiguclawStopView.alloc.initWithFrame($.NSMakeRect(0, 0, lw, lh)); tag.contentView.addSubview(stopView);",
   "  tag.setIgnoresMouseEvents(false);",
+  // 바깥 그림자(2026-11-30 · `SHADE_JS`) — **클릭 통과 창**(`panel` 기본)을 단추 창보다 **먼저** 앞으로 → 단추 창이 그 위. 단추 창 크기·클릭 영역·`pillRect` 는 그대로다.
+  //  단추가 옮겨지거나(비킴) 폭이 바뀌면(대기 문구) `placeShade` 로 따라간다 — 고리는 크기가 바뀔 때만 새로 깐다. 실패하면 그림자만 없다(단추는 그대로).
+  "  var shade = null; var shadeSize = '';",
+  // ★실패하면 그림자 창을 내리고 다시 쓰지 않는다 — 옛 자리·일부만 그린 고리가 남지 않게. 크기는 **그린 뒤에** 기록한다(독립 검토 R1-2).
+  "  function placeShade(){ if (!shade) { return; } try { var f = tag.frame; shade.setFrameDisplay($.NSMakeRect(f.origin.x - SHADE_W, f.origin.y - SHADE_W, f.size.width + 2 * SHADE_W, f.size.height + 2 * SHADE_W), true); var sz = f.size.width + 'x' + f.size.height; if (sz !== shadeSize) { shadeInto(shade.contentView.layer, f.size.width, f.size.height); shadeSize = sz; } } catch (e) { try { shade.orderOut($()); } catch (e2) {} shade = null; } }",
+  "  try { shade = panel(main.origin.x, TOPY, lw, lh); placeShade(); shade.orderFrontRegardless; keep.push(shade); } catch (e) { shade = null; }",
   "  tag.orderFrontRegardless; keep.push(tag);",
   "  var R = 18;",
   "  var halo = panel(0, 0, R * 2, R * 2);",
-  "  halo.contentView.layer.setBorderWidth(3); halo.contentView.layer.setBorderColor(TINT.CGColor); halo.contentView.layer.setCornerRadius(R);",
+  "  haloInto(halo.contentView.layer, R);",
   "  halo.orderFrontRegardless; keep.push(halo);",
   // 준비 줄 = 창을 다 띄운 **뒤**, 실제 단추 자리와 함께. 부모는 이 줄을 받기 전엔 누름을 보내지 않는다(설계 §11-3).
   "  emit({ready: 1, pill: pillRect()});",
@@ -852,6 +932,9 @@ export const INDICATOR_SCRIPT = [
   "  var lastMove = '';",
   "  function readMove(){ if (MOVE === '') { return ''; } var s = $.NSString.stringWithContentsOfFileEncodingError($(MOVE), $.NSUTF8StringEncoding, null); return (s && !s.isNil()) ? String(s.js) : ''; }",
   "  var wasDown = false; var flashUntil = 0; var flashing = false;",
+  // 대기 모드 문구 — 카운트다운을 넣어 다시 맞춘다(폭만 바뀌고 위쪽 가운데 정렬 · 단추 뷰도 같은 크기). 템플릿이 없으면(옛 부모) 문구는 그대로 두고 자리만 위쪽 가운데로.
+  "  var WAIT = null; var lastN = -1;",
+  "  function relabel(){ if (WAITL !== '') { label.setStringValue($(WAITL.replace('{n}', String(lastN)))); label.sizeToFit; } var nw = label.frame.size.width + 24; tag.setFrameDisplay($.NSMakeRect(main.origin.x + (main.size.width - nw) / 2, TOPY, nw, lh), true); stopView.setFrame($.NSMakeRect(0, 0, nw, lh)); placeShade(); }",
   "  var PI = $.NSProcessInfo.processInfo;",
   // ★★**`app.run` + 타이머다 — 손으로 이벤트를 꺼내지 않는다** (⑤ r4 실측). `nextEventMatchingMask…` 로 직접 돌리면 **마우스 클릭이
   //  이 앱에 아예 오지 않았다**(최소 패널 4변형 중 `app.run` 만 `mouseDown:` 을 받음) — 단추가 눌리지 않는다.
@@ -862,11 +945,19 @@ export const INDICATOR_SCRIPT = [
   "    'tick:': { types: ['void', ['id']], implementation: function (tm) {",
   "      try {",
   "        if (orphan()) { $.exit(0); }",
-  "        var down = $.CGEventSourceKeyState(1, 53) ? true : false;",
-  "        if (down && !wasDown) { emit({esc: 1}); }",
+    // 사람의 중지 조합(`STOP_KEYS`) — Esc 와 Shift(좌·우)가 **함께** 눌린 상태의 엣지. 상태 기반이라 누른 순서와 무관하다.
+  "        var down = ($.CGEventSourceKeyState(1, 53) && ($.CGEventSourceKeyState(1, 56) || $.CGEventSourceKeyState(1, 60))) ? true : false;",
+  "        if (down && !wasDown) { emit({keys: 1}); }",
   "        wasDown = down;",
   "        var mv = readMove();",
-  "        if (mv !== lastMove && mv.charAt(mv.length - 1) === ';') { lastMove = mv; atTop = !atTop; tag.setFrameOrigin($.NSMakePoint(tag.frame.origin.x, atTop ? TOPY : BOTY)); emit({pill: pillRect(), req: mv}); }",
+  "        if (mv !== lastMove && mv.charAt(mv.length - 1) === ';') {",
+  "          lastMove = mv; var wq = waitReq(mv);",
+  // 대기 모드(§8-4) — 위쪽 가운데로 · 고리 숨김 · 문구를 카운트다운으로(응답 전에 바꿔 응답 사각형이 대기 모드의 것이 되게). 그 밖은 종전 비킴(위↔아래).
+  "          if (wq) { WAIT = wq; atTop = true; halo.orderOut($()); lastN = waitN(WAIT, Date.now()); relabel(); }",
+  "          else { atTop = !atTop; tag.setFrameOrigin($.NSMakePoint(tag.frame.origin.x, atTop ? TOPY : BOTY)); placeShade(); }",
+  "          emit({pill: pillRect(), req: mv});",
+  "        }",
+  "        if (WAIT) { var nn = waitN(WAIT, Date.now()); if (nn !== lastN) { lastN = nn; relabel(); } return; }",
   "        var m = $.NSEvent.mouseLocation;",
   "        halo.setFrameOrigin($.NSMakePoint(m.x - R, m.y - R));",
   // 버튼이 눌렸으면(누가 눌렀든) 고리를 잠깐 굵게 — 클릭 자리가 눈에 보이게. 우리 클릭은 `CLICK_HOLD_MS` 동안 누른다.
@@ -890,11 +981,15 @@ export const INDICATOR_SCRIPT = [
 /**
  * **도우미를 띄운다** — `IndicatorBackend.start` 의 맥 구현.
  *
- * ★출력 프로토콜(`{"esc":1}`·`{"stop":1}`·`{"error":…}`)·`onGone` 한 번·`stop()` 한 번은 `watchIndicatorChild` 한 곳(Windows 도우미와 공유).
+ * ★출력 프로토콜(`{"keys":1}`·`{"stop":1}`·`{"error":…}`)·`onGone` 한 번·`stop()` 한 번은 `watchIndicatorChild` 한 곳(Windows 도우미와 공유).
  */
 export const startIndicator = (o: {
   label: string;
+  /** 대기 모드 문구 템플릿(`{n}` = 남은 초) — 2026-11-30 §8-4. 없으면 빈 값(대기 요청 때 자리만 옮긴다). */
+  waitLabel?: string;
   moveFile: string;
+  /** 조작 표시 색 — 없거나 기본(주황)이면 빈 env(내장값). */
+  color?: IndicatorColor;
   onStop: (via: StopVia) => void;
   onGone: (why: string) => void;
   onReady?: (pill: PillRect | null) => void;
@@ -903,7 +998,7 @@ export const startIndicator = (o: {
   watchIndicatorChild(
     spawn("/usr/bin/osascript", ["-l", "JavaScript", "-e", INDICATOR_SCRIPT], {
       stdio: ["ignore", "pipe", "ignore"],
-      env: { ...process.env, TIGUCLAW_DRY: "0", TIGUCLAW_INDICATOR_LABEL: o.label, TIGUCLAW_INDICATOR_MOVE: o.moveFile },
+      env: { ...process.env, TIGUCLAW_DRY: "0", TIGUCLAW_INDICATOR_LABEL: o.label, TIGUCLAW_INDICATOR_WAIT_LABEL: o.waitLabel ?? "", TIGUCLAW_INDICATOR_MOVE: o.moveFile, ...indicatorColorEnv(o.color) },
     }),
     o,
   );

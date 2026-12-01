@@ -3,11 +3,11 @@
  *
  * ★표시 수명 = **리스 유효성**이다. `beginAction` 통과에 띄우고(`showIndicator`), 행동이 끝날 때마다 유휴 타이머를
  *  다시 걸고(`settleIndicator`), 리스가 끝나면 내린다 — 리스를 쥔 동안 비서는 실제로 제어권을 쥐고 있으므로 «제어 중» 이 참이다.
- * ★리스가 끝나는 길: 소유자의 작업 종료(턴 종료 이벤트 → `releaseAtTurnEnd`, 2026-11-25 — 정상 종료 즉시) · Esc/중지 · 유휴 만료.
+ * ★리스가 끝나는 길: 소유자의 작업 종료(턴 종료 이벤트 → `releaseAtTurnEnd`, 2026-11-25 — 정상 종료 즉시) · 중지(단추·중지 조합) · 유휴 만료.
  *  유휴는 종료 신호가 오지 않을 때(`/stop`·잡 취소)의 안전망이다(2026-11-24 판의 «턴 종료 이벤트 구독 안 함» 을 바꿨다).
  * ★**현재 도우미 하나**(`current`)만 상태를 바꾼다. `hide` 는 `current = null` 을 **먼저** 하고 죽인다 — 내린 뒤·재기동 뒤
  *  옛 도우미의 늦은 `onStop`/`onGone` 이 새 상태를 건드리지 못한다.
- * ★표시 실패는 조작을 막지 않는다(로그 한 줄). 도우미가 없으면 단추도 Esc 도 없다.
+ * ★표시 실패는 조작을 막지 않는다(로그 한 줄). 도우미가 없으면 단추도 중지 조합도 없다.
  * ★**표시의 중지 단추를 우리 클릭이 누르지 않게 하는 판단은 여기 한 곳**(`clearPillFor`) — 실행부(조작 자식)는 단추를 모른다(⑤ r4, 독립 검토 R4).
  */
 import { randomUUID } from "node:crypto";
@@ -50,11 +50,11 @@ const asRect = (v: unknown): PillRect | null => {
 
 /**
  * **도우미 출력 프로토콜 — 한 곳** (2026-11-24, ⑤ Windows 확대 — 설계 `…-indicator-esc-windows.md` §3-1 · r4). 맥(JXA)·Windows(C#)
- * 도우미가 같은 줄을 낸다: `{"ready":1,"pill":사각형|null}` · `{"pill":사각형|null,"req":요청}` · `{"esc":1}` · `{"stop":1}` · `{"error":…}`.
+ * 도우미가 같은 줄을 낸다: `{"ready":1,"pill":사각형|null}` · `{"pill":사각형|null,"req":요청}` · `{"keys":1}` · `{"stop":1}` · `{"error":…}`.
  *
  * ★준비 줄은 창을 다 띄운 **뒤**에 온다 — `pill` 은 그때의 실제 단추 사각형(못 읽어 단추를 내렸으면 null). 빈 연습 준비 줄(`dry`)은 넘기지 않는다.
  * ★`{"pill":…,"req":…}` = 비킴 요청 `req` 를 처리한 뒤의 실제 사각형(옮김 실패면 옛 사각형 · 단추를 내렸으면 null).
- * ★`{"esc":1}` 마다 `onStop("esc")`, `{"stop":1}`(표시의 중지 단추를 누름)마다 `onStop("button")`. `{"error":…}` 는 **멈춤이 아니다**.
+ * ★`{"keys":1}`(사람의 중지 조합 `STOP_KEYS` 가 함께 눌림, 2026-11-30)마다 `onStop("keys")`, `{"stop":1}`(표시의 중지 단추를 누름)마다 `onStop("button")`. `{"error":…}` 는 **멈춤이 아니다**.
  * ★`onGone` 은 **한 번**: 기동 거부(`pid` 없는 `error`) 또는 실행 뒤 종료 — `exit` 가 아니라 **`close`** 에서 확정한다(마지막 오류 줄까지 읽은 뒤).
  * ★`stop()` 은 `SIGKILL` 한 번(두 번 불러도 한 번). `closed` 는 `close`·기동 거부에서만 풀린다 — **이미 뜬 자식의 `error`(신호 전달 실패 등)는
  *  끝남이 아니다**(그 창은 아직 화면에 있을 수 있다, 독립 검토 R5).
@@ -94,10 +94,10 @@ export const watchIndicatorChild = (
         continue; // 모르는 줄은 무시한다.
       }
       if (typeof v !== "object" || v === null) continue;
-      const m = v as { esc?: unknown; stop?: unknown; error?: unknown; type?: unknown; ready?: unknown; dry?: unknown; pill?: unknown; req?: unknown };
+      const m = v as { keys?: unknown; stop?: unknown; error?: unknown; type?: unknown; ready?: unknown; dry?: unknown; pill?: unknown; req?: unknown };
       if (m.ready === 1) {
         if (m.dry !== 1) o.onReady?.(asRect(m.pill));
-      } else if (m.esc === 1) o.onStop("esc");
+      } else if (m.keys === 1) o.onStop("keys");
       else if (m.stop === 1) o.onStop("button");
       else if ("pill" in m && typeof m.req === "string") o.onPill?.(asRect(m.pill), m.req);
       else if (m.error !== undefined && error === null) {
@@ -131,19 +131,76 @@ export const watchIndicatorChild = (
  */
 export const GLOW = { width: 58, alpha: 0.71, falloff: 2.1, rgb: [255, 153, 43] } as const;
 
+/**
+ * **조작 표시 색** — 플러그인 설정 `indicatorColor`(매니페스트 `enum` · 2026-11-30 정태님 «플러그인에 색설정도 넣자»).
+ *
+ * ★한 색이 표시 전부에 간다: `tint` = 중지 단추(조작/대기 문구 캡슐)·포인터 고리, `glow` = 가장자리 빛(같은 계열을 밝게). 글자는 언제나 흰 굵은 글씨.
+ * ★기본은 **주황 — 지금 그대로**다. 주황이면 도우미에 색을 넘기지 않아(빈 값) 두 도우미가 기존 내장값으로 그린다(바이트 그대로 · `GLOW`·맥 `TINT`·Windows `tint`).
+ * ★다른 색은 흰 글씨 대비 4.5:1 이상만 둔다(WCAG AA — 단추 글자가 읽혀야 중지가 보인다, 회귀가 잰다). 맥 단추는 알파 0.9 라 **가장 밝은 배경(흰색)에 합성한 픽셀**로 잰다
+ *  (Windows 단추는 불투명 — 그보다 진하다). 주황(기본·2.3:1)은 기존 디자인 보존.
+ * ★목록 밖 값(손으로 고친 설정 파일·옛 값)은 주황 — `indicatorColorOf`. 도우미도 받은 `r,g,b` 를 다시 엄격히 읽는다(틀리면 내장 주황).
+ */
+export type Rgb = readonly [number, number, number];
+export const INDICATOR_COLORS: Readonly<Record<string, { readonly tint: Rgb; readonly glow: Rgb }>> = {
+  orange: { tint: [255, 140, 0], glow: GLOW.rgb },
+  blue: { tint: [0, 102, 204], glow: [64, 156, 255] },
+  green: { tint: [0, 112, 56], glow: [52, 199, 89] },
+  teal: { tint: [0, 108, 108], glow: [48, 176, 199] },
+  purple: { tint: [128, 64, 192], glow: [175, 82, 222] },
+  pink: { tint: [199, 21, 133], glow: [255, 55, 95] },
+  red: { tint: [204, 0, 0], glow: [255, 69, 58] },
+};
+export const DEFAULT_INDICATOR_COLOR = "orange";
+export interface IndicatorColor {
+  readonly name: string;
+  readonly tint: Rgb;
+  readonly glow: Rgb;
+}
+/** 설정 값 → 색(모르는 값·없음 = 기본 주황). 판정 한 곳. */
+export const indicatorColorOf = (v: unknown): IndicatorColor => {
+  const name = typeof v === "string" && Object.hasOwn(INDICATOR_COLORS, v) ? v : DEFAULT_INDICATOR_COLOR;
+  const c = INDICATOR_COLORS[name] as { tint: Rgb; glow: Rgb };
+  return { name, tint: c.tint, glow: c.glow };
+};
+/**
+ * 도우미에 넘길 색 env — `TIGUCLAW_INDICATOR_TINT`·`TIGUCLAW_INDICATOR_GLOW` = `"r,g,b"`. 기본(주황)·없음이면 **빈 값**(도우미가 내장값 — 지금과 같다).
+ * ★언제나 명시한다 — 바깥 env 에 남은 값이 새지 않게(`TIGUCLAW_YIELD` 와 같은 규율).
+ */
+export const indicatorColorEnv = (c: IndicatorColor | undefined): { TIGUCLAW_INDICATOR_TINT: string; TIGUCLAW_INDICATOR_GLOW: string } =>
+  c === undefined || c.name === DEFAULT_INDICATOR_COLOR
+    ? { TIGUCLAW_INDICATOR_TINT: "", TIGUCLAW_INDICATOR_GLOW: "" }
+    : { TIGUCLAW_INDICATOR_TINT: c.tint.join(","), TIGUCLAW_INDICATOR_GLOW: c.glow.join(",") };
+
 /** 가장자리에서 d 만큼 안쪽 줄의 알파(위 식 그대로) — 회귀가 두 도우미의 결과와 대조하는 기준. */
 export const glowAlphaAt = (d: number): number =>
   d < 0 || d >= GLOW.width ? 0 : GLOW.alpha * Math.pow(1 - Math.floor(d) / GLOW.width, GLOW.falloff);
 
-/** 멈춤이 어디서 왔나 — Esc 키 상태(감지 보장 없음) · 표시의 중지 단추(사람·원격의 클릭). 결정(`onUserStop`)은 같다. */
-export type StopVia = "esc" | "button";
+/**
+ * **중지 단추 바깥 그림자** (2026-11-30, 정태님 «단추에 그림자 두는건 좋고 … 글자색은 그냥 두는게») — 조작·대기 단추(캡슐) 둘레 **바깥**에만 옅은 검정.
+ *  흰 화면에서도 단추 경계가 보이게 한다. 단추 색·글자(흰 굵은 글씨)·포인터 고리·가장자리 빛은 바꾸지 않는다.
+ * ★캡슐 가장자리에서 바깥으로 거리 d(맥 포인트 · Windows 는 모니터 배율로 나눈 값, 정수로 내림)의 알파 = `alpha × (1 − d/width)^falloff` — `GLOW` 와 같은 계단.
+ * ★두 도우미 모두 **클릭을 받지 않는 별도 창**에 그려 단추 창 **뒤**에 둔다 — 단추 창(클릭 받는 곳 · 부모가 받는 `pill` 사각형)의 크기는 그대로다
+ *  (중지 영역 확대·단추 둘레 클릭 가로채기 없음). 그림자가 실패하면 그림자만 없다(단추·중지는 그대로).
+ */
+export const SHADE = { width: 6, alpha: 0.24, falloff: 2 } as const;
+
+/** 캡슐 가장자리에서 d 만큼 바깥 줄의 그림자 알파(위 식 그대로) — 회귀가 두 도우미의 결과와 대조하는 기준. */
+export const shadeAlphaAt = (d: number): number =>
+  d < 0 || d >= SHADE.width ? 0 : SHADE.alpha * Math.pow(1 - Math.floor(d) / SHADE.width, SHADE.falloff);
+
+/** 멈춤이 어디서 왔나 — 중지 조합 키 상태(`STOP_KEYS` · 감지 보장 없음, 2026-11-30) · 표시의 중지 단추(사람·원격의 클릭). 결정(`onUserStop`)은 같다. */
+export type StopVia = "keys" | "button";
 
 /** 표시 도우미 실행부 — 맥은 `mac.startIndicator`, Windows 는 `win.startIndicator`. 던지면 기동 실패로 본다. */
 export interface IndicatorBackend {
   start(o: {
     label: string;
+    /** 대기 모드 문구 템플릿(`{n}` = 남은 초 — 2026-11-30 §8-4). 도우미는 대기 요청을 받았을 때만 쓴다. */
+    waitLabel?: string;
     /** 이 세대의 비킴 요청 파일 — **부모만** 쓴다(도우미는 읽기만). */
     moveFile: string;
+    /** 조작 표시 색(설정 `indicatorColor`) — 없으면 기본 주황. 도우미 기동 때 정해진다(다음 표시부터 바뀐다). */
+    color?: IndicatorColor;
     onStop: (via: StopVia) => void;
     onGone: (why: string) => void;
     onReady?: (pill: PillRect | null) => void;
@@ -252,6 +309,21 @@ const waitUntil = async (ind: Indicator, cond: () => boolean, ms: number, signal
   }
 };
 
+/**
+ * **띄운 표시가 준비(단추 자리 보고)될 때까지 기다린다** — 준비면 `true`, 시한(`INDICATOR_READY_WAIT_MS`)·그 세대 소멸·취소·`giveUp`(끝 사유)이면 `false` (§17 R2-2·R3-2).
+ * ★핸들이 있다(`current`)는 것은 프로세스를 띄웠다는 뜻일 뿐이다 — 창을 띄우기 전에 멈춘 도우미는 누를 단추가 없다.
+ */
+export const awaitIndicatorReady = async (ind: Indicator, signal?: AbortSignal, giveUp?: () => boolean): Promise<boolean> => {
+  await waitUntil(ind, () => ind.current === null || stopButtonUp(ind) || giveUp?.() === true, INDICATOR_READY_WAIT_MS, signal);
+  return stopButtonUp(ind);
+};
+
+/**
+ * **누를 수 있는 중지 단추가 떠 있나** — 핸들 + 준비 + **실제 단추 자리**(§17 R3-1). 도우미는 단추 자리를 못 읽으면 단추를 숨기고 `pill: null` 로 보고한다
+ * (Windows `PillJson`) — 준비 보고가 왔어도 그때는 누를 단추가 없다. 양보 대기만 이 판정을 쓴다(`clearPillFor` 의 «단추 자리 모름» 의미는 그대로).
+ */
+export const stopButtonUp = (ind: Indicator): boolean => ind.current !== null && ind.ready !== null && ind.ready.pill !== null;
+
 /** 내린다 — `current` 를 **먼저** 비우고 죽인다(그 세대의 늦은 콜백은 무효가 된다). 끝났는지 기다릴 수 있게 그 핸들을 돌려준다. */
 export const hideIndicator = (ind: Indicator, why: string, log: (m: string) => void): IndicatorHandle | null => {
   const h = ind.current;
@@ -281,8 +353,14 @@ export const hideIndicator = (ind: Indicator, why: string, log: (m: string) => v
 };
 
 /** 잔존 도우미가 모두 끝나기를 상한까지 기다린다 — 끝났으면 참. ★정상(SIGKILL 직후)은 수 ms 다. */
-export const settleZombies = (ind: Indicator, signal?: AbortSignal): Promise<boolean> =>
-  waitUntil(ind, () => ind.zombies.size === 0, INDICATOR_CLOSE_WAIT_MS, signal);
+export const settleZombies = (ind: Indicator, signal?: AbortSignal, giveUp?: () => boolean): Promise<boolean> =>
+  waitUntil(ind, () => ind.zombies.size === 0 || giveUp?.() === true, INDICATOR_CLOSE_WAIT_MS, signal).then((ok) => ok && ind.zombies.size === 0);
+
+/**
+ * 표시를 기다리는 쪽(`waitUntil`)을 깨운다 — 표시 밖의 사유(사람의 새 메시지·턴 종료)로 그 기다림을 다시 보게 할 때(§17 R3-2).
+ * 깨워도 조건이 그대로면 다시 잔다(거짓 깨움 무해).
+ */
+export const pokeIndicatorWaiters = (ind: Indicator): void => wake(ind);
 
 const inRect = (r: PillRect, x: number, y: number): boolean => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 
@@ -365,6 +443,41 @@ export const clearPillFor = async (
 };
 
 /**
+ * **대기 모드로** (2026-11-30, 설계 `docs/decisions/2026-11-30-computer-use-yield-to-human.md` §8-4) — 사람이 쓰는 동안 같은 `do` 호출이 기다릴 때.
+ *
+ * ★도우미를 다시 띄우지 않는다 — 기동 사이 중지 단추·중지 조합 감지가 빈다. 같은 비킴 요청 파일에 `<uuid>:wait:<시작>:<주기>;` 를 쓰고(끝에만 `;` — 접두사는 무효),
+ *  도우미는 단추를 위쪽 가운데로 · 고리 숨김 · 카운트다운 문구로 바꾼 뒤 그 요청에 응답한다(`onPill`). 응답 대기는 `PILL_MOVE_WAIT_MS` 까지.
+ * ★응답이 없어도 **표시를 내리지 않는다** — 대기 중엔 누름이 없고, 문구보다 중지 단추가 살아 있는 편이 낫다. 복귀 요청은 없다 — 대기가 끝나면 부르는 쪽이 표시를 내린다.
+ * @returns 도우미가 대기 요청에 응답했나
+ */
+export const setIndicatorWaiting = async (
+  ind: Indicator,
+  startMs: number,
+  cycleMs: number,
+  log: (m: string) => void,
+  signal?: AbortSignal,
+): Promise<boolean> => {
+  if (ind.current === null || ind.move === null) return false;
+  const move = ind.move;
+  const req = `${randomUUID()}:wait:${String(Math.round(startMs))}:${String(Math.round(cycleMs))};`;
+  ind.pendingMove = req;
+  try {
+    await (ind.backend.request ?? ((f: string, r: string) => fsp.writeFile(f, r)))(move, req);
+  } catch (e) {
+    if (ind.pendingMove === req) ind.pendingMove = null;
+    log(`제어 표시 — 대기 모드 요청을 쓰지 못함(표시는 그대로) — ${String(e).slice(0, 120)}`);
+    return false;
+  }
+  const answered = await waitUntil(ind, () => ind.current === null || ind.pendingMove !== req, PILL_MOVE_WAIT_MS, signal);
+  if (ind.pendingMove === req) ind.pendingMove = null;
+  if (!answered || ind.current === null) {
+    log("제어 표시 — 대기 모드 응답 없음(표시는 그대로 둠)");
+    return false;
+  }
+  return true;
+};
+
+/**
  * 띄운다(`beginAction` 통과 직후) — 이미 떠 있으면 소유자만 바꾼다. 행동이 도는 동안은 유휴로 내리지 않는다(타이머를 끈다).
  * `onStop` 은 **이 도우미가 현재일 때만** 불린다.
  */
@@ -374,6 +487,8 @@ export const showIndicator = (
   label: string,
   onStop: (via: StopVia) => void,
   log: (m: string) => void,
+  waitLabel?: string,
+  color?: IndicatorColor,
 ): void => {
   clearTimer(ind);
   ind.owner = owner;
@@ -389,6 +504,8 @@ export const showIndicator = (
   try {
     h = ind.backend.start({
       label,
+      ...(waitLabel === undefined ? {} : { waitLabel }),
+      ...(color === undefined ? {} : { color }),
       moveFile: move,
       // 잔존 단추도 화면에 있는 동안은 사람의 중지다(내렸다고 그 클릭을 버리면 사람의 중지가 사라진다).
       onStop: (via) => {
@@ -449,7 +566,7 @@ export const settleIndicator = (ind: Indicator, d: Desktop, log: (m: string) => 
         return;
       }
       // ★울렸는데 리스가 아직 살아 있으면(시스템 시계가 뒤로 갔을 때) **남은 만큼 다시 건다** — 안 걸면 리스가 끝나도
-      //  다음 `do`·종료 전까지 표시와 Esc 감시가 남는다. 상한은 유휴 한 번(시계가 크게 뒤로 가도 계속 다시 본다).
+      //  다음 `do`·종료 전까지 표시와 중지 조합 감시가 남는다. 상한은 유휴 한 번(시계가 크게 뒤로 가도 계속 다시 본다).
       const left = d.lease === null ? 1 : ind.idleMs - (now - d.lease.lastTouchedMs);
       arm(Math.min(ind.idleMs, Math.max(1, left)));
     }, ms);
@@ -472,4 +589,26 @@ export const humanReceivedAt = (ev: { type: string; payload: Readonly<Record<str
   if (p.synthetic === true) return null;
   if (typeof p.text === "string" && p.text.trimStart().startsWith("/")) return null;
   return typeof p.receivedAt === "number" && Number.isFinite(p.receivedAt) ? p.receivedAt : null;
+};
+
+/**
+ * **양보 대기를 끝낼 사람의 새 메시지** — 그 대화와 받은 시각, 아니면 `null` (2026-11-30, 설계 `…-yield-to-human.md` §17).
+ *
+ * ★두 이벤트를 본다: 화면 인입 `channel.message.in`(끼워넣기로 받은 말 — 도착 즉시 나간다)과 도착 알림 `channel.message.queued`
+ *  (줄에 선 말 — 화면 인입은 그 말의 턴이 시작될 때라 늦다, `src/core/entry/turn-lifecycle.ts` `queuedMessageNotice`). 합성·슬래시·대화 모름은 거른다.
+ * ★시각은 **받은 시각**(`receivedAt`)이 있으면 그것 — 발행 시각(`ts`)은 줄·첨부 취득 뒤로 밀려, 호출 전에 온 말을 새 말로 보게 한다(§17 R1-2).
+ *  초 단위 값(텔레그램 `date`×1000 — 1000 의 배수)은 그 초의 끝으로 본다: 같은 초 경계에서 새 말을 놓치지 않게(잘못 끝내도 입력 0 · 한 번 돌아갈 뿐).
+ *  없으면 발행 시각.
+ */
+export const humanMessageArrival = (
+  ev: { type: string; ts: number; payload: Readonly<Record<string, unknown>> },
+): { thread: string; atMs: number } | null => {
+  if (ev.type !== "channel.message.in" && ev.type !== "channel.message.queued") return null;
+  const p = ev.payload;
+  if (p.synthetic === true || p.command === true) return null;
+  if (typeof p.text === "string" && p.text.trimStart().startsWith("/")) return null;
+  if (typeof p.threadKey !== "string" || p.threadKey === "") return null;
+  const r = p.receivedAt;
+  const atMs = typeof r === "number" && Number.isFinite(r) ? (r % 1000 === 0 ? r + 999 : r) : ev.ts;
+  return { thread: p.threadKey, atMs };
 };

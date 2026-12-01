@@ -16,6 +16,23 @@
       "service"
     ],
     "name": "computer-use",
-    "entry": "./src/index.ts"
+    "entry": "./src/index.ts",
+    "settings": [
+      {
+        "key": "indicatorColor",
+        "type": "enum",
+        "values": [
+          "orange",
+          "blue",
+          "green",
+          "teal",
+          "purple",
+          "pink",
+          "red"
+        ],
+        "default": "orange",
+        "labelKey": "settings.indicatorColor"
+      }
+    ]
   }
 }

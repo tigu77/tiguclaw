@@ -56,14 +56,31 @@ export type McpServerFactory = (
 //   - codex/openai: 뒤 턴이 즉시 죽고
 //   - claude: SDK 가 그 실패를 삼켜 **그 플러그인 도구만 조용히 사라진다**.
 //  턴마다 새 인스턴스를 주면 셋 다 사라진다 — 어댑터 쪽 특수 처리 0.
-const REGISTRY = new Map<string, McpServerFactory>();
+const REGISTRY = new Map<string, { factory: McpServerFactory; lifetimeTools?: ReadonlySet<string> }>();
+
+/**
+ * **자기 수명을 가진 도구** — 그 이름의 호출은 바깥 천장(MCP 11분) 대신 잡 소유 천장을 받는다 (2026-11-30, 설계
+ * `docs/decisions/2026-11-30-computer-use-yield-to-human.md` §16·§17).
+ *
+ * ★**누가 정하나 — 코어(등록하는 자리)만.** 도구·서버의 자기신고(`_meta` 등)는 보지 않는다: 남의 코드가 «나는 오래 걸려도 된다» 고
+ *  말해 천장을 풀 수 있으면 천장이 아니다. 등록 때 받은 집합을 그 등록이 **이번 턴에 만든 인스턴스**에 묶는다 — 이름이 아니라 인스턴스가
+ *  키라서, 같은 이름의 다른 등록·같은 이름의 도구(다른 서버)·외부 MCP(이 레지스트리를 안 지난다)는 풀리지 않는다.
+ * ★같은 이름으로 다시 등록하면(신뢰 없이) 신뢰도 같이 사라진다 — 값이 등록 항목 안에 산다.
+ */
+const LIFETIME_TOOLS = new WeakMap<object, ReadonlySet<string>>();
 
 export const registerMcpServer = (
   name: string,
   factory: McpServerFactory,
+  /** 코어가 신뢰해 잡 소유 천장을 주는 이 서버의 도구 이름들 — 번들 플러그인에만 `plugins/wire.ts` 가 준다. */
+  lifetimeTools?: readonly string[],
 ): void => {
-  REGISTRY.set(name, factory);
+  REGISTRY.set(name, lifetimeTools === undefined || lifetimeTools.length === 0 ? { factory } : { factory, lifetimeTools: new Set(lifetimeTools) });
 };
+
+/** 이 서버 인스턴스에서 잡 소유 천장을 받는 도구 이름들 — 이 레지스트리가 신뢰 등록으로 만든 인스턴스만, 그 밖은 빈 집합. */
+export const lifetimeToolsOf = (config: McpSdkServerConfigWithInstance): ReadonlySet<string> =>
+  LIFETIME_TOOLS.get(config.instance as unknown as object) ?? new Set();
 
 /**
  * 등록 해제 (2026-08-28, 런타임 설치/제거).
@@ -94,9 +111,11 @@ export const getRegisteredMcpServers = (
   ctx?: PluginTurnContext,
 ): Record<string, McpSdkServerConfigWithInstance> => {
   const out: Record<string, McpSdkServerConfigWithInstance> = {};
-  for (const [name, factory] of REGISTRY) {
+  for (const [name, { factory, lifetimeTools }] of REGISTRY) {
     try {
-      out[name] = factory(ctx);
+      const cfg = factory(ctx);
+      if (lifetimeTools !== undefined) LIFETIME_TOOLS.set(cfg.instance as unknown as object, lifetimeTools);
+      out[name] = cfg;
     } catch (e) {
       const key = `${name}\u0000${ctx?.threadKey ?? ""}`;
       if (WARNED.has(key)) continue;

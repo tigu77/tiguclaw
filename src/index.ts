@@ -21,7 +21,7 @@ import {
 import { formatResetAt, parseCooldownMs } from "./core/llm-runtime/rate-limit.js";
 import { signInGuideFor } from "./core/llm-runtime/sign-in-guide.js";
 import { flushEnvLoadLog } from "./core/load-env.js";
-import { admitTurn, endTurn, openTurnSteering, refuseWhileClosing } from "./core/entry/turn-lifecycle.js";
+import { admitTurn, endTurn, openTurnSteering, queuedMessageNotice, refuseWhileClosing } from "./core/entry/turn-lifecycle.js";
 import { repairRipgrepAtBoot } from "./core/ripgrep.js";
 import "./core/net-config.js"; // ★네트워크 전 — IPv4 우선(IPv6 블랙홀 환경서 텔레그램 전멸 방지).
 import os from "node:os";
@@ -1798,7 +1798,11 @@ const queueHandler: MessageHandler = (msg) => {
       //  `{steered:true}` 를 답해 대시보드가 작업 중을 유지한다(2026-07-20). 비-대시보드 채널은 반환값을 안 쓴다.
       return STEERED_TURN_RESULT as unknown as void;
     },
-    onQueued: (m) => console.log(inboundLine(m, threadHasQueuedTurn(m.threadKey) ? "queued" : "new")),
+    onQueued: (m) => {
+      console.log(inboundLine(m, threadHasQueuedTurn(m.threadKey) ? "queued" : "new"));
+      // 도착 알림 — 진행 중 도구가 «그 대화에 사람이 말을 걸었다» 를 줄 선 말의 턴 시작 전에 알게(§17 R1-1 · `queuedMessageNotice`).
+      bus.publish(queuedMessageNotice(m));
+    },
     onSkipped: (m, skip) => console.log(`${inboundLine(m, "skipped")} — ${skip}`),
     enqueue: enqueueThreadTurn,
     run: (m) => {

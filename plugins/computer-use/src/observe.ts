@@ -376,8 +376,9 @@ export interface ControlBackend {
      * `stopFile` = Esc 의 멈춤 요청 파일(2026-11-24) — 그 파일이 생기면 실행부가 다음 단계 경계·`wait` 도중에 멈춘다.
      * ★맥·Windows 실행부 둘 다 본다(Windows 는 11-24 ⑤ 확대부터). 표시가 없는 플랫폼(Linux)은 실행부가 없다.
      * `dry` = 빈 연습(입력 0) — 검사가 제품 `post` 를 지나 env 전달까지 재게.
+     * `yield` = 양보 판정(2026-11-30, 설계 `…-yield-to-human.md` §8-1) — 본 입력에만. 실행부가 안전 지점에서 사람 입력을 보면 `user-active` 로 멈춘다.
      */
-    opts?: { stopFile?: string; dry?: boolean },
+    opts?: { stopFile?: string; dry?: boolean; yield?: import("./control.js").YieldOpt },
   ): Promise<
     | {
         ok: true;
@@ -659,6 +660,11 @@ export const observationMeta = (o: {
    */
   platform: string;
   /**
+   * **그림이 이 응답에 실리나** (2026-11-30, 설계 `…-yield-to-human.md` §11-1) — 바이트 상한으로 그림을 빼면 id 가 있어도 «이 그림의 픽셀» 이 가리킬 그림이 없다.
+   * 기본은 «실림»(다른 호출부 문구 그대로). `captureScene` 이 상한 판정을 이 본문보다 **먼저** 해서 넘긴다.
+   */
+  imageAttached?: boolean;
+  /**
    * 이 관측의 **프레임 id** — 조작 도구가 이 값을 받는다(§14-3).
    *
    * ★없으면 **조작을 못 한다**(기하를 못 냈다는 뜻). 그 사실을 말해 준다 — 모델이 «클릭이
@@ -704,7 +710,9 @@ export const observationMeta = (o: {
     `저장: ${o.savedPath}`,
     o.frameId === undefined
       ? "조작: 이 관측으로는 **클릭·입력을 할 수 없습니다**(화면 기하를 못 읽었습니다)."
-      : `화면 id: ${o.frameId} — 클릭·입력할 때 이 값을 주세요. ★좌표는 **이 그림의 픽셀**입니다(왼쪽 위가 0,0).`,
+      : o.imageAttached === false
+        ? `화면 id: ${o.frameId} — 클릭·입력할 때 이 값을 주세요. ★이 응답엔 그림이 없습니다 — 좌표는 이 화면을 찍은 그림의 픽셀 기준이라 그림 없이 좌표를 정하지 마세요.`
+        : `화면 id: ${o.frameId} — 클릭·입력할 때 이 값을 주세요. ★좌표는 **이 그림의 픽셀**입니다(왼쪽 위가 0,0).`,
     // ★«확인된 제한» 은 **플랫폼마다 다르다.** 맥의 «권한 없으면 바탕화면만» 을 Windows 에
     //  그대로 내보내면 있지도 않은 설정을 찾게 만든다. (2)는 양쪽 공통이다.
     `확인된 제한: ${

@@ -129,6 +129,9 @@ export const isValidPluginName = (name: string): boolean =>
  *  문마다 가드를 달면 다음 문에서 또 샌다. 그래서 **판정을 실행 직전 한 자리**에 둔다.
  * ★예약은 **홈 뿌리에서만** 의미가 있다 — 번들 뿌리의 이름은 정의상 예약 목록 자체다.
  */
+/** 이 뿌리가 앱 설치 루트의 번들 뿌리(`<appRoot>/plugins`)인가 — 번들 판정 한 곳(로더의 이름 예약 · 배선의 수명 신뢰가 같이 쓴다). */
+export const isBundledRoot = (rootDir: string): boolean => path.resolve(rootDir) === path.resolve(appRoot(), "plugins");
+
 export const refusalToRun = (
   rootDir: string,
   name: string,
@@ -137,7 +140,7 @@ export const refusalToRun = (
   // 코어는 언제나 켜져 있으므로 «안 돈다» 는 곧 사용자가 끈 것이다(기본 꺼짐 번들 갈래는 자가성장과 함께 뺐다 — 2026-11-03).
   if (!isModuleActive(name)) return "user-disabled";
   if (
-    path.resolve(rootDir) !== path.resolve(appRoot(), "plugins") &&
+    !isBundledRoot(rootDir) &&
     bundledDeclaredNames().has(name)
   ) {
     return "bundled-name";

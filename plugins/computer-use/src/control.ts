@@ -115,6 +115,44 @@ export type Modifier = (typeof MODIFIERS)[number];
 export const isModifier = (k: string): k is Modifier =>
   (MODIFIERS as readonly string[]).includes(k);
 
+/**
+ * **사람의 중지 조합 — 정의 한 곳** (2026-11-30, 설계 `docs/decisions/2026-11-30-computer-use-stop-combo.md`).
+ *
+ * ★표시 도우미는 «Esc 와 Shift 가 **동시에** 눌림» 상태로 사람의 중지를 본다(단독 Esc 는 앱으로 간다). 도우미가 묻는 키 코드는 OS 번역표라
+ *  각 도우미 원문에 있고(맥 53·56·60 · Windows `VK_ESCAPE`·`VK_SHIFT`) 회귀가 대조한다. 사용자에게 보이는 이름은 이 `label` 하나다.
+ */
+export const STOP_KEYS = { label: "Shift+Esc" } as const;
+
+/**
+ * **이 열이 사람의 중지 조합을 완성하나** — 순수. 완성하는 `keydown` 의 단계 번호(0부터), 아니면 `null`.
+ *
+ * ★받는 열은 `toStep` 을 지난 것(키 이름 정규화 끝 — `ESCAPE`·`SHIFT` 도 여기선 소문자)이다.
+ * ★우리가 누르고 있는 키를 `keydown`/`keyup` 으로 따라가며, 어느 `keydown` 뒤에든 Esc(`esc`·`escape`)와 **Shift 또는 한 글자 키**가 함께
+ *  눌려 있으면 걸린다 — 순서 무관(상태 기반 감지와 같은 뜻) · 뗐다가 다시 누르는 것도 상태로 본다.
+ * ★한 글자 키 = Shift 일 수 있다: Windows 실행부는 Shift 가 필요한 글자(배치마다 다르다)를 `VkKeyScan` 으로 Shift 를 눌렀다 떼며 누른다
+ *  (`win.ts` `KeyName`). 부모는 배치를 모르므로 보수 쪽으로 한 규칙.
+ * ★`type`·마우스 원소는 키를 누르지 않는다(Windows 유니코드 주입 · 맥 붙여넣기 ⌘V). 열 사이에 남은 장부 키는 새 열 발사 전에 갚거나 거절하므로
+ *  시작 상태는 «아무것도 안 누름» 이다.
+ */
+export const stopKeysAt = (steps: readonly Step[]): number | null => {
+  const held: string[] = [];
+  // 한 글자 `\u001b`(ESC 문자)도 Esc 다 — Windows 실행부는 한 글자를 `VkKeyScan` 으로 VK 를 찾아 누르므로 그 문자는 Esc 키가 될 수 있다(설계 R1).
+  const isEsc = (k: string): boolean => k === "esc" || k === "escape" || k === "\u001b";
+  for (let i = 0; i < steps.length; i += 1) {
+    const st = steps[i];
+    if (st === undefined || (st.t !== "keydown" && st.t !== "keyup")) continue;
+    const k = st.key; // 키 이름은 입력 경계(`toStep` → `normalizeKey`)에서 이미 한 번 정규화됐다 — 여기서 다시 하지 않는다.
+    if (st.t === "keyup") {
+      const at = held.lastIndexOf(k);
+      if (at >= 0) held.splice(at, 1);
+      continue;
+    }
+    held.push(k);
+    if (held.some(isEsc) && held.some((h) => h === "shift" || (h.length === 1 && !isEsc(h)))) return i;
+  }
+  return null;
+};
+
 // ─── 프레임 — 무엇을 보고 하는 행동인가 ──────────────────────────────────────
 
 export interface Frame {
@@ -224,8 +262,8 @@ export const postFailureMessage = (
  *  바이트 상한 초과는 «그림 없는데 id 유효», mac 기하 실패는 «그림 있는데 id 없음».
  *  이름이 축을 잘못 가리키면 호출부가 잘못된 값을 넣는다(실제로 네 문 중 셋이 그랬다).
  */
-export const frameRejection = (why: FrameReject, opts?: { gaveUsableId?: boolean }): string => {
-  // ① 왜 못 썼나 — 사유마다 다르고, 그림 유무와 **무관**하다.
+/** ① 왜 못 썼나 — 사유마다 다르고, 그림 유무와 **무관**하다. 양보 재관찰(2026-11-30 §10-3)은 이 이유만 가져가고 다음 행동은 따로 정한다. */
+export const frameRejectionReason = (why: FrameReject): string => {
   const because: Record<FrameReject, string> = {
     missing: "«화면 id» 를 아직 못 받으셨습니다.",
     unknown:
@@ -233,6 +271,10 @@ export const frameRejection = (why: FrameReject, opts?: { gaveUsableId?: boolean
       `무효화합니다) 너무 오래전 것입니다(최근 ${String(FRAME_KEEP)}장만 유효).`,
     "other-owner": "그 화면은 다른 작업이 찍은 것입니다.",
   };
+  return because[why];
+};
+
+export const frameRejection = (why: FrameReject, opts?: { gaveUsableId?: boolean }): string => {
   // ② 다음에 무엇을 하나 — **그림을 줬으면 그걸 쓰면 된다.** 못 줬을 때만 재관측을 말한다.
   const next: Record<FrameReject, string> = {
     // ★`missing` 의 재관측 안내는 «인자를 빼고» 가 핵심이다 — 부르고 있는 것이 그 도구라
@@ -246,7 +288,7 @@ export const frameRejection = (why: FrameReject, opts?: { gaveUsableId?: boolean
   const gave =
     "★**아래 그림이 방금 찍은 새 화면입니다** — 그 «화면 id» 를 쓰고, 좌표는 **이 그림 " +
     "기준**으로 다시 읽으세요. `look` 을 따로 부르지 않아도 됩니다.";
-  return `${because[why]} ${opts?.gaveUsableId === true ? gave : next[why]}`;
+  return `${frameRejectionReason(why)} ${opts?.gaveUsableId === true ? gave : next[why]}`;
 };
 
 // ─── 데스크톱 상태 — 리스 · 활성 행동 · 입력 장부가 **한 객체** ───────────────
@@ -288,9 +330,9 @@ export interface Desktop {
    */
   blocked: Map<string, { reason: string; n: number }>;
   /**
-   * **사용자가 Esc 로 제어를 돌려받았다** (2026-11-24, 설계 `docs/decisions/2026-11-24-computer-use-indicator-esc.md`).
+   * **사람이 중지(단추·중지 조합 `STOP_KEYS`)로 제어를 돌려받았다** (2026-11-24 · 조합 2026-11-30, 설계 `docs/decisions/2026-11-24-computer-use-indicator-esc.md`).
    *
-   * ★데스크톱 전체다(소유자 무관) — Esc 는 «이 기계에서 손 떼라» 이고 사람은 한 명이다. 풀리는 것은
+   * ★데스크톱 전체다(소유자 무관) — 중지는 «이 기계에서 손 떼라» 이고 사람은 한 명이다. 풀리는 것은
    *  잠금 뒤에 **받은** 사람 메시지 하나뿐이다(`resumeByHuman`). 데몬 재시작은 메모리라 푼다.
    */
   handback: { atMs: number } | null;
@@ -301,6 +343,25 @@ export interface Desktop {
    *  Esc 도 그 호출의 보고에 실려야 해서, 호출이 완전히 반환될 때까지 따로 든다.
    */
   calls: Set<CallStop>;
+  /**
+   * **진행 중인 `do` 호출 — 진입 첫 줄(동기)부터 반환까지** (2026-11-30, 설계 `…-yield-to-human.md` §10-1).
+   *
+   * ★`calls` 와 다르다: 그쪽은 `beginAction` 통과 뒤의 중지 보고 수명이고, 이쪽은 첫 `await`(권한 확인·유휴 조회) **전부터** 산다 —
+   *  그 사이 끝난 턴(`onTurnEnd`)을 놓치지 않으려고. 사람이 쓰는 동안의 대기(`yieldWait`)가 이 항목의 `wake` 를 건다. 입력 점유와 무관하다.
+   */
+  inflight: Set<DoEntry>;
+}
+
+/**
+ * 진행 중 `do` 하나 — `turnEnded` 는 그 소유자의 턴이 이 호출 시작 뒤에 끝났다는 기록, `messaged` 는 그 대화에 이 호출 시작 뒤
+ * 사람의 새 메시지가 왔다는 기록(2026-11-30 §17 — 대기가 그 메시지를 붙잡지 않게), `wake` 는 대기 중일 때만 있다.
+ */
+export interface DoEntry {
+  owner: string;
+  startedMs: number;
+  turnEnded: boolean;
+  messaged?: boolean;
+  wake?: () => void;
 }
 
 /** `do` 호출 하나의 Esc 기록 — `onUserEsc` 가 쓰고, 그 호출의 마무리가 읽는다. */
@@ -324,6 +385,7 @@ export const newDesktop = (): Desktop => ({
   blocked: new Map(),
   handback: null,
   calls: new Set(),
+  inflight: new Set(),
 });
 
 export const LEASE_IDLE_MS = 60_000;
@@ -358,7 +420,8 @@ export const resumeByHuman = (d: Desktop, receivedAtMs: number): boolean => {
 };
 
 export type Begin =
-  | { ok: true }
+  /** `waitFirst` = 사람이 쓰는 중이지만 양보 대기로 시작한다(`yieldToUser` 일 때만 — 2026-11-30 §8-3). 점유·리스는 잡았다. */
+  | { ok: true; waitFirst?: true }
   /** ★사용자가 Esc 로 제어를 돌려받았다 — 사람이 새 메시지를 보낼 때까지 아무도 못 한다. */
   | { ok: false; reason: "user-stopped" }
   | { ok: false; reason: "busy-other"; heldBy: string }
@@ -389,7 +452,11 @@ export const beginAction = (
   owner: string,
   nowMs: number,
   idleSeconds: number | null,
-  opts?: { leaseIdleMs?: number; userWindowMs?: number },
+  /**
+   * `yieldToUser` (2026-11-30, 설계 `…-yield-to-human.md` §3-2) — 사람이 쓰는 중이면 거절하지 않고, **다른 조건으로 시작할 수 있을 때만** 점유·리스를 잡고
+   * `waitFirst` 로 돌려준다(부르는 쪽이 같은 호출 안에서 기다린다). 잠금·유휴 모름·다른 소유자는 종전 그대로 거절. 옵션이 없으면 종전과 같다.
+   */
+  opts?: { leaseIdleMs?: number; userWindowMs?: number; yieldToUser?: boolean },
 ): Begin => {
   // ★**사람이 Esc 로 멈췄으면 맨 먼저 막는다** — 유휴를 못 읽어도 «사람이 멈췄다» 가 더 정확한 사유다.
   if (d.handback !== null) return { ok: false, reason: "user-stopped" };
@@ -399,9 +466,8 @@ export const beginAction = (
     return { ok: false, reason: "idle-unknown" };
   }
   // ★«우리가 마지막으로 쏜 때» 를 같이 본다 — 안 그러면 **자기 클릭에 자기가 막힌다**.
-  if (userIsActive(idleSeconds, nowMs, d.lastSelfInputMs, { windowMs: opts?.userWindowMs })) {
-    return { ok: false, reason: "user-active" };
-  }
+  const waitFirst = userIsActive(idleSeconds, nowMs, d.lastSelfInputMs, { windowMs: opts?.userWindowMs });
+  if (waitFirst && opts?.yieldToUser !== true) return { ok: false, reason: "user-active" };
   if (d.active !== null) {
     // 같은 소유자든 아니든 **하나뿐**이다. 사유만 갈라 말한다.
     return d.active.owner === owner
@@ -413,7 +479,7 @@ export const beginAction = (
   }
   d.lease = { owner, lastTouchedMs: nowMs };
   d.active = { owner, startedMs: nowMs };
-  return { ok: true };
+  return waitFirst ? { ok: true, waitFirst: true } : { ok: true };
 };
 
 /**
@@ -529,6 +595,28 @@ export const USER_ACTIVE_WINDOW_MS = 2_000;
  */
 export const SELF_INPUT_GRACE_MS = 400;
 
+// ─── 사람이 쓰면 양보한다 (2026-11-30, 설계 `docs/decisions/2026-11-30-computer-use-yield-to-human.md`) ─────────────
+
+/**
+ * **실행부가 «우리 발사 직후» 로 보는 여유** — 안 잰 값(설계 §8-1). 부모의 `SELF_INPUT_GRACE_MS` 보다 작은 이유: 실행부는 자기 발사 시각을 정확히 안다
+ *  (부모는 post 가 끝난 뒤의 시각만 안다). 우리 발사 직후 이 안의 사람 입력은 OS 가 «마지막 입력 시각» 하나만 주므로 구별할 수 없다 — 양성 증거만 사람이다.
+ */
+export const SELF_INPUT_EPSILON_MS = 100;
+/** 대기 중 재확인 주기 — 표시의 카운트다운도 이 격자다. 재확인은 **유휴 조회뿐**(자동 입력 아님). */
+export const YIELD_RECHECK_MS = 30_000;
+// ★대기 상한은 **두지 않는다** (2026-11-30 정태님 «별도 대기 상한 없음», 설계 §16·§17). 끝은 유휴·사람의 중지·취소·턴 종료·플러그인 종료·
+//  그 대화의 새 사람 메시지뿐이다. 호출 수명은 코어가 정한다 — 신뢰된 번들 `do` 는 잡 소유 천장(설치자의 작업 수명 + 5분, 기본 무한)을 받는다
+//  (`src/core/plugins/wire.ts` · `src/core/llm-runtime/adapters/_mcp-bridge.ts`). 플러그인이 시간 제한을 따로 세지 않는다.
+
+/** 실행부에 넘기는 양보 판정 — `ε,기준`(epoch ms). 기준 = 부모가 «사람 없음» 을 확인한 유휴 조회 **호출 직전** 시각과 우리 마지막 입력 중 늦은 것. */
+export interface YieldOpt {
+  epsMs: number;
+  sinceMs: number;
+}
+/** env `TIGUCLAW_YIELD` 의 값 — 없으면 빈 문자열(= 끔, 언제나 명시). 두 실행부가 같은 모양을 읽는다. */
+export const yieldEnv = (y: YieldOpt | undefined): string =>
+  y === undefined ? "" : `${String(Math.round(y.epsMs))},${String(Math.round(y.sinceMs))}`;
+
 /**
  * **사람이 지금 그 기계를 쓰고 있나** — 순수 (2026-09-17, 실기로 다시 씀).
  *
@@ -599,6 +687,9 @@ export const planRejection = (why: PlanReject, detail?: string): string => {
       // ★**장부가 거짓이 되는 것**을 막는 거절이다(계약 2). 안 누른 키를 뗀다고 적으면,
       //  정리할 때 **우리 것이 아닌 키**를 놓게 된다 — 사용자가 누르고 있던 것을 깬다.
       return "누르지 않은 키를 떼려고 했습니다. `keydown` 과 `keyup` 은 **같은 열 안에서** 짝을 맞춰 주세요.";
+    case "key-already-down":
+      // ★키는 눌림/뗌 두 상태뿐이다 — 겹쳐 누르면 첫 `keyup` 에 이미 떨어지는데 장부는 하나 더 남아, 중지·정리 때 **이미 뗀 키에 keyup** 이 간다(2026-11-30 §6 후속).
+      return `${detail ?? "그 키"} — 이미 누른 채인 키를 다시 누르거나 떼게 됩니다(이번 열의 입력은 보내지 않았습니다). 그 키를 \`keyup\` 으로 먼저 뗀 뒤 보내세요.`;
     case "type-while-held":
       return `수식키(${detail ?? "?"})를 누른 채로는 글자를 넣을 수 없습니다 — 단축키로 바뀝니다. \`type\` 앞에서 \`keyup\` 으로 떼거나, 단축키가 목적이면 \`keydown\`/\`keyup\` 으로 그 키를 누르세요.`;
   }
@@ -612,8 +703,8 @@ export const beginRejection = (b: Exclude<Begin, { ok: true }>, streak = 1): str
   switch (b.reason) {
     case "user-stopped":
       return (
-        // ★«사용자가 눌렀다» 고 단정하지 않는다 — 이 조작이 보낸 `esc` 키와 구별되지 않는다(2026-11-24, ⑤ Windows 확대 §3-5).
-        "중지 요청(화면 표시의 중지 단추 또는 Esc)으로 조작이 멈추고 제어가 사용자에게 돌아갔습니다. 사용자가 새 메시지를 보낼 때까지 조작(`do`)은 " +
+        // 중지 수단 = 표시의 중지 단추 · 사람의 중지 조합(`STOP_KEYS` — 우리 열은 그 조합을 만들 수 없게 막는다, 2026-11-30).
+        `중지 요청(화면 표시의 중지 단추 또는 ${STOP_KEYS.label})으로 조작이 멈추고 제어가 사용자에게 돌아갔습니다. 사용자가 새 메시지를 보낼 때까지 조작(\`do\`)은 ` +
         "거절됩니다 — **다시 시도하지 말고**, 어디까지 했는지 사용자에게 알리고 지시를 기다리세요. " +
         "화면 보기(`look`)는 됩니다."
       );
@@ -705,6 +796,13 @@ export type StepsPlan =
        *  포팅하다 그 자리에서 잡혔다([[feedback_scope_of_a_fix]] 의 «계약변경 → 호출부»).
        */
       touched: { keys: string[]; buttons: Button[] };
+      /**
+       * **step i 가 시작될 때 이 열이 누르고 있는 키** (2026-11-30, `…-stop-combo.md` §6 후속).
+       * 실행부가 «i 번째에서 멈춤» 을 정상 보고하면 그 단계는 키를 하나도 쏘지 않았으므로(멈춤은 `mark`·`guard`·`wait`·`glide`
+       * 자리뿐이고 키 원소보다 앞이다) 실제로 눌린 채인 것은 정확히 이 값이다 — `touched` 로 정리하면 **아직 안 누른·이미 뗀 키에도
+       * keyup** 이 간다. 버튼은 없다(클릭·드래그는 한 단계 안에서 down↔up 사이에 멈추지 않는다).
+       */
+      heldBefore: string[][];
       /** step 별 한 줄 설명 — 결과 보고가 «무엇을 했나» 를 말할 재료다. */
       describes: string[];
     }
@@ -724,6 +822,7 @@ export type PlanReject =
   | "empty"
   | "too-many"
   | "unbalanced-key"
+  | "key-already-down"
   | "unsupported-key"
   | "scroll-too-big"
   | "type-while-held";
@@ -807,6 +906,38 @@ export const keyDryEvents = (platform: string): LowEvent[] =>
  */
 export const normalizeKey = (name: string): string =>
   name.length > 1 ? name.toLowerCase() : name;
+
+/**
+ * **맥 실행부가 물리 키로 누르는 한 글자** — `mac.ts` 키코드 표(`K`)의 한 글자 항목 그대로(회귀가 표와 양방향 대조).
+ * 이 밖의 한 글자와 `type` 은 붙여넣기(⌘V)라 **V 키(키코드 9)를 누르고 뗀다**.
+ */
+export const MAC_KEY_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789=-[];,/.";
+
+/**
+ * **이 키 이름을 누르면 실행부가 누르는(또는 누르고 떼는) 물리 키** — 겹쳐 누르기 판정용, 순수 (2026-11-30, `…-stop-combo.md` §6 한계 ①).
+ *
+ * ★키는 눌림/뗌 두 상태뿐이라 **지금 눌린 키를 다음 단계가 다시 누르거나 떼면** 첫 뗌에 이미 떨어지고, 중지·정리 때 이미 뗀 키에
+ *  keyup 이 한 번 더 간다(키 뗌에 반응하는 표적에선 동작 1회). 같은 키 = 실행부가 같은 키 이벤트로 내는 이름(회귀 `key-names-mean-the-same-thing`
+ *  이 두 실행부 표와 대조): 공통 `escape`=`esc`·`return`=`enter` · 맥 영문 대소문자 · Windows `cmd`=`ctrl`(둘 다 VK_CONTROL).
+ *  Windows `numenter` 는 `enter` 와 다르다(확장 플래그로 따로 쏜다 — 독립 검토 R1).
+ * ★맥 표 밖 한 글자는 붙여넣기 ⌘V 라 **V 키**를 누르고 뗀다 — 눌린 `v` 를 떼어 버린다(독립 검토 R1). 그 글자 자체는 눌린 채 남지 않는다(`keyStaysDown`).
+ * ★★Windows 의 한 글자는 **그 글자 그대로**다(대소문자 구분) — `VkKeyScan` 이 **현재 배치**에서 고르는 키라 부모는 어느 키인지 모른다
+ *  (US `;`/`:` 같은 키 · 터키어 `i`/`I` 다른 키 · 독일 `@`=AltGr+Q). 그래서 서로 다른 글자 사이의 겹침은 **실행부가 첫 입력 전에**
+ *  지금 배치로 풀어 판정한다(`win.ts` 첫 입력 전 판정 — `{"refused":…}`, 2026-11-30 §7 v4). 부모는 배치와 무관하게 확정되는 것만 막는다:
+ *  같은 이름·이름 별칭. v3 는 모르는 것을 «수식키 아닌 모든 키와 같을 수 있다» 로 메워 `a+1`·`num1+1` 같은 다른 키까지 막았다.
+ * ★플랫폼을 모르면 Windows 규칙을 쓴다.
+ */
+export const physicalKeyId = (key: string, platform?: string): string => {
+  const k = key.toLowerCase();
+  const named = k === "escape" ? "esc" : k === "return" ? "enter" : k;
+  if (platform === "darwin") return key.length === 1 && !MAC_KEY_CHARS.includes(k) ? "v" : named;
+  if (key.length === 1) return key;
+  return named === "cmd" ? "ctrl" : named;
+};
+
+/** `keydown` 뒤 그 키가 **눌린 채 남는가** — 맥 표 밖 한 글자(붙여넣기)는 누르고 곧 떼므로 남지 않는다. */
+export const keyStaysDown = (key: string, platform?: string): boolean =>
+  !(platform === "darwin" && key.length === 1 && !MAC_KEY_CHARS.includes(key.toLowerCase()));
 
 export const supportedKey = (rawName: string, platform?: string): boolean => {
   // ★**금지 판정보다 정규화가 먼저다** — 안 그러면 `WIN` 이 mac 의 `win` 금지를 지나간다.
@@ -912,15 +1043,30 @@ export const planSteps = (
   const heldKeys: string[] = [];
   const touchedKeys: string[] = [];
   const touchedButtons: Button[] = [];
+  const heldBefore: string[][] = [];
   const touchButton = (b: Button): void => {
     if (!touchedButtons.includes(b)) touchedButtons.push(b);
   };
   const guard = (): void => {
     if (frame.front !== null) events.push({ t: "guard", front: frame.front });
   };
+  /** 이 키를 누르면 지금 눌린 키를 다시 누르거나 떼게 되나 — 그렇다면 거절 문구 재료(겹친 키), 아니면 undefined (§6 한계 ① · §7 v4). */
+  const heldClash = (key: string): string | undefined => {
+    const touch = physicalKeyId(key, platform);
+    for (const h of heldKeys) {
+      // 같은 이름은 언제나 같은 키다(맥은 대소문자도 — 키코드 표가 소문자 하나). Windows 한 글자의 대소문자는 배치가 정한다(실행부 판정).
+      if (h === key || (platform === "darwin" && h.toLowerCase() === key.toLowerCase())) return `«${key}»`;
+      if (!keyStaysDown(h, platform) || physicalKeyId(h, platform) !== touch) continue;
+      if (platform === "darwin" && touch === "v" && !keyStaysDown(key, platform))
+        return `«${key}»(맥은 표에 없는 글자를 붙여넣기 ⌘V 로 넣어 이미 누른 «${h}» 키를 누르고 뗍니다)`;
+      return `«${key}»(이미 누른 «${h}» 와 같은 키)`;
+    }
+    return undefined;
+  };
 
   for (let i = 0; i < steps.length; i += 1) {
     const st = steps[i];
+    heldBefore.push([...heldKeys]); // 색인 = 단계 번호(`stoppedAt.i`) — 건너뛰는 자리보다 먼저
     if (st === undefined) continue;
     events.push({ t: "mark", i });
     switch (st.t) {
@@ -1004,12 +1150,22 @@ export const planSteps = (
         //  나가고 «완료» 로 보고됐다(2026-10-09 전체 적대 검토). 키 원소는 같은 경우를 실행부에서 막았는데 이 진입점만 비어 있었다.
         const heldMods = heldKeys.filter((k) => isModifier(normalizeKey(k))); // 수식키만 — 다른 키를 누른 채 입력은 단축키가 되지 않는다
         if (heldMods.length > 0) return { ok: false, why: "type-while-held", detail: heldMods.join("+") };
+        // 맥 글자 넣기는 붙여넣기 ⌘V 라 V 키를 누르고 뗀다 — 눌린 `v` 를 떼어 버린다(§6 한계 ① 독립 검토 R1). Windows 는 유니코드 주입(키 없음).
+        if (platform === "darwin") {
+          const v = heldKeys.find((h) => keyStaysDown(h, platform) && physicalKeyId(h, platform) === "v");
+          if (v !== undefined) return { ok: false, why: "key-already-down", detail: `\`type\`(맥 글자 넣기는 붙여넣기 ⌘V 라 이미 누른 «${v}» 키를 누르고 뗍니다)` };
+        }
         guard();
         events.push({ t: "unicode", text: st.text });
         describes.push(`${st.text.length}자를 입력했습니다`);
         break;
       }
       case "keydown": {
+        // ★같은 키를 겹쳐 누르지 않는다 — 장부(`heldKeys`)는 누른 횟수를 세지만 실제 키는 눌림/뗌뿐이라, 겹치면 «아직 눌림» 이 거짓이 된다
+        //  (중지 뒤 `heldBefore`·완주 뒤 `holds` 가 이미 뗀 키를 남긴다 — 2026-11-30 독립 검토 R1). 같은 키 = 이름이 아니라 물리 키(`heldClash`).
+        //  다른 키를 함께 누른 채 두는 것(shift+x·a+d)은 그대로 간다.
+        const clash = heldClash(st.key);
+        if (clash !== undefined) return { ok: false, why: "key-already-down", detail: clash };
         guard();
         events.push({ t: "keydown", key: st.key });
         heldKeys.push(st.key);
@@ -1040,6 +1196,7 @@ export const planSteps = (
     events,
     holds: { keys: heldKeys, buttons: [] },
     touched: { keys: touchedKeys, buttons: touchedButtons },
+    heldBefore,
     describes,
   };
 };
@@ -1050,13 +1207,30 @@ const buttonName = (b: Button): string =>
 /** step 하나의 운명 — §15-27 계약 3 의 어휘 그대로. */
 export type StepStatus = "완료" | "불명" | "미실행";
 
+/**
+ * 실행부가 멈춘 사유. `user-esc` = 사람의 중지 요청 파일 · `user-active` = 사람이 키보드·마우스를 쓰기 시작했다(양보 — 2026-11-30 §3-1, 같은 안전 지점에서만) ·
+ * 나머지 둘은 전면 창 가드. 넷 다 «그 단계는 시작 전» 이다.
+ */
+export type StopWhy = "front-changed" | "front-unknown" | "user-esc" | "user-active";
+const STOP_WHYS: readonly StopWhy[] = ["front-changed", "front-unknown", "user-esc", "user-active"];
+
 export interface StepsOutcome {
   status: StepStatus[];
   /**
    * 가드가 멈춘 자리(있으면). `saw` 는 그때 실제 전면 창.
-   * `user-esc` = 사용자 Esc 의 멈춤 요청을 실행부가 단계 경계(또는 `wait` 도중)에서 받았다 — `saw` 는 비어 있다.
+   * `user-esc` = 사람의 중지(단추·중지 조합 — 이름은 옛 Esc 시절 그대로인 내부 토큰)의 멈춤 요청을 실행부가 단계 경계(또는 `wait` 도중)에서 받았다 — `saw` 는 비어 있다.
    */
-  stoppedAt?: { i: number; why: "front-changed" | "front-unknown" | "user-esc"; saw: string };
+  stoppedAt?: { i: number; why: StopWhy; saw: string };
+  /**
+   * 열을 멈춤 없이 끝냈지만 **끝 무렵 사람 입력을 봤다**(실행부 진행 줄 `{"busy":1}` — 2026-11-30 §9-2). 단계 상태는 바꾸지 않는다(전부 보냈다) —
+   * 부모가 사후 촬영 전에 사람이 손을 뗄 때까지 기다린다.
+   */
+  busyAfter?: true;
+  /**
+   * 실행부가 **첫 입력 전에** 거절했다(Windows — 지금 자판 배치로 풀어 보니 `key` 가 이미 누른 `held` 와 같은 물리 키, 2026-11-30 §7 v4).
+   * 아무것도 쏘지 않았으므로 전 단계 «미실행» 이다. 맥 실행부는 이 줄을 내지 않는다(표가 고정이라 부모가 이미 판정).
+   */
+  refused?: { i: number; key: string; held: string };
 }
 
 /**
@@ -1081,25 +1255,35 @@ export const stepsOutcome = (
 ): StepsOutcome => {
   let lastMark: number | null = null;
   let stopped: StepsOutcome["stoppedAt"];
+  let refused: StepsOutcome["refused"];
+  let busy = false;
   // 마지막 줄은 잘려 있을 수 있으므로 **파싱되는 줄만** 쓴다.
   for (const line of stdout.split("\n")) {
     const trimmed = line.trim();
     if (trimmed === "") continue;
-    let v: { step?: number; stopped?: number; why?: string; saw?: string };
+    let v: { step?: number; stopped?: number; why?: string; saw?: string; refused?: string; i?: number; key?: string; held?: string; busy?: number };
     try {
       v = JSON.parse(trimmed) as typeof v;
     } catch {
       continue;
     }
     if (typeof v.step === "number") lastMark = v.step;
-    if (typeof v.stopped === "number" && (v.why === "front-changed" || v.why === "front-unknown" || v.why === "user-esc")) {
-      stopped = { i: v.stopped, why: v.why, saw: typeof v.saw === "string" ? v.saw : "(못 읽음)" };
+    if (v.busy === 1) busy = true;
+    if (typeof v.stopped === "number" && STOP_WHYS.includes(v.why as StopWhy)) {
+      stopped = { i: v.stopped, why: v.why as StopWhy, saw: typeof v.saw === "string" ? v.saw : "(못 읽음)" };
     }
+    if (v.refused === "key-already-down" && typeof v.key === "string" && typeof v.held === "string")
+      refused = { i: typeof v.i === "number" ? v.i : -1, key: v.key, held: v.held };
   }
+  // 첫 입력 전 거절 — 하나도 쏘지 않았다.
+  if (refused !== undefined) return { status: Array.from({ length: stepCount }, () => "미실행" as const), refused };
 
-  // 가드가 안 멈췄고 자식이 정상 종료했으면 전부 완료다.
-  if (stopped === undefined && childOk) {
-    return { status: Array.from({ length: stepCount }, () => "완료" as const) };
+  // 끝 무렵 사람 입력(`busy`)의 증거는 자식이 실패로 끝나도 잃지 않는다(부모가 사후 촬영을 막는 근거 — 양보 구현 R2).
+  const busyTag = busy ? { busyAfter: true as const } : {};
+  // 가드가 안 멈췄고 자식이 정상 종료했으면 전부 완료다. ★`busy` 줄은 실행부가 **루프를 멈춤 없이 끝낸 뒤에만** 내므로(§9-2) 그 뒤 자식이 실패로 끝나도
+  //  입력 단계는 전부 나간 것이다(양보 구현 R3 — 최종 응답 실패와 이미 끝난 단계를 가른다). 앱이 받았다는 뜻은 아니다.
+  if (stopped === undefined && (childOk || busy)) {
+    return { status: Array.from({ length: stepCount }, () => "완료" as const), ...busyTag };
   }
 
   const status: StepStatus[] = [];
@@ -1114,5 +1298,5 @@ export const stepsOutcome = (
     else if (i === lastMark) status.push("불명");
     else status.push("미실행");
   }
-  return stopped === undefined ? { status } : { status, stoppedAt: stopped };
+  return stopped === undefined ? { status, ...busyTag } : { status, stoppedAt: stopped, ...busyTag };
 };

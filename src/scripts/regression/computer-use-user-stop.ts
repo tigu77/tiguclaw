@@ -124,7 +124,7 @@ export const check: RegressionCheck = {
       type StartRec = {
         label: string;
         moveFile: string;
-        onStop: (via: "esc" | "button") => void;
+        onStop: (via: "keys" | "button") => void;
         onGone: (why: string) => void;
         onReady?: (pill: PillR | null) => void;
         onPill?: (pill: PillR | null, req: string) => void;
@@ -227,7 +227,7 @@ export const check: RegressionCheck = {
       const esc = (): void => {
         const last = starts[starts.length - 1];
         if (last === undefined) throw new Error("표시가 안 떴다");
-        last.onStop("esc");
+        last.onStop("keys");
       };
       /** 표시의 중지 단추(⑤ r4) — 결정은 Esc 와 같은 한 곳이다. */
       const button = (): void => {
@@ -263,7 +263,7 @@ export const check: RegressionCheck = {
       const koLabel = (JSON.parse(await fs.readFile(new URL("../../../locales/ko.json", import.meta.url), "utf8")) as Record<string, string>)["srv.computerUse.indicator"];
       out.push(assert(
         "#1 표시 문구는 카탈로그에서(설정 언어 ko) · 본 입력에만 멈춤 요청 파일 경로가 간다",
-        typeof koLabel === "string" && koLabel !== "" && a.starts[0]?.label === koLabel &&
+        typeof koLabel === "string" && koLabel !== "" && a.starts[0]?.label === `${koLabel} · Shift+Esc` &&
           mainPosts(a).every((p) => typeof p.opts?.stopFile === "string" && p.opts.stopFile.startsWith(stopDirOk)),
         { label: a.starts[0]?.label, opts: mainPosts(a).map((p) => p.opts) },
       ));
@@ -445,6 +445,11 @@ export const check: RegressionCheck = {
           (shape === "partial-release-fails" ? count(t, "입력 해제 실패") === 1 : !t.includes("입력 해제 실패")),
         { releases: releases.length, t: t.slice(0, 400) },
       ));
+      // ★중지(2번째 = 클릭 단계 전)에서 놓는 것은 **실제로 누른 shift 뿐** — 누르지 않은 왼쪽 버튼에 mouseup 0(2026-11-30 §6 후속).
+      if (shape !== "complete") {
+        const relEv = releases.flatMap((x) => x.events.map((e) => `${String(e["t"])}:${String(e["key"] ?? e["button"])}`));
+        out.push(assert(`#3 Esc 실행 중(${shape}): 해제 = 실제로 눌린 키만(keyup shift) · 안 누른 버튼 mouseup 0`, JSON.stringify(relEv) === JSON.stringify(["keyup:shift"]), relEv));
+      }
     }
 
     // ── #4 Esc(발사 전·조기 반환·사후 관측) — 모든 경우 «전하지 못했습니다» 아님(stopDir 가 없어도) ──────
@@ -601,7 +606,7 @@ export const check: RegressionCheck = {
       out.push(assert(
         `#W9 Esc 행동 사이(${mode}): 그 사이 do 의 busy-other 문에 보이는 점유자 이름·Esc 로그가 «사용자 Esc» 로 단정하지 않는다`,
         textOf(r).includes("중지 뒤 입력 정리") && !/사용자 ?Esc|사용자가 Esc/.test(textOf(r)) &&
-          a.lines.some((l) => l.startsWith("Esc 감지 — ")) && !a.lines.some((l) => /사용자 Esc/.test(l)),
+          a.lines.some((l) => l.startsWith("중지 조합(Shift+Esc) 감지 — ")) && !a.lines.some((l) => /사용자 Esc/.test(l)),
         { r: textOf(r).slice(0, 120), escLogs: a.lines.filter((l) => l.includes("Esc")).slice(0, 4) },
       ));
       await a.plugin.stop();
@@ -620,7 +625,7 @@ export const check: RegressionCheck = {
       const rOther = await O.doTool.handler({ frameId: await a.frame(O.look), steps: CLICK }, a.extra());
       out.push(assert(
         "#6 잠금: 같은·다른 소유자 do 모두 거절(입력 0) · 다시 시도하지 말라는 안내",
-        mainPosts(a).length === before && /중지 요청\(화면 표시의 중지 단추 또는 Esc\)으로 조작이 멈추고/.test(textOf(rSame)) && /중지 요청\(화면 표시의 중지 단추 또는 Esc\)으로 조작이 멈추고/.test(textOf(rOther)),
+        mainPosts(a).length === before && /중지 요청\(화면 표시의 중지 단추 또는 Shift\+Esc\)으로 조작이 멈추고/.test(textOf(rSame)) && /중지 요청\(화면 표시의 중지 단추 또는 Shift\+Esc\)으로 조작이 멈추고/.test(textOf(rOther)),
         { same: textOf(rSame).slice(0, 80), other: textOf(rOther).slice(0, 80) },
       ));
       const tries: Array<[string, Rec, boolean]> = [
@@ -701,7 +706,7 @@ export const check: RegressionCheck = {
       await T.doTool.handler({ frameId: await a.frame(T.look), steps: CLICK }, a.extra());
       const old = a.starts[0]!;
       await until(() => old.stopped, 1500); // 유휴로 내림 — 재기동 전
-      old.onStop("esc");
+      old.onStop("keys");
       const noLock = handback(a) === null;
       await T.doTool.handler({ frameId: await a.frame(T.look), steps: CLICK }, a.extra()); // 재기동
       const cur = (a.indicator as { current: unknown }).current;
@@ -719,7 +724,7 @@ export const check: RegressionCheck = {
       const h = a.starts[0]!;
       await a.plugin.stop();
       const hidden = h.stopped;
-      h.onStop("esc");
+      h.onStop("keys");
       const noLockAfterStop = handback(a) === null;
       a.desktop["handback"] = { atMs: 1 };
       a.emit({ channel: "dashboard", threadKey: "t1", text: "계속", receivedAt: 10 });
@@ -746,7 +751,7 @@ export const check: RegressionCheck = {
       const rb = await new Promise<{ code: number | null; out: string; ms: number }>((resolve) => {
         const t0 = Date.now();
         const child = spawn("/usr/bin/osascript", ["-l", "JavaScript", "-e", mac.POST_SCRIPT], {
-          env: { ...process.env, TIGUCLAW_DRY: "1", TIGUCLAW_EVENTS: JSON.stringify(evB), TIGUCLAW_STOP_FILE: sf("b") },
+          env: { ...process.env, TIGUCLAW_DRY: "1", TIGUCLAW_EVENTS: JSON.stringify(evB), TIGUCLAW_STOP_FILE: sf("b"), TIGUCLAW_YIELD: "", TIGUCLAW_DRY_LAST_INPUT: "" },
           stdio: ["ignore", "pipe", "ignore"],
         });
         let so = "";
@@ -774,7 +779,8 @@ export const check: RegressionCheck = {
             frontWindow: () => Promise.resolve("stub-front"),
             post: async (events: Rec[], signal?: AbortSignal, opts?: { stopFile?: string }) => {
               if (!isRelease(events) && opts?.stopFile !== undefined) writeFileSync(opts.stopFile, ""); // «발사가 시작되는 순간의 Esc»
-              const r = await mac.post(events, signal, { ...opts, dry: true });
+              // ★멈춤 파일만 넘긴다 — 이 시험은 멈춤 파일 배선 시험이라 본 입력의 양보 판정(`yield`)을 빈 연습에 켜지 않는다(2026-11-30 양보 설계 R3).
+              const r = await mac.post(events, signal, { ...(opts?.stopFile !== undefined ? { stopFile: opts.stopFile } : {}), dry: true });
               if (!isRelease(events)) results.push(r);
               return r;
             },
@@ -837,7 +843,7 @@ export const check: RegressionCheck = {
         out.push(assert(
           "#13 도우미는 그 조각을 그대로 싣고 화면마다 창 레이어에 빛을 쌓는다 · 옛 4pt 단색 테두리 없음 · 단추·고리 주황(TINT)은 그대로",
           s.includes(mac.GLOW_JS) && /glowInto\(b\.contentView\.layer, f\.size\.width, f\.size\.height\);/.test(s) && !/setBorderWidth\(4\)/.test(s) &&
-            s.includes(mac.PILL_JS) && /pillInto\(tag\.contentView\.layer, lh\);/.test(s) && /halo\.contentView\.layer\.setBorderColor\(TINT\.CGColor\)/.test(s),
+            s.includes(mac.PILL_JS) && /pillInto\(tag\.contentView\.layer, lh\);/.test(s) && /haloInto\(halo\.contentView\.layer, R\);/.test(s) && /function haloInto\(L, r\)\{ L\.setBorderWidth\(3\); L\.setBorderColor\(TINT\.CGColor\);/.test(mac.PILL_JS),
           { hasGlow: s.includes(mac.GLOW_JS), hasPill: s.includes(mac.PILL_JS) },
         ));
       }
@@ -926,12 +932,17 @@ export const check: RegressionCheck = {
       const gen2 = ind.move;
       a.starts[1]?.onGone("합성 종료");
       const clearedOnGone = ind.move === null;
+      // ★실행부 인자 = 멈춤 파일 · 양보 판정(`yield` — ε·기준 숫자 둘, 2026-11-30)뿐 — 표시 요청 파일·표시 옵션은 실행부에 새지 않는다.
       const execOpts = mainPosts(a).map((p) => Object.keys(p.opts ?? {}).sort().join(","));
+      const yieldShapes = mainPosts(a).every((p) => {
+        const y = (p.opts as Rec | undefined)?.["yield"] as Rec | undefined;
+        return y !== undefined && Object.keys(y).sort().join(",") === "epsMs,sinceMs" && typeof y["epsMs"] === "number" && typeof y["sinceMs"] === "number";
+      });
       out.push(assert(
         "#R4-2 세대별 요청 파일: 기동 인자 = 지금 세대 · 내리면 비움 · 다시 뜨면 새 이름 · 예기치 않은 종료에도 비움 · 실행부 인자엔 단추 관련 없음",
         gen1 !== null && a.starts[0]?.moveFile === gen1 && clearedOnHide && gen2 !== null && gen2 !== gen1 && a.starts[1]?.moveFile === gen2 &&
-          clearedOnGone && execOpts.every((k) => k === "stopFile"),
-        { gen1, gen2, clearedOnHide, clearedOnGone, execOpts },
+          clearedOnGone && execOpts.every((k) => k === "stopFile,yield") && yieldShapes,
+        { gen1, gen2, clearedOnHide, clearedOnGone, execOpts, yieldShapes },
       ));
       out.push(assert(
         "#R4-3 우리 그림의 표시 안내: 표시가 떠 있을 때만 «표시 참고:» 를 싣는다(뜨기 전 look 에는 없다)",
@@ -1441,10 +1452,11 @@ export const check: RegressionCheck = {
       const withInd = descOf({ ...a.w });
       const noInd = descOf({ ...a.w, indicator: undefined });
       out.push(assert(
-        "#W9 도구 설명: 표시 있는 배선에만 «티구클로 자신의 표시»(look) 와 «`esc` 는 사용자의 Esc 와 구별되지 않을 수 있습니다»(do 키)",
-        withInd.includes("티구클로 자신의 표시") && withInd.includes("구별되지 않을 수 있습니다") &&
-          !noInd.includes("티구클로 자신의 표시") && !noInd.includes("구별되지 않을 수 있습니다"),
-        { withInd: withInd.includes("구별되지 않을 수 있습니다"), noInd: noInd.includes("구별되지 않을 수 있습니다") },
+        "#W9 도구 설명: 표시 있는 배선에만 «티구클로 자신의 표시»(look) 와 «Shift+Esc 는 사람의 중지 조합 · 단독 `esc` 는 앱에 간다»(do 키) · 옛 «구별되지 않을 수 있습니다» 는 어디에도 없다(2026-11-30)",
+        withInd.includes("티구클로 자신의 표시") && withInd.includes("(Shift+Esc)는 **사람의 중지 조합**이라 보낼 수 없습니다") && withInd.includes("단독 `esc` 는 그대로 앱에 갑니다") &&
+          !noInd.includes("티구클로 자신의 표시") && !noInd.includes("사람의 중지 조합") &&
+          !withInd.includes("구별되지 않을 수 있습니다") && !noInd.includes("구별되지 않을 수 있습니다"),
+        { withInd: withInd.includes("사람의 중지 조합"), noInd: noInd.includes("사람의 중지 조합") },
       ));
       await a.plugin.stop();
     }
@@ -1470,8 +1482,8 @@ export const check: RegressionCheck = {
       gate.resolve({ ok: true, fired: 1, stdout: '{"step":0}\n{"stopped":1,"why":"user-esc","saw":""}\n' });
       const t = textOf(await p);
       out.push(assert(
-        "#W2(a) win32 발사 중 Esc: 멈춤 요청 파일이 생긴다 · 머리 1회(중립 — «사용자가 Esc» 아님, 구별 불가를 말한다) · 2번째부터 미실행(«중지 요청») · 해제 post 1 · 잠금 · 표시 내림",
-        fileSeen && count(t, HEAD) === 1 && t.includes("구별되지 않습니다") && !/사용자가 Esc|사용자의 Esc 멈춤/.test(t) &&
+        "#W2(a) win32 발사 중 중지 조합: 멈춤 요청 파일이 생긴다 · 머리 1회(중립 — «사용자가» 아님 · 수단은 단추 또는 Shift+Esc · 옛 «구별되지 않습니다» 없음) · 2번째부터 미실행(«중지 요청») · 해제 post 1 · 잠금 · 표시 내림",
+        fileSeen && count(t, HEAD) === 1 && t.includes("(화면 표시의 중지 단추 또는 Shift+Esc 입니다.)") && !t.includes("구별되지 않습니다") && !/사용자가 Esc|사용자의 Esc 멈춤/.test(t) &&
           t.includes("2번째부터 입력을 보내지 않았습니다 — 중지 요청을 받았습니다") && count(t, "[미실행]") === 2 &&
           a.posts.filter((x) => x.release).length === 1 && handback(a) !== null && a.starts[0]!.stopped,
         { fileSeen, heads: count(t, HEAD), t: t.slice(0, 300) },
@@ -1487,7 +1499,7 @@ export const check: RegressionCheck = {
       const rAfter = await O.doTool.handler({ frameId: await a.frame(O.look), steps: CLICK }, a.extra());
       out.push(assert(
         "#W2(d) win32 잠금: 다른 소유자 do 거절(입력 0) · 거절문이 «중지 요청(…)으로 조작이 멈추고» 로 사람을 단정하지 않는다 · 같은 시각 메시지는 못 풀고 뒤 메시지는 푼다",
-        /중지 요청\(화면 표시의 중지 단추 또는 Esc\)으로 조작이 멈추고/.test(textOf(rO)) && !/사용자가 Esc/.test(textOf(rO)) && stillLocked && handback(a) === null &&
+        /중지 요청\(화면 표시의 중지 단추 또는 Shift\+Esc\)으로 조작이 멈추고/.test(textOf(rO)) && !/사용자가 Esc/.test(textOf(rO)) && stillLocked && handback(a) === null &&
           mainPosts(a).length === before + 1 && !textOf(rAfter).includes(HEAD),
         { rO: textOf(rO).slice(0, 80), stillLocked, after: mainPosts(a).length - before },
       ));
@@ -1555,16 +1567,17 @@ export const check: RegressionCheck = {
       };
       const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
       const c = mk();
-      let escs = 0;
+      let keys = 0;
       let buttons = 0;
       const readies: unknown[] = [];
       const pills: unknown[] = [];
       const gone: string[] = [];
-      const h = watchIndicatorChild(c, { onStop: (via) => { if (via === "esc") escs += 1; else if (via === "button") buttons += 1; }, onGone: (w) => gone.push(w), onReady: (p) => readies.push(p), onPill: (p, r) => pills.push([p, r]) });
+      const h = watchIndicatorChild(c, { onStop: (via) => { if (via === "keys") keys += 1; else if (via === "button") buttons += 1; }, onGone: (w) => gone.push(w), onReady: (p) => readies.push(p), onPill: (p, r) => pills.push([p, r]) });
       let closedSeen = false;
       void h.closed.then(() => { closedSeen = true; });
-      c.stdout.write('{"ready":1,"dry":1}\n{"ready":1,"pill":{"x":1,"y":2,"w":3,"h":4}}\n{"pill":null,"req":"r1;"}\n{"es');
-      c.stdout.write('c":1}\n모르는 줄\nnull\n{"esc":1}\n{"stop":1}\n');
+      c.stdout.write('{"ready":1,"dry":1}\n{"ready":1,"pill":{"x":1,"y":2,"w":3,"h":4}}\n{"pill":null,"req":"r1;"}\n{"ke');
+      // ★옛 단독 Esc 줄(`{"esc":1}`)은 이제 모르는 줄이다 — 멈춤이 아니다(2026-11-30, 중지 조합).
+      c.stdout.write('ys":1}\n모르는 줄\nnull\n{"esc":1}\n{"keys":1}\n{"stop":1}\n');
       await tick();
       c.emit("exit", 1, null); // exit 가 마지막 stdout 보다 먼저 온다
       c.stdout.write('{"error":"합성 오류 — 창을 못 만듦","type":"System.ComponentModel.Win32Exception"}\n');
@@ -1575,11 +1588,11 @@ export const check: RegressionCheck = {
       h.stop();
       await tick();
       out.push(assert(
-        "#W3 감시기: 쪼개진 줄을 이어 읽어 esc 2회 · 중지 단추 줄(`{\"stop\":1}`)은 onStop(\"button\") 1회 · 준비 줄은 onReady(실제 사각형) — 빈 연습 준비는 넘기지 않음 · 비킴 응답 줄은 onPill(사각형|null, 요청) · close 에서 closed 풀림 · 모르는 줄·null 무시 · 오류 줄은 멈춤이 아니다 · exit 뒤에 온 마지막 오류 줄까지 close 에서 사유로(«표시 도우미 종료(1): 합성 오류 …») · onGone 1회 · stop 두 번에 kill 1",
-        escs === 2 && buttons === 1 && JSON.stringify(readies) === '[{"x":1,"y":2,"w":3,"h":4}]' && JSON.stringify(pills) === '[[null,"r1;"]]' &&
+        "#W3 감시기: 쪼개진 줄을 이어 읽어 중지 조합 줄(`{\"keys\":1}`) 2회 · 옛 `{\"esc\":1}` 줄은 멈춤 아님 · 중지 단추 줄(`{\"stop\":1}`)은 onStop(\"button\") 1회 · 준비 줄은 onReady(실제 사각형) — 빈 연습 준비는 넘기지 않음 · 비킴 응답 줄은 onPill(사각형|null, 요청) · close 에서 closed 풀림 · 모르는 줄·null 무시 · 오류 줄은 멈춤이 아니다 · exit 뒤에 온 마지막 오류 줄까지 close 에서 사유로(«표시 도우미 종료(1): 합성 오류 …») · onGone 1회 · stop 두 번에 kill 1",
+        keys === 2 && buttons === 1 && JSON.stringify(readies) === '[{"x":1,"y":2,"w":3,"h":4}]' && JSON.stringify(pills) === '[[null,"r1;"]]' &&
           beforeClose === 0 && closedSeen && gone.length === 1 && gone[0]!.includes("표시 도우미 종료(1)") && gone[0]!.includes("합성 오류") &&
           gone[0]!.includes("Win32Exception") && c.kills === 1,
-        { escs, buttons, readies, pills, closedSeen, gone, kills: c.kills },
+        { keys, buttons, readies, pills, closedSeen, gone, kills: c.kills },
       ));
       // UTF-8 한 글자 **가운데**에서 잘린 오류 줄 — 청크마다 따로 디코딩하면 한글이 깨진다(StringDecoder 가 이어 붙여야 한다).
       const cu = mk();
@@ -1645,11 +1658,11 @@ export const check: RegressionCheck = {
       const ko = await cat("ko");
       const en = await cat("en");
       out.push(assert(
-        "#W9 표시 문구(ko·en): ko 는 짧은 캡슐 문구 «조작 중 · 눌러서 중지» 그대로 · 단추를 누르라는 안내만 · 대화창 «/stop» 안내는 없다 · Esc 는 안내하지 않는다(원격 Esc 는 HID 상태에 안 남아 감지 보장이 없다) · «누르면 멈춥니다» 같은 결과 보장이 아니다",
+        "#W9 표시 문구(ko·en): ko 는 짧은 캡슐 문구 «조작 중 · 눌러서 중지» 그대로 · 단추를 누르라는 안내만 · 대화창 «/stop» 안내는 없다 · 카탈로그엔 키 이름이 없다(중지 조합 이름은 코드가 번역 밖에서 붙인다 — #1·#K6, 2026-11-30) · «누르면 멈춥니다» 같은 결과 보장이 아니다",
         // ★ko 는 정확히 그 문구(2026-11-25 정태님 승인 — 맥은 문구 폭이 곧 단추 폭이라 긴 문구로 되돌아가면 «긴 막대» 가 재발한다, 독립 검토 R1-4).
         ko === "조작 중 · 눌러서 중지" &&
         ko.includes("눌러") && !ko.includes("/stop") && !ko.includes("대화창") && !/esc/i.test(ko) && !ko.includes("누르면 멈춥니다") &&
-          /\bclick here\b/.test(en) && !en.includes("/stop") && !/\bchat\b/.test(en) && !/esc/i.test(en) && !/press Esc to stop/.test(en),
+          /\bclick here\b/.test(en) && !en.includes("/stop") && !/\bchat\b/.test(en) && !/esc/i.test(en),
         { ko, en },
       ));
     }
@@ -1661,7 +1674,8 @@ export const check: RegressionCheck = {
         "#P2 Windows 원문: 중지 단추 창(Label)에만 캡슐 창 영역(지름 = 높이, 양끝 반원) — 보이는 곳 = 클릭 받는 곳 · 실기 렌더·클릭은 미검증(인계)",
         // ★창에 대입되는 영역이 **그 경로에서** 만들어지는지까지 — 메서드 본문을 통째로 대조한다(호를 남기고 반환만 사각형으로 바꾸면 빨강, 독립 검토 R1-5).
         /if \(kind == Kind\.Label\) Region = Capsule\(bounds\.Width, bounds\.Height\);/.test(INDICATOR_CS) &&
-          INDICATOR_CS.split("Region = ").length === 2 && INDICATOR_CS.includes("using System.Drawing.Drawing2D;") &&
+          // 창 영역 대입은 둘 — 생성자(Label 만)와 대기 모드 문구 교체 때 **그 단추(tag)** 의 크기에 맞춘 재설정(2026-11-30 양보 §8-4).
+          INDICATOR_CS.split("Region = ").length === 3 && INDICATOR_CS.includes("tag.Region = Overlay.Capsule(nw, lh);") && INDICATOR_CS.includes("using System.Drawing.Drawing2D;") &&
           INDICATOR_CS.includes(
             "  public static System.Drawing.Region Capsule(int w, int h) {\n" +
               "    int d = Math.Min(w, h);\n" +
@@ -1674,6 +1688,150 @@ export const check: RegressionCheck = {
               "  }\n",
           ),
         { has: INDICATOR_CS.includes("Capsule(") },
+      ));
+    }
+
+    // ══ #K 사람의 중지 조합(Shift+Esc) 예약 (2026-11-30 — 설계 `docs/decisions/2026-11-30-computer-use-stop-combo.md` §3-2·§4) ══════════
+    //  단독 `esc` 는 멈춤이 아니고 앱으로 간다 · 우리 열이 Esc 와 Shift(또는 Shift 일 수 있는 한 글자 키)를 함께 누르게 되면 **입구에서**
+    //  거절한다 — 권한 확인·유휴 조회·리스·표시 기동·장부 갚기·입력 어느 것도 일어나기 전에.
+    {
+      let preflights = 0;
+      let idles = 0;
+      let gate: ReturnType<typeof deferred<Rec>> | null = null;
+      const ctlPosts: PostRec[] = [];
+      const counting = {
+        controlPreflight: () => { preflights += 1; return gate !== null ? gate.promise : Promise.resolve({ ok: true }); },
+        idleSeconds: () => { idles += 1; return Promise.resolve(99); },
+        frontWindow: () => Promise.resolve("stub-front"),
+        post: (events: Rec[], signal?: AbortSignal, opts?: { stopFile?: string }) => {
+          ctlPosts.push({ events, release: isRelease(events), ...(signal ? { signal } : {}), ...(opts ? { opts } : {}) });
+          return Promise.resolve({ ok: true, fired: events.length, stdout: "" });
+        },
+      };
+      const a = await arena({ control: counting });
+      const T = a.tools("k1");
+      const fid = await a.frame(T.look);
+      const kd = (key: string): Rec => ({ t: "keydown", key });
+      const ku = (key: string): Rec => ({ t: "keyup", key });
+      const rejectCases: Array<[string, Rec[], number]> = [
+        ["Shift 먼저", [kd("shift"), kd("esc"), ku("esc"), ku("shift")], 2],
+        ["Esc 먼저", [kd("esc"), kd("shift"), ku("shift"), ku("esc")], 2],
+        ["별칭·대문자(ESCAPE·SHIFT)", [kd("SHIFT"), kd("ESCAPE"), ku("ESCAPE"), ku("SHIFT")], 2],
+        ["한 글자 키의 암묵 Shift(Esc 를 누른 채 «A»)", [kd("esc"), kd("A"), ku("A"), ku("esc")], 2],
+        ["뗐다가 다시 누름", [kd("shift"), ku("shift"), kd("esc"), kd("shift"), ku("shift"), ku("esc")], 4],
+        ["글자 키를 먼저 누른 채 Esc(Windows 암묵 Shift 가 눌린 채)", [kd("A"), kd("esc"), ku("esc"), ku("A")], 2],
+        ["ESC 문자 한 글자(Windows VkKeyScan 이 Esc 키로 누를 수 있다)", [kd("shift"), kd("\u001b"), ku("\u001b"), ku("shift")], 2],
+        ["앞에 클릭이 있어도 클릭부터 안 나간다", [{ t: "click", x: 10, y: 10 }, kd("shift"), kd("esc"), ku("esc"), ku("shift")], 3],
+      ];
+      for (const [name, steps, nth] of rejectCases) {
+        const before = { pf: preflights, id: idles, posts: ctlPosts.length, starts: a.starts.length };
+        const r = await T.doTool.handler({ frameId: fid, steps }, a.extra());
+        const t = textOf(r);
+        out.push(assert(
+          `#K1 예약 거절(${name}): ${String(nth)}번째에서 «Shift+Esc 가 함께 눌린 상태» 로 거절 · 권한 확인 0 · 유휴 조회 0 · 입력 0 · 표시 기동 0 · 리스 없음 · 잠금 없음`,
+          t.includes(`${String(nth)}번째에서 **Shift+Esc 가 함께 눌린 상태**가 됩니다`) && t.includes("아무 입력도 보내지 않았습니다") &&
+            preflights === before.pf && idles === before.id && ctlPosts.length === before.posts && a.starts.length === before.starts &&
+            a.desktop["active"] === null && a.desktop["lease"] == null && handback(a) === null,
+          { t: t.slice(0, 160), preflights, idles, posts: ctlPosts.length, starts: a.starts.length, lease: a.desktop["lease"] },
+        ));
+      }
+      // 통과 — 단독 esc 는 앱으로 가고 다음 입력도 이어 나간다 · Shift 를 뗀 뒤의 esc · Esc 를 뗀 뒤의 Shift+클릭 · 다른 수식키+Esc 는 예약이 아니다.
+      const passCases: Array<[string, Rec[], string[]]> = [
+        ["단독 esc 다음 글자", [kd("esc"), ku("esc"), { t: "type", text: "x" }], ["keydown:esc", "keyup:esc", "unicode:x"]],
+        ["Shift 를 뗀 뒤 esc", [kd("shift"), ku("shift"), kd("esc"), ku("esc")], ["keydown:shift", "keyup:shift", "keydown:esc", "keyup:esc"]],
+        ["Esc 를 뗀 뒤 Shift+클릭", [kd("esc"), ku("esc"), kd("shift"), { t: "click", x: 10, y: 10 }, ku("shift")], ["keydown:esc", "keyup:esc", "keydown:shift", "keyup:shift"]],
+        ["글자 키를 뗀 뒤 Esc", [kd("A"), ku("A"), kd("esc"), ku("esc")], ["keydown:A", "keyup:A", "keydown:esc", "keyup:esc"]],
+        ["ESC 문자 한 글자 단독", [kd("\u001b"), ku("\u001b")], ["keydown:\u001b", "keyup:\u001b"]],
+        ["Ctrl+Esc 는 예약 아님", [kd("ctrl"), kd("esc"), ku("esc"), ku("ctrl")], ["keydown:ctrl", "keydown:esc", "keyup:esc", "keyup:ctrl"]],
+      ];
+      for (const [name, steps, keysSeen] of passCases) {
+        const f2 = await a.frame(T.look);
+        const before = ctlPosts.filter((p) => !p.release).length;
+        const r = await T.doTool.handler({ frameId: f2, steps }, a.extra());
+        const main = ctlPosts.filter((p) => !p.release);
+        const sent = (main[main.length - 1]?.events ?? []).flatMap((e) =>
+          e["t"] === "keydown" || e["t"] === "keyup" ? [`${String(e["t"])}:${String(e["key"])}`] : e["t"] === "unicode" ? [`unicode:${String(e["text"])}`] : [],
+        );
+        out.push(assert(
+          `#K2 통과(${name}): 입력 1회 · 키가 그 순서로 나간다 · 중지 머리·잠금 없음`,
+          main.length === before + 1 && JSON.stringify(sent) === JSON.stringify(keysSeen) && !textOf(r).includes(HEAD) && !textOf(r).includes("함께 눌린 상태") && handback(a) === null,
+          { sent, t: textOf(r).slice(0, 120) },
+        ));
+      }
+      // 잠긴 뒤의 예약 열 — 예약 거절(«고쳐 보내라»)이 아니라 잠금 안내(«다시 시도하지 마라»)가 먼저다 · 입력 0(설계 R1).
+      //  ★그리고 **첫 `await` 전에** 돌아가야 한다(구현 R1) — 권한 확인을 붙잡아 두고 그 사이 사람 메시지로 잠금이 풀려도 그 열이 나가면 안 된다.
+      {
+        const fL = await a.frame(T.look);
+        a.esc();
+        const beforeL = { posts: ctlPosts.filter((p) => !p.release).length, pf: preflights };
+        gate = deferred<Rec>();
+        const pL = T.doTool.handler({ frameId: fL, steps: [{ t: "click", x: 10, y: 10 }, kd("shift"), kd("esc"), ku("esc"), ku("shift")] }, a.extra());
+        await sleep(20);
+        a.emit({ channel: "dashboard", threadKey: "k1", text: "계속", receivedAt: Date.now() + 1 }); // 그 사이 잠금이 풀린다
+        gate.resolve({ ok: true });
+        const rL = await pL;
+        gate = null;
+        out.push(assert(
+          "#K5 잠긴 뒤 예약 열: 잠금 안내(«중지 요청(…)으로 조작이 멈추고 … 다시 시도하지 말고») · 예약 거절문 아님 · 권한 확인 전에 반환(그 사이 잠금이 풀려도) · 앞 클릭 포함 입력 0",
+          /중지 요청\(화면 표시의 중지 단추 또는 Shift\+Esc\)으로 조작이 멈추고/.test(textOf(rL)) && textOf(rL).includes("다시 시도하지 말고") &&
+            !textOf(rL).includes("함께 눌린 상태") && ctlPosts.filter((p) => !p.release).length === beforeL.posts && preflights === beforeL.pf,
+          { t: textOf(rL).slice(0, 160), preflights, before: beforeL },
+        ));
+      }
+      // 표시가 없는 배선(Linux 와 같은 자리) — 그 조합이 «중지» 가 아니므로 예약하지 않는다(같은 소유자 — 리스는 데스크톱 하나).
+      const noIndHost = { dataDir, locale: "ko", log: (m: string) => a.lines.push(String(m)), turn: { threadKey: "k1", channel: "dashboard", target: null }, on: () => () => {}, turnSession: () => null };
+      const idxT = idx as unknown as { createTools: (w: Rec, host?: Rec) => Array<Rec & { name: string; handler: Handler["handler"] }> };
+      const ts = idxT.createTools({ ...a.w, indicator: undefined }, noIndHost);
+      const lookN = ts.find((t) => t.name === "look") as unknown as Handler;
+      const doN = ts.find((t) => t.name === "do") as unknown as Handler;
+      const beforeN = ctlPosts.filter((p) => !p.release).length;
+      const rN = await doN.handler({ frameId: await a.frame(lookN), steps: [kd("shift"), kd("esc"), ku("esc"), ku("shift")] }, a.extra());
+      out.push(assert(
+        "#K3 표시 없는 배선: Shift+Esc 열도 그대로 나간다(예약은 감지가 있는 곳에서만)",
+        ctlPosts.filter((p) => !p.release).length === beforeN + 1 && !textOf(rN).includes("함께 눌린 상태"),
+        { t: textOf(rN).slice(0, 120) },
+      ));
+      await a.plugin.stop();
+    }
+
+    // ── #K6 사용자 홈 번역이 옛 문구로 표시 키를 덮어도 작동 중 표시에 중지 조합이 보인다(조합은 번역 밖에서 붙인다 — 구현 R1) ──
+    {
+      const homeLoc = path.join(String(process.env["TIGUCLAW_HOME"]), "locales");
+      const madeDir = !(await fs.stat(homeLoc).then(() => true, () => false));
+      const f = path.join(homeLoc, "ko.json");
+      const hadFile = await fs.stat(f).then(() => true, () => false);
+      if (hadFile) {
+        out.push(assert("#K6 사용자 홈 번역 덮어쓰기(검사 홈에 ko.json 이 이미 있어 건너뜀 — 격리 홈 가정 위반)", false, { f }));
+      } else {
+        await fs.mkdir(homeLoc, { recursive: true });
+        await fs.writeFile(f, JSON.stringify({ "srv.computerUse.indicator": "사용자 옛 번역" }));
+        try {
+          const a = await arena();
+          const T = a.tools("k6");
+          await T.doTool.handler({ frameId: await a.frame(T.look), steps: CLICK }, a.extra());
+          out.push(assert(
+            "#K6 사용자 홈 번역이 표시 키를 옛 문구로 덮어도 도우미가 받은 라벨 끝에 « · Shift+Esc»",
+            a.starts[0]?.label === "사용자 옛 번역 · Shift+Esc",
+            { label: a.starts[0]?.label },
+          ));
+          await a.plugin.stop();
+        } finally {
+          await fs.rm(f, { force: true });
+          if (madeDir) await fs.rmdir(homeLoc).catch(() => {});
+        }
+      }
+    }
+
+    // ── #K4 맥 도우미 원문 — 묻는 키 상태는 Esc(53)·Shift(56·60) 셋 · 함께 눌림만 `{keys:1}` · 단독 Esc 줄 없음 ──
+    {
+      const { INDICATOR_SCRIPT } = await loadPluginModule<MacModule>("../../../plugins/computer-use/src/mac.ts");
+      const calls = [...INDICATOR_SCRIPT.matchAll(/CGEventSourceKeyState\(([^)]*)\)/g)].map((m) => m[1]);
+      out.push(assert(
+        "#K4 맥 도우미 원문: HID 키 상태는 Esc 53·왼 Shift 56·오른 Shift 60 만 묻는다 · Esc 와 Shift 가 함께여야 `{keys: 1}` · `{esc: 1}` 줄은 없다",
+        JSON.stringify(calls) === JSON.stringify(["1, 53", "1, 56", "1, 60"]) &&
+          INDICATOR_SCRIPT.includes("var down = ($.CGEventSourceKeyState(1, 53) && ($.CGEventSourceKeyState(1, 56) || $.CGEventSourceKeyState(1, 60))) ? true : false;") &&
+          INDICATOR_SCRIPT.includes("if (down && !wasDown) { emit({keys: 1}); }") && !INDICATOR_SCRIPT.includes("esc: 1"),
+        { calls },
       ));
     }
 

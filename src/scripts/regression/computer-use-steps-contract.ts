@@ -46,7 +46,7 @@ type StepsPlan =
     }
   | {
       ok: false;
-      why: "offscreen" | "empty" | "too-many" | "unbalanced-key" | "unsupported-key" | "scroll-too-big" | "type-while-held";
+      why: "offscreen" | "empty" | "too-many" | "unbalanced-key" | "key-already-down" | "unsupported-key" | "scroll-too-big" | "type-while-held";
       detail?: string;
     };
 interface Desktop {
@@ -76,7 +76,7 @@ interface StepsModule {
     b: { keys: readonly string[]; buttons: readonly Button[] },
   ) => { keys: string[]; buttons: Button[] };
   planRejection: (
-    why: "offscreen" | "empty" | "too-many" | "unbalanced-key" | "unsupported-key" | "scroll-too-big" | "type-while-held",
+    why: "offscreen" | "empty" | "too-many" | "unbalanced-key" | "key-already-down" | "unsupported-key" | "scroll-too-big" | "type-while-held",
     detail?: string,
   ) => string;
   stepsOutcome: (
@@ -193,17 +193,92 @@ export const check: RegressionCheck = {
         unbalanced.ok ? "통과시켰다" : `why=${unbalanced.why}`,
       ),
     );
+    // ★★겹쳐 누르기의 «같은 키» 는 이름이 아니라 **물리 키**다 (2026-11-30, `…-stop-combo.md` §6 한계 ① · §7 v4).
+    //  별칭을 겹쳐 누르면 첫 `keyup` 에 이미 떨어지는데 장부엔 하나 더 남아 중지·완주 뒤 이미 뗀 키에 keyup 이 간다.
+    //  ★v4: Windows 한 글자 사이의 겹침은 **실행부가 첫 입력 전에 지금 배치로** 가른다 — 부모는 배치와 무관한 별칭·같은 이름만 막고
+    //   서로 다른 글자(`;`/`:`·`a`/`1`·`x`/`X`)와 이름 키+글자(`num1`+`1`·`left`+`,`)는 **통과**시킨다(v3 는 전부 막았다 — 정상 입력 손실).
+    //  반례(거절)와 정상(통과)을 같이 잰다 — 넓히기만 하면 정상이 빨개진다.
+    const dn = (key: string): Step => ({ t: "keydown", key });
+    const up = (key: string): Step => ({ t: "keyup", key });
+    const pair = (a: string, b: string): Step[] => [dn(a), dn(b), up(b), up(a)];
+    const KD_CASES: [string, string | undefined, Step[], boolean][] = [
+      // [라벨, 플랫폼, 열, 거절되어야 하나]
+      ["esc↓ escape↓ (맥)", "darwin", pair("esc", "escape"), true],
+      ["escape↓ ESC↓ (Windows)", "win32", pair("escape", "ESC"), true],
+      ["enter↓ return↓ (맥)", "darwin", pair("enter", "return"), true],
+      ["return↓ enter↓ (Windows)", "win32", pair("return", "enter"), true],
+      ["cmd↓ ctrl↓ (Windows — 둘 다 VK_CONTROL)", "win32", pair("cmd", "ctrl"), true],
+      ["x↓ x↓ (Windows — 같은 이름)", "win32", [dn("x"), dn("x"), up("x"), up("x")], true],
+      ["x↓ X↓ (맥 — 키코드 표가 소문자 하나)", "darwin", pair("x", "X"), true],
+      ["v↓ :↓ (맥 — : 는 붙여넣기 ⌘V 라 눌린 V 를 뗀다 · 독립 검토 R1)", "darwin", [dn("v"), dn(":"), up(":"), { t: "wait", ms: 10 }, up("v")], true],
+      ["V↓ type (맥 — 붙여넣기가 눌린 V 를 뗀다)", "darwin", [dn("V"), { t: "type", text: "가" }, up("V")], true],
+      ["esc↓ escape↓ (플랫폼 모름 → Windows 규칙)", undefined, pair("esc", "escape"), true],
+      // 정상 — 부모가 확정할 수 없거나 다른 물리 키(Windows 한 글자는 실행부가 지금 배치로 판정)
+      ["a↓ 1↓ (Windows — v3 포괄 거절 제거)", "win32", pair("a", "1"), false],
+      ["num1↓ 1↓ (Windows — 숫자패드는 VkKeyScan 이 고르지 않는다)", "win32", pair("num1", "1"), false],
+      ["left↓ ,↓ (Windows)", "win32", pair("left", ","), false],
+      ["space↓ 1↓ (Windows)", "win32", pair("space", "1"), false],
+      ["numenter↓ ,↓ (Windows)", "win32", pair("numenter", ","), false],
+      [";↓ :↓ (Windows — 같은 키인지는 배치가 정한다 → 실행부)", "win32", pair(";", ":"), false],
+      ["x↓ X↓ (Windows — 실행부가 배치로 판정)", "win32", pair("x", "X"), false],
+      ["q↓ @↓ (Windows — 실행부)", "win32", pair("q", "@"), false],
+      ["backspace↓ U+007F↓ (Windows — 실행부)", "win32", pair("backspace", "\u007f"), false],
+      [";↓ :↓ (플랫폼 모름)", undefined, pair(";", ":"), false],
+      ["cmd↓ ctrl↓ (맥 — 다른 키)", "darwin", pair("cmd", "ctrl"), false],
+      ["numenter↓ enter↓ (맥 — 키코드 76/36)", "darwin", pair("numenter", "enter"), false],
+      ["numenter↓ enter↓ (Windows — 확장 플래그로 다른 키 이벤트 · 독립 검토 R1)", "win32", pair("numenter", "enter"), false],
+      [";↓ :↓ (맥 — : 는 붙여넣기, V 와만 겹침)", "darwin", pair(";", ":"), false],
+      [":↓ v↓ (맥 — 붙여넣기는 v 를 누르기 전에 끝남)", "darwin", pair(":", "v"), false],
+      ["x↓ type (맥 — V 아닌 키를 누른 채 글자 넣기)", "darwin", [dn("x"), { t: "type", text: "가" }, up("x")], false],
+      ["v↓ type (Windows — 유니코드 주입, 키 없음)", "win32", [dn("v"), { t: "type", text: "가" }, up("v")], false],
+      ["a↓ d↓ (Windows — 다른 글자 키)", "win32", pair("a", "d"), false],
+      ["shift↓ x↓ (Windows)", "win32", pair("shift", "x"), false],
+      ["shift↓ 1↓ (Windows)", "win32", pair("shift", "1"), false],
+      ["ctrl↓ U+007F↓ (Windows)", "win32", pair("ctrl", "\u007f"), false],
+      ["space↓ x↓ (Windows)", "win32", pair("space", "x"), false],
+      ["esc↓ esc↑ escape↓ escape↑ (뗀 뒤 별칭으로 다시)", "win32", [dn("esc"), up("esc"), dn("escape"), up("escape")], false],
+      ["; ↓↑ : ↓↑ (Windows — 차례로)", "win32", [dn(";"), up(";"), dn(":"), up(":")], false],
+    ];
+    const kdBad: string[] = [];
+    for (const [label, plat, steps, reject] of KD_CASES) {
+      const r = planSteps(steps, frame("A:1"), plat);
+      const rejected = !r.ok && r.why === "key-already-down";
+      if (rejected !== reject || (!reject && !r.ok)) kdBad.push(`${label}: ${r.ok ? "통과" : r.why}`);
+    }
     out.push(
       assert(
-        "거절 사유 일곱이 **각각 다른 말**을 한다(한 문구로 뭉뚱그리지 않는다)",
+        "★★겹쳐 누르기 = 물리 키 기준 — 별칭·Windows cmd/ctrl·같은 이름은 발사 전 거절, Windows 서로 다른 글자·이름 키+글자(`a+1`·`num1+1`)·다른 키 동시 누름·뗀 뒤 다시 누름은 통과(배치 판정은 실행부)",
+        kdBad.length === 0,
+        kdBad.join(" · ") || `${String(KD_CASES.length)}건 기대대로`,
+      ),
+    );
+    const aliasMsg = (() => {
+      const r = planSteps(pair("esc", "escape"), frame("A:1"), "darwin");
+      return r.ok ? "" : planRejection(r.why, r.detail);
+    })();
+    const pasteMsg = (() => {
+      const r = planSteps([dn("v"), { t: "type", text: "가" }, up("v")], frame("A:1"), "darwin");
+      return r.ok ? "" : planRejection(r.why, r.detail);
+    })();
+    out.push(
+      assert(
+        "별칭 거절문은 **어느 키와 겹쳤는지**를 말한다(맥 붙여넣기면 «⌘V»)",
+        aliasMsg.includes("«escape»") && aliasMsg.includes("«esc» 와 같은 키") && aliasMsg.includes("보내지 않았습니다") &&
+          pasteMsg.includes("⌘V") && pasteMsg.includes("«v»"),
+        `${aliasMsg.slice(0, 90)} / ${pasteMsg.slice(0, 90)}`,
+      ),
+    );
+    out.push(
+      assert(
+        "거절 사유 여덟이 **각각 다른 말**을 한다(한 문구로 뭉뚱그리지 않는다)",
         new Set(
-          (["offscreen", "empty", "too-many", "unbalanced-key", "unsupported-key", "scroll-too-big", "type-while-held"] as const).map((w) =>
+          (["offscreen", "empty", "too-many", "unbalanced-key", "key-already-down", "unsupported-key", "scroll-too-big", "type-while-held"] as const).map((w) =>
             planRejection(w),
           ),
-        ).size === 7,
+        ).size === 8,
         `서로 다른 문구 ${String(
           new Set(
-            (["offscreen", "empty", "too-many", "unbalanced-key", "unsupported-key", "scroll-too-big", "type-while-held"] as const).map((w) =>
+            (["offscreen", "empty", "too-many", "unbalanced-key", "key-already-down", "unsupported-key", "scroll-too-big", "type-while-held"] as const).map((w) =>
               planRejection(w),
             ),
           ).size,
@@ -263,6 +338,16 @@ export const check: RegressionCheck = {
         "멈춘 이유와 **그때 실제로 본 창**을 같이 들고 온다(«왜» 없이는 못 고친다)",
         stopped.stoppedAt?.why === "front-changed" && stopped.stoppedAt.saw === "Other:9",
         JSON.stringify(stopped.stoppedAt ?? null),
+      ),
+    );
+    // ★★Windows 실행부의 **첫 입력 전 거절** 줄(§7 v4) — 정상 종료(`childOk`)지만 하나도 안 쐈다: 전부 «미실행» + 겹친 두 키.
+    //  이 줄을 못 읽으면 «완주» 로 읽어 거절된 열을 «완료» 로 보고한다.
+    const refusedOc = stepsOutcome('{"refused":"key-already-down","i":1,"key":":","held":";"}\n{"items":3,"fired":0,"tried":0,"keys":"","stopped":null}', 3, true) as ReturnType<typeof stepsOutcome> & { refused?: { i: number; key: string; held: string } };
+    out.push(
+      assert(
+        "★★실행부 첫 입력 전 거절 줄 → 정상 종료여도 전부 «미실행» · 겹친 키 둘과 단계 번호를 들고 온다",
+        refusedOc.status.join(",") === "미실행,미실행,미실행" && refusedOc.refused?.key === ":" && refusedOc.refused.held === ";" && refusedOc.refused.i === 1 && refusedOc.stoppedAt === undefined,
+        JSON.stringify(refusedOc),
       ),
     );
     // ★★시작만 하고 죽은 step 은 «미실행» 이 아니라 **«불명»** 이다 — 되돌릴 수 없는

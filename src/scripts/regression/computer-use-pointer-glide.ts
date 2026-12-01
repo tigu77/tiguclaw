@@ -120,7 +120,7 @@ export const check: RegressionCheck = {
     const dryLines = (evs: Rec[], stopFile = ""): Promise<{ code: number | null; glides: GlideRow[]; last: Rec }> =>
       new Promise((resolve) => {
         const child = spawn("/usr/bin/osascript", ["-l", "JavaScript", "-e", mac.POST_SCRIPT], {
-          env: { ...process.env, TIGUCLAW_DRY: "1", TIGUCLAW_EVENTS: JSON.stringify(evs), TIGUCLAW_STOP_FILE: stopFile },
+          env: { ...process.env, TIGUCLAW_DRY: "1", TIGUCLAW_EVENTS: JSON.stringify(evs), TIGUCLAW_STOP_FILE: stopFile, TIGUCLAW_YIELD: "", TIGUCLAW_DRY_LAST_INPUT: "" },
           stdio: ["ignore", "pipe", "ignore"],
         });
         let so = "";
@@ -200,7 +200,7 @@ export const check: RegressionCheck = {
       const evs = clickAt(FAR, FAR);
       const r = await new Promise<{ code: number | null; out: string }>((resolve) => {
         const child = spawn("/usr/bin/osascript", ["-l", "JavaScript", "-e", mac.POST_SCRIPT], {
-          env: { ...process.env, TIGUCLAW_DRY: "1", TIGUCLAW_EVENTS: JSON.stringify(evs), TIGUCLAW_STOP_FILE: stopFile },
+          env: { ...process.env, TIGUCLAW_DRY: "1", TIGUCLAW_EVENTS: JSON.stringify(evs), TIGUCLAW_STOP_FILE: stopFile, TIGUCLAW_YIELD: "", TIGUCLAW_DRY_LAST_INPUT: "" },
           stdio: ["ignore", "pipe", "ignore"],
         });
         let so = "";
@@ -238,7 +238,8 @@ export const check: RegressionCheck = {
         // 준비 줄은 단추를 띄운 **뒤**, 실제 자리와 함께 — 부모는 이 줄 전엔 누름을 보내지 않는다.
         readyAfterFront: s.indexOf("tag.orderFrontRegardless") >= 0 && s.indexOf("tag.orderFrontRegardless") < s.indexOf("emit({ready: 1, pill: pillRect()});"),
         // 비킴 요청(`;` 로 끝난 새 내용)을 받으면 옮긴 **뒤 실제 자리**를 요청과 함께 응답한다 · 자리 파일은 없다(출력 줄로만).
-        moveAnswered: /if \(mv !== lastMove && mv\.charAt\(mv\.length - 1\) === ';'\) \{ lastMove = mv; atTop = !atTop; tag\.setFrameOrigin\([^;]*\); emit\(\{pill: pillRect\(\), req: mv\}\); \}/.test(s) &&
+        // (2026-11-30 양보 §8-4) 대기 요청이 아니면 종전 비킴(위↔아래) — 어느 쪽이든 옮긴 **뒤** 실제 자리를 그 요청과 응답한다.
+        moveAnswered: /if \(mv !== lastMove && mv\.charAt\(mv\.length - 1\) === ';'\) \{\n\s*lastMove = mv; var wq = waitReq\(mv\);\n[^\n]*\n\s*else \{ atTop = !atTop; tag\.setFrameOrigin\([^;]*\); placeShade\(\); \}\n\s*emit\(\{pill: pillRect\(\), req: mv\}\);\n\s*\}/.test(s) &&
           !/TIGUCLAW_INDICATOR_PILL|writePill|writeNone/.test(s),
         // 클릭을 받으려면 `app.run`(손으로 꺼내는 루프엔 마우스 이벤트가 안 왔다) · 감시는 허용 오차 0 의 16ms 타이머 —
         //  날짜 시한 대기(`runUntilDate`·`+0.02s`)는 데몬 자식에서 ~166ms 로 늘었다.
@@ -249,7 +250,7 @@ export const check: RegressionCheck = {
         flashOnPress: /Number\(\$\.NSEvent\.pressedMouseButtons\) !== 0/.test(s),
         // 실행부는 단추를 모른다(판단은 부모 한 곳) · 미끄러짐 끝(마지막 박자 뒤)에도 멈춤을 본다 · 누른 뒤만 유지.
         execUnawareOfPill: !/PILL|clearOfPill|readPill|MOVEF/.test(p),
-        glideFinalStop: p.includes("if (!gstop && stopAsked()) { gstop = true; }"),
+        glideFinalStop: p.includes("if (!gstop) { gstop = halt(); }") && p.includes("gstop = halt(); if (gstop) { break; }") && p.includes("function halt(){ if (stopAsked()) { return 'user-esc'; }"),
         // 길이는 경과 시간이 정하고(박자 수 아님) 곡선은 ease-out 3차(목표 직전 감속)다.
         glideTimedEaseOut: p.includes("gu = Math.min(1, (PI.systemUptime - g0) * 1000 / gT); var gs = 1 - (1 - gu) * (1 - gu) * (1 - gu);") &&
           // 감속 값이 실제로 쏘는 좌표 **두 축**에 쓰인다(계산만 하고 선형으로 쏘면 빨강).

@@ -29,6 +29,8 @@ const samples: Sample[] = [
   { name: "문자 숫자", stdout: JSON.stringify({ s: secret }), value: null, reason: "invalid-number" },
   { name: "무한수", stdout: '{"s":1e999}', value: null, reason: "invalid-number" },
   { name: "null 결과", stdout: "null", value: null, reason: "invalid-number" },
+  // 2026-11-30 양보 구현 R1 — 실행부의 `GetLastInputInfo` 실패 줄은 «유휴» 가 아니라 «모름»(null)이다.
+  { name: "조회 실패 줄", stdout: '{"s":null}', value: null, reason: "invalid-number" },
   { name: "원시값", stdout: "false", value: null, reason: "invalid-number" },
 ];
 let sample = samples[0]!;

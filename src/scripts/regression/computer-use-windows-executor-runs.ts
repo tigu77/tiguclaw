@@ -342,6 +342,14 @@ export const check: RegressionCheck = {
           { stopRuns: sr.map((r) => ({ stopFile: r.stopFile, dry: r.dry })), others: allControl.map((r) => r.stopFile) },
         ),
       );
+      // 양보 판정 env(2026-11-30) — 부모 env 에 값이 있어도 본 입력의 `yield` 일 때만 `ε,기준`, 해제 꼴·빈 연습·종전 발사·자가 점검은 빈 값을 명시.
+      const yr = (got as unknown as { yieldRuns?: Array<{ yieldEnv?: string }> } | null)?.yieldRuns ?? [];
+      const noYield = [...sr, ...allControl] as Array<{ yieldEnv?: string }>;
+      out.push(assert(
+        "★W5-y Windows `post`: 양보 판정 `TIGUCLAW_YIELD` 는 본 입력의 `yield` 일 때만 `ε,기준` · 그 밖(해제 꼴·빈 연습·멈춤 파일만·종전 발사·자가 점검)은 빈 값을 명시(부모 env 값이 안 샌다)",
+        yr.length === 1 && yr[0]?.yieldEnv === "100,5" && noYield.length === 7 && noYield.every((r) => r.yieldEnv === ""),
+        { yr, others: noYield.map((r) => r.yieldEnv) },
+      ));
       // ── 실행 정책 상속 (2026-11-24) — 자식 PowerShell 은 그 기계의 실행 정책을 따른다(`-ExecutionPolicy` 를 넘기지 않는다) ──
       type PolicyView = { frontRuns?: Run[]; argvs?: string[][]; refusal?: { calls: number; result: { ok: boolean; detail?: string } } };
       const pv = (got as unknown as PolicyView | null) ?? {};
@@ -349,7 +357,7 @@ export const check: RegressionCheck = {
       const HEAD = ["-NoProfile", "-NonInteractive", "-EncodedCommand"];
       // 본문은 마지막 한 인자 — 머리를 **토큰 단위로** 대조한다(두 스위치가 한 인자로 합쳐져도 잡는다).
       const headOk = (a: string[]): boolean => a.length === HEAD.length + 1 && HEAD.every((h, i) => a[i] === h) && /^[A-Za-z0-9+/]+=*$/.test(a[HEAD.length] ?? "");
-      const expected = got === null ? -1 : got.postRuns.length + got.checkRuns.length + sr.length + (pv.frontRuns?.length ?? 0) + 1 + (pv.refusal?.calls ?? 0); // + controlInvocation 1 · 거절 구간
+      const expected = got === null ? -1 : got.postRuns.length + got.checkRuns.length + sr.length + (pv.frontRuns?.length ?? 0) + ((got as unknown as { yieldRuns?: unknown[] } | null)?.yieldRuns?.length ?? 0) + 1 + (pv.refusal?.calls ?? 0); // + 양보 판정 발사 · controlInvocation 1 · 거절 구간
       out.push(
         assert(
           "★★Windows 조작·유휴 조회·자가 점검·전면창 조회·`controlInvocation` 이 자식 PowerShell 에 넘기는 인자는 `-NoProfile`·`-NonInteractive`·`-EncodedCommand`·<본문> 넷뿐 — 실행 정책(`-ExecutionPolicy`)을 넘기지 않아 그 기계의 정책을 상속한다",
@@ -479,40 +487,48 @@ export const check: RegressionCheck = {
         controlEnv: (events: unknown[], dry: boolean, stopFile?: string) => Record<string, string>;
       };
       const src = await fs.readFile(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugins/computer-use/src/win.ts"), "utf8");
-      const ctl = src.slice(src.indexOf("const CONTROL_SCRIPT = ["), src.indexOf('].join("\\n");', src.indexOf("const CONTROL_SCRIPT = [")));
-      const markLine = ctl.split("\n").find((l) => l.includes("$e.t -eq 'mark'")) ?? "";
+      const ctl = src.slice(src.indexOf("const CONTROL_SCRIPT = ["), src.indexOf('].map((l) => l.trimStart()).join("\\n");', src.indexOf("const CONTROL_SCRIPT = [")));
+      // 본 루프의 `mark` 가지(첫 입력 전 판정 루프도 `mark` 를 읽어 단계 번호만 센다 — §7 v4).
+      const markLine = ctl.split("\n").find((l) => l.includes("elseif($e.t -eq 'mark')")) ?? "";
       const waitLine = ctl.split("\n").find((l) => l.includes("$e.t -eq 'wait'")) ?? "";
       const sendLine = ctl.split("\n").find((l) => l.includes("function Send($i)")) ?? "";
       const waitFn = ctl.slice(ctl.indexOf("function WaitOrStop($ms)"), ctl.indexOf("\"$CUR = -1"));
       const shape = {
         readsStopFile: /\$STOPF = \[string\]\$env:TIGUCLAW_STOP_FILE/.test(ctl) && /function StopAsked\(\)\{ return \(\(\$STOPF -ne ''\) -and \[IO\.File\]::Exists\(\$STOPF\)\) \}/.test(ctl),
-        markStopsBeforeStep: markLine.indexOf("if(StopAsked)") >= 0 && markLine.indexOf("if(StopAsked)") < markLine.indexOf("Emit(") && markLine.includes('\\"why\\":\\"user-esc\\"'),
-        waitInterruptible: waitLine.includes("if(WaitOrStop ([int]$e.ms))") && waitLine.includes('\\"why\\":\\"user-esc\\"') && /while\(\$sw\.ElapsedMilliseconds -lt \$ms\)\{/.test(waitFn) && waitFn.includes("if(StopAsked){ return $true }"),
-        triedBeforeDry: sendLine.indexOf("$script:TRIED = $script:TRIED + 1") >= 0 && sendLine.indexOf("$script:TRIED") < sendLine.indexOf("if($DRY){ return }"),
+        // ★멈춤 사유는 `Halt` 한 곳(2026-11-30 양보 — 멈춤 파일 `user-esc` 가 먼저, 그다음 사람 입력 `user-active`) — 세 자리가 같은 사유를 그대로 싣는다.
+        haltOrder: /function Halt\{if\(StopAsked\)\{'user-esc'\}elseif\(\$HU -or \(Hum\)\)\{\$script:HU=1;'user-active'\}else\{''\}\}/.test(ctl),
+        markStopsBeforeStep: markLine.indexOf("$h=Halt; if($h){") >= 0 && markLine.indexOf("$h=Halt") < markLine.indexOf("Emit(") && markLine.includes('\\"why\\":\\"\' + $h + \'\\"'),
+        waitInterruptible: waitLine.includes("$h=WaitOrStop ([int]$e.ms); if($h){") && waitLine.includes('\\"why\\":\\"\' + $h + \'\\"') && /while\(\$sw\.ElapsedMilliseconds -lt \$ms\)\{/.test(waitFn) && waitFn.includes("$h=Halt; if($h){ return $h }"),
+        triedBeforeDry: sendLine.indexOf("$script:TRIED = $script:TRIED + 1") >= 0 && sendLine.indexOf("$script:TRIED = $script:TRIED + 1") < sendLine.indexOf("if($DRY){") && sendLine.includes("; return }; $script:FIRED = $script:FIRED + 1;"),
         finalHasTried: /\\"tried\\":' \+ \$TRIED/.test(ctl),
         noKeyRead: !/GetAsyncKeyState|GetKeyState|GetKeyboardState/.test(ctl),
       };
       out.push(assert("★W6 Windows 실행부 원문: 멈춤 파일을 읽고 · `mark` 는 진행 줄 **앞**에서 멈춤 확인 · `wait` 는 기한 루프 안에서 확인 · `$TRIED` 는 빈 연습 return **앞** · 최종 줄에 tried · 실행부는 키를 안 읽는다", Object.values(shape).every(Boolean), shape));
       // 실행부가 내는 멈춤 줄을 공통 판독기가 그대로 읽는다(그 문자열 모양 그대로 — `$CUR`·`$e.i` 자리에 숫자).
       const { stepsOutcome } = await loadPluginModule<{ stepsOutcome: (so: string, n: number, ok: boolean) => { status: string[]; stoppedAt?: { i: number; why: string } } }>("../../../plugins/computer-use/src/control.ts");
-      const emitted = markLine.match(/'\{\\"stopped\\":' \+ \[int\]\$e\.i \+ '(,\\"why\\":\\"user-esc\\",\\"saw\\":\\"\\"\})'/)?.[1]?.replace(/\\"/g, '"') ?? "";
+      // 사유 자리(`' + $h + '`)에 실행부가 낼 값(`user-esc`)을 넣어 그 문자열 모양 그대로 판독한다.
+      const emitted = markLine.match(/'\{\\"stopped\\":' \+ \[int\]\$e\.i \+ '(,\\"why\\":\\"' \+ \$h \+ '\\",\\"saw\\":\\"\\"\})'/)?.[1]?.replace("' + $h + '", "user-esc").replace(/\\"/g, '"') ?? "";
       const oc = stepsOutcome(`{"step":0}\n{"stopped":1${emitted}\n`, 3, true);
       out.push(assert("W6 Windows 멈춤 줄 → 공통 판독: 멈춘 단계 1 · why user-esc · 그 단계부터 «미실행»", emitted !== "" && oc.stoppedAt?.i === 1 && oc.stoppedAt.why === "user-esc" && oc.status.join() === "완료,미실행,미실행", { emitted, oc }));
       const cs = winMod.INDICATOR_CS;
       const keyCalls = [...cs.matchAll(/GetAsyncKeyState\(([^)]*)\)/g)].map((m) => m[1]);
       const ishape = {
-        escOnly: keyCalls.length === 2 && keyCalls.includes("int vKey") && keyCalls.includes("VK_ESCAPE") && /const int VK_ESCAPE = 0x1B;/.test(cs),
+        // 2026-11-30 중지 조합(`STOP_KEYS` Shift+Esc): 묻는 키는 Esc·Shift 둘뿐 · 둘이 **함께** 선 상태여야 `{"keys":1}` · 단독 Esc 줄(`{"esc":1}`)은 없다.
+        comboOnly: keyCalls.length === 3 && keyCalls.includes("int vKey") && keyCalls.includes("VK_ESCAPE") && keyCalls.includes("VK_SHIFT") &&
+          /const int VK_ESCAPE = 0x1B, VK_SHIFT = 0x10;/.test(cs) &&
+          /bool down = \(GetAsyncKeyState\(VK_ESCAPE\) & 0x8000\) != 0 && \(GetAsyncKeyState\(VK_SHIFT\) & 0x8000\) != 0;/.test(cs) &&
+          /if \(down && !wasDown\) Emit\("\{\\"keys\\":1\}"\);/.test(cs) && !cs.includes('\\"esc\\":1'),
         noCollect: !/SetWindowsHookEx|RegisterRawInputDevices|GetKeyboardState|GetKeyState\(|RegisterHotKey/.test(cs),
         noFocus: !/SetForegroundWindow|\.Activate\(|\.Focus\(|\.TopMost|BringToFront/.test(cs),
         // ⑤ r4: 기본 = LAYERED·NOACTIVATE·TOOLWINDOW·TOPMOST, 클릭 통과(TRANSPARENT)는 중지 단추(Label)가 아닌 창만.
         exStyle: /cp\.ExStyle \|= 0x00080000 \| 0x08000000 \| 0x00000080 \| 0x00000008;/.test(cs) && /if \(kind != Kind\.Label\) cp\.ExStyle \|= 0x00000020;/.test(cs),
         noActivate: /protected override bool ShowWithoutActivation \{ get \{ return true; \} \}/.test(cs) && !/=>/.test(cs),
         noDialog: /SetUnhandledExceptionMode\(UnhandledExceptionMode\.ThrowException\)/.test(cs) && /catch \(Exception ex\) \{ Fail\(ex\); \}/.test(cs),
-        dryFirst: cs.indexOf('Emit("{\\"ready\\":1,\\"dry\\":1,\\"glow\\":" + GlowProbe() + "}")') >= 0 && cs.indexOf('Emit("{\\"ready\\":1,\\"dry\\":1,\\"glow\\":" + GlowProbe() + "}")') < cs.indexOf("new Overlay(") && cs.indexOf('Emit("{\\"ready\\":1,\\"dry\\":1,\\"glow\\":" + GlowProbe() + "}")') < cs.indexOf("ShowGlow(s.Bounds)") && cs.indexOf('Emit("{\\"ready\\":1,\\"dry\\":1,\\"glow\\":" + GlowProbe() + "}")') < cs.indexOf("GetAsyncKeyState(VK_ESCAPE)"),
+        dryFirst: cs.indexOf('Emit("{\\"ready\\":1,\\"dry\\":1,\\"glow\\":" + GlowProbe() + ",\\"shade\\":" + ShadeProbe() + "}")') >= 0 && cs.indexOf('Emit("{\\"ready\\":1,\\"dry\\":1,\\"glow\\":" + GlowProbe() + ",\\"shade\\":" + ShadeProbe() + "}")') < cs.indexOf("new Overlay(") && cs.indexOf('Emit("{\\"ready\\":1,\\"dry\\":1,\\"glow\\":" + GlowProbe() + ",\\"shade\\":" + ShadeProbe() + "}")') < cs.indexOf("ShowGlow(s.Bounds)") && cs.indexOf('Emit("{\\"ready\\":1,\\"dry\\":1,\\"glow\\":" + GlowProbe() + ",\\"shade\\":" + ShadeProbe() + "}")') < cs.indexOf("GetAsyncKeyState(VK_ESCAPE)"),
         orphanExit: /while \(Console\.In\.Read\(\) >= 0\) \{\}/.test(cs) && /Environment\.Exit\(0\);/.test(cs),
         noInterp: !/\$"/.test(cs),
       };
-      out.push(assert("★★W7 도우미 원문: 묻는 키는 Esc 하나 · 훅·원시 입력·키보드 상태·핫키 없음 · 포커스 가져오기 없음 · 비활성·클릭 통과·툴창·맨위 확장 스타일 · C# 5(식 본문·보간 없음) · 예외 대화상자 없음 · 빈 연습이 창·키보다 먼저 · stdin EOF 종료", Object.values(ishape).every(Boolean), ishape));
+      out.push(assert("★★W7 도우미 원문: 묻는 키는 Esc·Shift 둘(함께 눌림만 중지 · 단독 Esc 줄 없음) · 훅·원시 입력·키보드 상태·핫키 없음 · 포커스 가져오기 없음 · 비활성·클릭 통과·툴창·맨위 확장 스타일 · C# 5(식 본문·보간 없음) · 예외 대화상자 없음 · 빈 연습이 창·키보다 먼저 · stdin EOF 종료", Object.values(ishape).every(Boolean), ishape));
       // ── W10 (⑤ r4) 원격 표시·중지 단추·단추 자리 응답·미끄러짐 — Windows 는 이 기계에서 못 돌리므로 원문으로 ──
       const glideBlock = ctl.slice(ctl.indexOf("elseif($e.t -eq 'glide'){"), ctl.indexOf("elseif($e.t -eq 'guard'){"));
       const tick = cs.slice(cs.indexOf("if (pillShown && movePath != \"\") {"), cs.indexOf("Point p = Cursor.Position;"));
@@ -525,19 +541,19 @@ export const check: RegressionCheck = {
         // 준비 줄 = 단추를 띄운 **뒤**, 실제 사각형과 함께(못 읽으면 내리고 null) · 자리 파일 없음(출력 줄로만).
         readyAfterShow: cs.indexOf("tag.Show();") >= 0 && cs.indexOf("tag.Show();") < cs.indexOf('Emit("{\\"ready\\":1,\\"pill\\":" + PillJson(tag, ref pillShown) + "}");') &&
           !/TIGUCLAW_INDICATOR_PILL|WritePill|WriteNone/.test(cs),
-        pillJsonHidesOnUnknown: /if \(shown && GetWindowRect\(tag\.Handle, out wr\)\) return/.test(cs) && /if \(shown\) \{ tag\.Hide\(\); shown = false; \}\s*return "null";/.test(cs),
+        pillJsonHidesOnUnknown: /if \(shown && GetWindowRect\(tag\.Handle, out wr\)\) return/.test(cs) && /if \(shown\) \{ tag\.Hide\(\); shown = false; HideShade\(\); \}\s*return "null";/.test(cs),
         // 비킴: ';' 로 끝난 새 요청만 · 옮김 실패면 위·아래 표식을 되돌림(옛 사각형을 응답) · 응답은 실제 사각형 + 요청 그대로.
         moveAnswered: /if \(mv != lastMove && mv\.EndsWith\(";"\)\) \{/.test(tick) &&
           /if \(!SetWindowPos\(tag\.Handle, HWND_TOPMOST, pillX, y, 0, 0, SWP_NOSIZE \| SWP_NOACTIVATE\)\) atTop = !atTop;/.test(tick) &&
           /Emit\("\{\\"pill\\":" \+ PillJson\(tag, ref pillShown\) \+ ",\\"req\\":\\"" \+ Esc\(mv\) \+ "\\"\}"\);/.test(tick),
         flash: /Control\.MouseButtons != MouseButtons\.None/.test(cs) && /halo\.SetFlash\(/.test(cs),
-        envMove: /TIGUCLAW_INDICATOR_MOVE: o\.moveFile \}/.test(src) && !/TIGUCLAW_INDICATOR_PILL/.test(src),
+        envMove: /TIGUCLAW_INDICATOR_MOVE: o\.moveFile(, \.\.\.indicatorColorEnv\(o\.color\))? \}/.test(src) && !/TIGUCLAW_INDICATOR_PILL/.test(src),
         // 끝남 확인: 컴파일 중 멈춤·컴파일 실패는 바로 끝남 · 띄웠으면 그 자식의 close.
         closedContract: /if \(inner === null\) markClosed\(\);/.test(src) && /void inner\.closed\.then\(markClosed\);/.test(src) && /if \(stopped\) \{\s*markClosed\(\);/.test(src),
         // 실행부는 단추를 모른다 · glide 는 보간 좌표를 실제로 `Mouse` 로 보내고(발사 한 줄이 빠지면 빨강) 도중·끝 멈춤을 본다.
         execUnawareOfPill: !/PILL|ClearOfPill|PillRect|MOVEF|STEP_PRESSED/.test(ctl),
         glideFires: /Mouse \(\[int\]\[Math\]::Round\(\$c0\.X \+ \$gdx \* \$gs\)\) \(\[int\]\[Math\]::Round\(\$c0\.Y \+ \$gdy \* \$gs\)\) 0 0/.test(glideBlock) && /\[System\.Windows\.Forms\.Cursor\]::Position/.test(glideBlock),
-        glideStops: /if\(StopAsked\)\{ \$gstop = \$true; break \}/.test(glideBlock) && /if\(\(-not \$gstop\) -and \(StopAsked\)\)\{ \$gstop = \$true \}/.test(glideBlock),
+        glideStops: /\$gstop=Halt; if\(\$gstop\)\{ break \}/.test(glideBlock) && /if\(-not \$gstop\)\{ \$gstop=Halt \}/.test(glideBlock),
         // 0.1초 후보: 길이는 Stopwatch 경과 시간(박자 수 아님) · ease-out 3차(목표 직전 감속) · 시간 상한·최소·거리비 상수가 박혀 있다.
         glideTimedEaseOut: glideBlock.includes("$gu = [Math]::Min(1.0, $gsw.Elapsed.TotalMilliseconds / $gT); $gs = 1 - (1 - $gu) * (1 - $gu) * (1 - $gu)") &&
           glideBlock.includes("$gsw = [Diagnostics.Stopwatch]::StartNew()") && /while\(\$gu -lt 1\)\{/.test(glideBlock) &&
@@ -562,7 +578,8 @@ export const check: RegressionCheck = {
       const setPx = code.slice(code.indexOf("public void SetPixels(Rectangle r, int[] px) {"), code.indexOf("protected override void OnPaint("));
       const glow = {
         sameValues: code.includes(`const double GLOW_W = ${String(GLOW.width)}, GLOW_A = ${String(GLOW.alpha)}, GLOW_P = ${String(GLOW.falloff)};`) &&
-          code.includes(`const int GLOW_R = ${String(GLOW.rgb[0])}, GLOW_G = ${String(GLOW.rgb[1])}, GLOW_B = ${String(GLOW.rgb[2])};`) &&
+          // 빛 색의 기본값 = 맥과 같은 GLOW.rgb(설정 색이 있을 때만 바뀐다 — 2026-11-30 조작 표시 색, `computer-use-indicator-color`).
+          code.includes(`static int GLOW_R = ${String(GLOW.rgb[0])}, GLOW_G = ${String(GLOW.rgb[1])}, GLOW_B = ${String(GLOW.rgb[2])};`) &&
           src.includes("const double GLOW_W = ${String(GLOW.width)}, GLOW_A = ${String(GLOW.alpha)}, GLOW_P = ${String(GLOW.falloff)};"),
         formula: code.includes("double t = Math.Floor(d / k);") && code.includes("if (t >= GLOW_W) return 0;") && code.includes("double a = GLOW_A * Math.Pow(1 - t / GLOW_W, GLOW_P);") &&
           code.includes("return ((int)Math.Round(a * 255) << 24) | ((int)Math.Round(GLOW_R * a) << 16) | ((int)Math.Round(GLOW_G * a) << 8) | (int)Math.Round(GLOW_B * a);"),
@@ -590,12 +607,13 @@ export const check: RegressionCheck = {
         ]),
         perPixelAlpha: setPx.includes("bi.biHeight = -r.Height; bi.biPlanes = 1; bi.biBitCount = 32;") && setPx.includes("Marshal.Copy(px, 0, bits, px.Length);") &&
           setPx.includes("bf.SourceConstantAlpha = 255; bf.AlphaFormat = 1;") && setPx.includes("UpdateLayeredWindow(Handle, screen, ref dst, ref size, mem, ref src, 0, ref bf, 2)") &&
-          /if \(kind != Kind\.Glow\) \{\s*BackColor = kind == Kind\.Label \? tint : Key;\s*TransparencyKey = Key;\s*\}/.test(code),
+          /if \(kind != Kind\.Glow && kind != Kind\.Shade\) \{\s*BackColor = kind == Kind\.Label \? tint : Key;\s*TransparencyKey = Key;\s*\}/.test(code),
         // 빈 연습 표본은 화면 경로와 **같은 함수**(GlowBand·GlowParts·GlowStrip)를 지난다 — W(vi) 가 Windows 에서 그 값을 판정한다
         probeSamePath: probeFn.includes("int band = GlowBand(s, ks[i]);") && probeFn.includes("Rectangle[] parts = GlowParts(s, band);") && probeFn.includes("strips[j] = GlowStrip(s, parts[j], ks[i], band);"),
         noOldBorder: !/Kind\.Border|new Pen\(tint, 4\)|DrawRectangle\(/.test(code),
         // 단추·고리 디자인은 그대로(같은 주황 tint · 고리 3→7 · 단추 글자)
-        pillHaloKept: code.includes("Color tint = Color.FromArgb(255, 140, 0);") && code.includes("using (Pen pen = new Pen(tint, flash ? 7 : 3)) e.Graphics.DrawEllipse(pen, 4, 4, Width - 8, Height - 8);") &&
+        // 기본(설정 색 없음)은 같은 주황 — 2026-11-30 조작 표시 색 설정 뒤에도.
+        pillHaloKept: code.includes("Color tint = tintRgb != null ? Color.FromArgb(tintRgb[0], tintRgb[1], tintRgb[2]) : Color.FromArgb(255, 140, 0);") && code.includes("using (Pen pen = new Pen(tint, flash ? 7 : 3)) e.Graphics.DrawEllipse(pen, 4, 4, Width - 8, Height - 8);") &&
           code.includes("new Overlay(new Rectangle(pillX, topY, lw, lh), Overlay.Kind.Label, tint, label);"),
       };
       out.push(assert("★W11 (⑤ 외형) Windows 도우미 원문: 가장자리 빛 = 맥과 같은 GLOW 값·식(모니터 배율로 나눈 거리 내림) · 화면마다 겹치지 않는 띠 넷 · 띠 배열을 그대로 픽셀 알파 창에(미리 곱한 BGRA·ULW_ALPHA, 색 키 없음) · 빛 준비~표시 실패는 그 띠만(단추 전에 끝남) · 빈 연습 표본이 같은 띠 함수를 지남 · 옛 4px 테두리 없음 · 단추·고리 그대로", Object.values(glow).every(Boolean), glow));
@@ -618,6 +636,55 @@ export const check: RegressionCheck = {
           { st, env0 },
         ),
       );
+    }
+
+    // ── W-v4 (2026-11-30 §7) — **첫 입력 전 배치 판정·Shift 소유권** 원문(맥에선 PowerShell 을 못 돌린다 — 동작은 아래 Windows 전용 ③-c) ─────
+    {
+      const winM = (await loadPluginModule<Record<string, unknown>>("../../../plugins/computer-use/src/win.ts")) as {
+        controlInvocation: (events: unknown[], dry: boolean, stopFile?: string) => { file: string; args: string[]; env: Record<string, string> };
+      };
+      const src = await fs.readFile(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../plugins/computer-use/src/win.ts"), "utf8");
+      const ctl = src.slice(src.indexOf("const CONTROL_SCRIPT = ["), src.indexOf('].map((l) => l.trimStart()).join("\\n");', src.indexOf("const CONTROL_SCRIPT = [")));
+      const at = (needle: string): number => ctl.indexOf(needle);
+      const keyNameFn = ctl.slice(at('"function KeyName($n,$d){"'), at('"$last = $null"'));
+      const mainLoop = ctl.slice(at('"$last = $null"'));
+      const resFn = ctl.slice(at('"function Res($n){"'), at('"$evs=ConvertFrom-Json'));
+      const keyVkFn = ctl.slice(at('"function KeyVk($vk,$down,$xt){"'), at('"function Uni($text){"'));
+      const REFUSE_SKIP = '"if($REF){Emit $REF;$evs=@()}"';
+      const v4 = {
+        // 판정(풀이·겹침·Shift 동작 큐)이 본 루프보다 앞 — 거절이면 발사 루프를 건너뛴다(입력 0) · `items` 는 받은 수
+        prepassBeforeLoop: at('"$KQ=New-Object') > 0 && at(REFUSE_SKIP) > at('"$KQ=New-Object') && at(REFUSE_SKIP) < at('"$last = $null"') && ctl.includes("$ITEMS=@($evs).Count") && /\\"items\\":' \+ \$ITEMS \+/.test(ctl),
+        // 풀이 = 발사: `VkKeyScan` 을 부르는 자리는 풀이 하나뿐 · 발사는 큐만 쏜다 · 확장 판정도 풀이 한 곳(`KeyVk` 는 받은 값)
+        scanOnlyInRes: (ctl.match(/\[TC\.In\]::VkKeyScan\(/g) ?? []).length === 1 && resFn.includes("[TC.In]::VkKeyScan([char]$n)") && !keyNameFn.includes("VkKeyScan") && !mainLoop.includes("VkKeyScan") &&
+          keyNameFn.includes("$o=$KQ.Dequeue()") && keyNameFn.includes("foreach($k in $o){KeyVk $k[0] $k[1] $k[2]}") && keyVkFn.includes("if($xt){ $f = $f -bor $EXT }") && !/\$ext\b/i.test(keyVkFn.replace(/\$EXT\b(?![A-Za-z])/g, "").replace(/\$EXTVK/g, "")) && !keyVkFn.includes("EXTVK") && resFn.includes("$x=$x -or ($EXTVK -contains $v)"),
+        // 풀이 사전은 대소문자 구분(`@{}` 는 무시 — `a`/`A` 가 한 칸이 된다) · 정체성 = VK/확장
+        caseSensitiveCache: ctl.includes("\"$RES=New-Object 'System.Collections.Generic.Dictionary[string,object]'\"") && !/\$RES\s*=\s*@\{/.test(ctl) && resFn.includes('id=\\"$v/$x\\"'),
+        // 겹침 = 시뮬레이션 장부에 이미 있는 정체성 · 모르는 긴 이름은 종전 문구로 던진다(입력 전)
+        clashByDownLedger: ctl.includes("if($DOWN.ContainsKey($r.id)){$REF=") && resFn.includes("throw ('알 수 없는 키 이름: '+$n)"),
+        // Shift 는 0↔1 전이에서만 — 명시(`$SX`)·Shift 필요 글자(`$OWN`, 명시와 무관하게 언제나 소유자)
+        // 소유 종류는 풀이(`k`) 한 곳 — 정상 열과 정리 열이 같은 값을 읽는다(독립 검토 R2)
+        shiftOwnership: resFn.includes("$m=$MODVK.ContainsKey($n)") && resFn.includes("k=$(if($m){[int]($v -eq 16)}elseif($s){2}else{0})") && ctl.includes("$h=$r.k -eq 1;$on=$SX -or $OWN.Count -gt 0") && ctl.includes("if($h){$SX=$true}elseif($r.k -eq 2){$OWN.Add($n)}") &&
+          ctl.includes("if(!$on -and $r.k){$o.Add(@(16,$true,$false))}") && ctl.includes("if($on -and !$SX -and $OWN.Count -eq 0){$o.Add(@(16,$false,$false))}") && !ctl.includes("$needShift") && /\$MODVK=@\{[^}]*shift=0x10;/.test(ctl),
+        // 정리 열 — 처음 나오는 것이 keyup 인 키는 눌린 채로 시작(같은 소유 규칙)
+        cleanupSeed: ctl.includes("if($F[$k] -eq 'keyup'){$r=Res $k;if($r){$DOWN[$r.id]=$k;if($r.k -eq 1){$SX=$true}elseif($r.k -eq 2){$OWN.Add($k)}}}") && at("foreach($k in @($F.Keys))") > 0 && at("foreach($k in @($F.Keys))") < at(" if($e.t -eq 'mark'){$si=$e.i;continue}"),
+        // 배치 밖 글자 — 종전 그대로(명시 수식키를 누른 채면 던짐 · down 에서만 유니코드)
+        uniUnchanged: keyNameFn.includes("if($HELD.Count -gt 0){ throw ('이 자판 배치에서 «'") && keyNameFn.includes("if($d){Uni $n};return}"),
+        // 빈 연습 키 자취 — 키 입력만, 최종 줄 `keys`
+        dryTrace: ctl.includes("if($DRY){ if($i.type -eq 1){ $TR.Add(('{0:x}.{1}' -f $i.ki.wVk,$i.ki.dwFlags)) }; return }") && /\\"keys\\":\\"' \+ \(\$TR -join ' '\) \+/.test(ctl),
+      };
+      out.push(assert("★★W-v4 Windows 실행부 원문: 첫 입력 전 판정(거절이면 입력 0·items 유지) · `VkKeyScan`·확장 판정은 풀이 한 곳(발사는 판정 큐) · 대소문자 구분 사전 · 정체성 VK/확장 · Shift 0↔1 전이만(글자는 언제나 소유자) · 정리 열 시작 장부 · 배치 밖 글자 불변 · 빈 연습 키 자취", Object.values(v4).every(Boolean), v4));
+      // 실행부가 내는 거절 줄 모양을 공통 판독기가 읽는다(`ConvertTo-Json` 이 내는 따옴표 문자열 자리에 실제 값)
+      const { stepsOutcome } = await loadPluginModule<{ stepsOutcome: (so: string, n: number, ok: boolean) => { status: string[]; refused?: { i: number; key: string; held: string } } }>("../../../plugins/computer-use/src/control.ts");
+      const tpl = /\$REF='(\{\\"refused\\":\\"key-already-down\\",\\"i\\":)'\+\$si\+'(,\\"key\\":)'\+\(ConvertTo-Json -Compress \$n\)\+'(,\\"held\\":)'\+\(ConvertTo-Json -Compress \$DOWN\[\$r\.id\]\)\+'\}'/.exec(ctl);
+      const unq = (x: string | undefined): string => (x ?? "").replace(/\\"/g, '"');
+      const line = tpl === null ? "" : `${unq(tpl[1])}1${unq(tpl[2])}${JSON.stringify(":")}${unq(tpl[3])}${JSON.stringify(";")}}`;
+      const oc = stepsOutcome(`${line}\n{"items":4,"fired":0,"tried":0,"keys":"","stopped":null}`, 3, true);
+      out.push(assert("W-v4 Windows 거절 줄 → 공통 판독: 전부 «미실행» · key/held/단계", line !== "" && oc.refused?.key === ":" && oc.refused.held === ";" && oc.refused.i === 1 && oc.status.join() === "미실행,미실행,미실행", { line, oc }));
+      // ★★명령줄 길이 — 제품이 띄우는 그대로(실행 파일 포함 · `-EncodedCommand` 는 UTF-16LE base64 라 스크립트 1자 ≈ 2.67자).
+      //  `CreateProcessW` 한도 32,767자를 넘으면 **아무 조작도 시작되지 않는다**(독립 검토 R1 — v4 첫 판 32,813자). 여유를 남긴 예산으로 잰다.
+      const inv = winM.controlInvocation([], false);
+      const cmdLen = [inv.file, ...inv.args].join(" ").length + 4;
+      out.push(assert("★★Windows 조작 명령줄(실행 파일 포함)이 `CreateProcessW` 한도 32,767자 안 · 예산 31,500자", cmdLen <= 31_500, `${String(cmdLen)}자`));
     }
 
     // ── ② 실행부는 **Windows 에서만** 돌린다 ──────────────────────────────────
@@ -750,6 +817,91 @@ export const check: RegressionCheck = {
         const riv = await winX.post([{ t: "mark", i: 0 }, { t: "wait", ms: 3000 }, { t: "mark", i: 1 }, ...KEY_A], undefined, { dry: true, stopFile: pre });
         const viv = last(riv.stdout ?? "");
         out.push(assert("★★W(iv) 제품 `post(…,{dry:true, stopFile})` → 자식 env → 실행부가 첫 단계 전에 멈춘다(stopped 0 · user-esc · tried 0)", riv.ok && viv.stopped?.stopped === 0 && viv.stopped.why === "user-esc" && viv.tried === 0, { riv: riv.ok ? viv : riv.detail }));
+        // ③-c (2026-11-30 §7 v4) **첫 입력 전 배치 판정·Shift 소유권** — 제품 `post(…,{dry:true})`(실제 제품 PowerShell 경로, 입력 0).
+        //  빈 연습의 **키 자취**(`keys` — VK 16진.플래그, 0=down·2=up·1/3=확장)를 순서대로 대조한다(`tried` 합계로는 Shift 를 **언제** 떼는지 못 가른다).
+        //  배치 전제: 대문자 영문은 Shift 비트가 서고 VK 는 0x41~0x5A(모든 라틴 배치 — US·한국어·AZERTY 포함) · `' '` 는 VK_SPACE.
+        //  `a+1`·`num1+1`·`left+,` 는 배치마다 자취가 달라(AZERTY `1` 은 Shift) **거절 없음·완주**만 본다.
+        {
+          const kd = (key: string): Record<string, unknown> => ({ t: "keydown", key });
+          const ku = (key: string): Record<string, unknown> => ({ t: "keyup", key });
+          const seqOf = (...keys: Array<Record<string, unknown>>): Array<Record<string, unknown>> => keys.flatMap((k, i) => [{ t: "mark", i }, k]);
+          type DryRun = { ok: boolean; refused: { key?: string; held?: string; i?: number } | null; tried?: number; keys?: string; items?: number; stopped?: unknown };
+          const runDry = async (evs: Array<Record<string, unknown>>): Promise<DryRun> => {
+            const r = await winX.post(evs, undefined, { dry: true });
+            const so = r.stdout ?? "";
+            const refusedLine = so.split(/\r?\n/).find((l) => l.includes('"refused"'));
+            let refused: DryRun["refused"] = null;
+            try { refused = refusedLine === undefined ? null : (JSON.parse(refusedLine) as DryRun["refused"]); } catch { refused = { key: "(판독 불가)" }; }
+            const v = last(so) as { tried?: number; keys?: string; items?: number; stopped?: unknown };
+            return { ok: r.ok, refused, tried: v.tried, keys: v.keys, items: v.items, stopped: v.stopped ?? null };
+          };
+          const seen: string[] = [];
+          // (a) 충돌 — 첫 입력 전 거절(자취 빈 · tried 0 · items 받은 수)
+          const clashBad: unknown[] = [];
+          for (const [label, evs, key, held] of [
+            ["x↓ X↓", seqOf(kd("x"), kd("X"), ku("X"), ku("x")), "X", "x"],
+            ["space↓ ' '↓", seqOf(kd("space"), kd(" "), ku(" "), ku("space")), " ", "space"],
+          ] as const) {
+            const r = await runDry([...evs]);
+            seen.push(`${label}=${JSON.stringify(r.refused)}`);
+            if (!r.ok || r.refused?.key !== key || r.refused.held !== held || r.refused.i !== 1 || r.tried !== 0 || r.keys !== "" || r.items !== evs.length) clashBad.push({ label, r });
+          }
+          out.push(assert("★★W-v4(a) 같은 물리 키 겹쳐 누르기(`x↓ X↓`·`space↓ ' '↓`) → 실행부가 첫 입력 전 거절 · 단계 1 · 자취 빈 · tried 0 · items 받은 수", clashBad.length === 0, clashBad));
+          // (b) 정상 — 배치 무관 다른 키(거절 없이 완주)
+          const okBad: unknown[] = [];
+          // 바깥 키의 자취는 배치와 무관하다 — 처음·끝 토큰을 정확히 본다(`num1`=VK_NUMPAD1 0x61 · `left`=0x25 확장 · `a`=0x41). 안쪽 글자는 배치마다 다르다.
+          for (const [label, evs, first, lastTok] of [
+            ["a↓ 1↓", seqOf(kd("a"), kd("1"), ku("1"), ku("a")), "41.0", "41.2"],
+            ["num1↓ 1↓", seqOf(kd("num1"), kd("1"), ku("1"), ku("num1")), "61.0", "61.2"],
+            ["left↓ ,↓", seqOf(kd("left"), kd(","), ku(","), ku("left")), "25.1", "25.3"],
+          ] as const) {
+            const r = await runDry([...evs]);
+            seen.push(`${label}=${String(r.keys)}`);
+            const toks = (r.keys ?? "").split(" ");
+            if (!r.ok || r.refused !== null || r.stopped !== null || toks[0] !== first || toks[toks.length - 1] !== lastTok || toks.length < 4 || toks.slice(1, -1).some((t) => t === first || t === lastTok)) okBad.push({ label, r });
+          }
+          out.push(assert("★★W-v4(b) 정상 — `a+1`·`num1+1`·`left+,` 는 거절 없이 끝까지 · 바깥 키는 제 VK(`41`·`61`·`25` 확장)로 처음 누르고 마지막에 뗀다(v3 는 부모가 막았다)", okBad.length === 0, okBad));
+          // (d) 이 배치에 키가 없는 한 글자(`★` U+2605) — 풀이 `$null` → 유니코드 주입(종전 그대로): 단독이면 `0.4 0.6` 한 쌍,
+          //  명시 수식키를 누른 뒤면 **그 단계에서**(앞 단계 진행 줄 뒤) 던진다 — 첫 입력 전 전체 거절로 바뀌면 빨개진다(독립 검토 R2).
+          const uniAlone = await runDry(seqOf(kd("★"), ku("★")));
+          const uniHeldRaw = await winX.post(seqOf(kd("ctrl"), kd("★"), ku("★"), ku("ctrl")), undefined, { dry: true });
+          const uhSo = uniHeldRaw.stdout ?? "";
+          seen.push(`★ 단독=${String(uniAlone.keys)} · ctrl+★=${uniHeldRaw.ok ? "ok" : (uniHeldRaw.detail ?? "").slice(0, 60)}`);
+          out.push(assert(
+            "★★W-v4(d) 배치 밖 한 글자 — 단독은 유니코드 한 쌍(`0.4 0.6`) · 명시 수식키 뒤면 **그 단계**(진행 줄 정확히 0·1)에서 종전 문구로 던진다(거절 줄 없음)",
+            uniAlone.ok && uniAlone.refused === null && uniAlone.keys === "0.4 0.6" &&
+              !uniHeldRaw.ok && (uniHeldRaw.detail ?? "").includes("이 자판 배치에서") && !uhSo.includes('"refused"') &&
+              // 진행 줄이 **정확히 0·1** — 첫 입력 전 거절(없음)도, 한 단계 늦은 `★↑` 실패(0·1·2)도 아니다(독립 검토 R3)
+              JSON.stringify(uhSo.split(/\r?\n/).flatMap((l) => { try { const v = JSON.parse(l.trim()) as { step?: unknown }; return typeof v.step === "number" ? [v.step] : []; } catch { return []; } })) === "[0,1]",
+            { uniAlone, uniHeld: { ok: uniHeldRaw.ok, detail: (uniHeldRaw.detail ?? "").slice(0, 160), stdout: uhSo.slice(0, 200) } },
+          ));
+          // (c) 자취 — 정상 열·Shift 소유권·정리 열(새 프로세스의 `keyup` 열 = `releasePlan`)
+          const trace: Array<[string, Array<Record<string, unknown>>, string]> = [
+            ["numenter↓ enter↓", seqOf(kd("numenter"), kd("enter"), ku("enter"), ku("numenter")), "d.1 d.0 d.2 d.3"],
+            ["shift↓ x↓", seqOf(kd("shift"), kd("x"), ku("x"), ku("shift")), "10.0 58.0 58.2 10.2"],
+            ["A↓ A↑", seqOf(kd("A"), ku("A")), "10.0 41.0 41.2 10.2"],
+            ["a↓ a↑ A↓ A↑", seqOf(kd("a"), ku("a"), kd("A"), ku("A")), "41.0 41.2 10.0 41.0 41.2 10.2"],
+            // v3: 10.0 41.0 10.2 41.2 10.2 — 이미 뗀 Shift 를 한 번 더
+            ["shift↓ A↓ shift↑ A↑", seqOf(kd("shift"), kd("A"), ku("shift"), ku("A")), "10.0 41.0 41.2 10.2"],
+            // v3: 10.0 41.0 10.0 10.2 41.2 10.2
+            ["A↓ shift↓ shift↑ A↑", seqOf(kd("A"), kd("shift"), ku("shift"), ku("A")), "10.0 41.0 41.2 10.2"],
+            // v3: 10.0 41.0 10.0 42.0 41.2 10.2 42.2 10.2
+            ["A↓ B↓ A↑ B↑", seqOf(kd("A"), kd("B"), ku("A"), ku("B")), "10.0 41.0 42.0 41.2 42.2 10.2"],
+            // 정리 열 — 앞 호출 `shift↓ A↓` 중지(역순 해제) · v3: 41.2 10.2 10.2
+            ["정리 keyup A · keyup shift", [ku("A"), ku("shift")], "41.2 10.2"],
+            ["정리 keyup shift · keyup A", [ku("shift"), ku("A")], "41.2 10.2"],
+            // 정리 열 — 앞 호출 `A↓` 또는 `shift↓ A↓ shift↑` 중지(장부 [A] — 두 경우 모두 물리 Shift 는 A 가 쥐고 있다)
+            ["정리 keyup A", [ku("A")], "41.2 10.2"],
+          ];
+          const trBad: unknown[] = [];
+          for (const [label, evs, want] of trace) {
+            const r = await runDry(evs);
+            seen.push(`${label}=${String(r.keys)}`);
+            if (!r.ok || r.refused !== null || r.keys !== want) trBad.push({ label, want, r });
+          }
+          console.log(`W-v4 ${seen.join(" | ")}`);
+          out.push(assert("★★W-v4(c) 키 자취 — 확장 Enter·명시 Shift·암묵 Shift 를 한 번 누르고 한 번 뗀다(명시·암묵 겹침·두 대문자·정리 열 셋)", trBad.length === 0, trBad));
+        }
         // (v) 도우미 — 대상 기계의 csc.exe 로 컴파일(C# 5 판정) + 빈 연습(창·키 0)
         const rv = await winX.indicatorSelfCheck();
         out.push(assert("★★W(v) 표시 도우미가 이 기계의 Framework 4 csc.exe 로 컴파일되고 빈 연습 줄 `{\"ready\":1,\"dry\":1}` 을 낸다(창·키 0)", rv.ok && /"ready":1/.test(rv.stdout) && /"dry":1/.test(rv.stdout), rv.ok ? rv.stdout.trim() : rv.detail.slice(0, 300)));
@@ -773,6 +925,25 @@ export const check: RegressionCheck = {
           }
         }
         out.push(assert("★W(vi) 컴파일된 도우미의 가장자리 빛(실제 띠 경로, 배율 1·1.5) = GLOW 식 — 점마다 띠 하나만 덮음·가운데는 안 덮음 · 미리 곱한 A·R·G·B ±1 · 띠 넓이 합 = 고리 넓이", probe.length === 2 && bad.length === 0, { bad, probe }));
+        // (vii) 단추 바깥 그림자(2026-11-30) — 컴파일된 도우미가 **실제 픽셀 경로**(ShadeBand → ShadePixels)로 60×20 단추를 배율 1·1.5 로 만든 표본을
+        //  SHADE 식으로 따로 계산한 값과 대조(캡슐 = 짧은 변 지름 · 거리 = 픽셀 가운데 → 가운데 선분 − 반지름 · 안쪽은 0번 고리 · 검정 미리 곱함 — 색 채널 0).
+        const { shadeAlphaAt, SHADE: SD } = await loadPluginModule<{ shadeAlphaAt: (d: number) => number; SHADE: { width: number } }>("../../../plugins/computer-use/src/indicator.ts");
+        type SProbe = { k: number; w: number; h: number; band: number; n: number; px: Array<[number, number, number]> };
+        const sprobe = ((): SProbe[] => { try { return (JSON.parse(rv.ok ? rv.stdout.trim().split("\n").pop() ?? "" : "") as { shade?: SProbe[] }).shade ?? []; } catch { return []; } })();
+        const sbad: unknown[] = [];
+        for (const k of [1, 1.5]) {
+          const pr = sprobe.find((p) => p.k === k);
+          const band = Math.ceil(SD.width * k);
+          if (pr === undefined || pr.band !== band || pr.w !== 60 || pr.h !== 20 || pr.n !== (60 + 2 * band) * (20 + 2 * band) || pr.px.length !== 11) { sbad.push({ k, pr, band }); continue; }
+          for (const [x, y, v] of pr.px) {
+            const r = 10, cx = x + 0.5, cy = y + 0.5;
+            const d = Math.hypot(cx - Math.min(Math.max(cx, r), 60 - r), cy - Math.min(Math.max(cy, r), 20 - r)) - r;
+            const a = shadeAlphaAt(d < 0 ? 0 : d / k);
+            const got = [Math.floor(v / 2 ** 24) % 256, Math.floor(v / 2 ** 16) % 256, Math.floor(v / 2 ** 8) % 256, v % 256];
+            if (Math.abs(got[0]! - Math.round(a * 255)) > 1 || got[1] !== 0 || got[2] !== 0 || got[3] !== 0) sbad.push({ k, x, y, got, want: Math.round(a * 255) });
+          }
+        }
+        out.push(assert("★W(vii) 컴파일된 도우미의 단추 바깥 그림자(실제 픽셀 경로, 배율 1·1.5) = SHADE 식 — 알파 ±1 · 색 채널 0(검정) · 안쪽은 가장자리 값 · 폭 밖 0", sprobe.length === 2 && sbad.length === 0, { sbad, sprobe }));
       } finally {
         await fs.rm(stopDir, { recursive: true, force: true }).catch(() => {});
       }

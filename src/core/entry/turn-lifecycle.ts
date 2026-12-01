@@ -45,6 +45,29 @@ export const steerIntoTurn = (channels: Map<string, SteeringChannel>, msg: Incom
   channels.get(msg.threadKey)?.push(toSteeringInput(msg)) === true;
 
 /**
+ * **줄에 선 메시지의 도착 알림** — 이벤트 `channel.message.queued` (2026-11-30, 설계 `docs/decisions/2026-11-30-computer-use-yield-to-human.md` §17 R1-1).
+ *
+ * ★왜: 끼워넣기를 받지 않는 턴(기능 끔·`turnTakesSteering` 거짓)에서 새 말은 그 대화의 직렬 줄에 서고, 화면 인입(`channel.message.in`)은
+ *  **그 말의 턴이 시작될 때**야 나간다. 그래서 진행 중인 도구(사람이 쓰는 동안 상한 없이 기다리는 computer-use `do`)가 «사람이 말을 걸었다» 를
+ *  알 길이 없어, 줄 선 말이 그 대기 뒤에 갇혔다. 도착 순간에 알린다 — 본문은 싣지 않는다(화면 버블은 종전대로 `channel.message.in` 하나).
+ * ★`receivedAt` 은 채널이 찍은 수신 시각 그대로(채널별 정밀도 — 텔레그램은 초), 발행 시각은 `ts`.
+ */
+export const queuedMessageNotice = (
+  m: Pick<IncomingMessage, "channel" | "threadKey" | "receivedAt" | "synthetic" | "text">,
+  nowMs: number = Date.now(),
+): { type: "channel.message.queued"; ts: number; payload: Record<string, unknown> } => ({
+  type: "channel.message.queued",
+  ts: nowMs,
+  payload: {
+    channel: m.channel,
+    threadKey: m.threadKey,
+    ...(typeof m.receivedAt === "number" && Number.isFinite(m.receivedAt) ? { receivedAt: m.receivedAt } : {}),
+    ...(m.synthetic === true ? { synthetic: true } : {}),
+    ...(m.text.trimStart().startsWith("/") ? { command: true } : {}),
+  },
+});
+
+/**
  * **들어온 메시지를 턴으로 들인다** — 지금 그 대화에서 도는 턴에 끼워 넣거나(`steerIntoTurn`), 아니면 그 대화의 직렬 줄에 세우고, 차례가 오면
  *  트리거가 단 `beforeTurn` 을 마지막으로 물은 뒤(문자열이면 모델 없이 건너뜀) 턴을 돌린다(2026-11-01 진입점 인입 분기에서 뽑음 — 실행으로 잰다).
  * ★줄에 세우는 것은 **들어온 그 메시지**다 — 앞 턴(예: 보고 기본 생략 작업자 알림 턴)의 `reportDefault`·`beforeTurn` 이 옮겨 붙을 자리가 없다.

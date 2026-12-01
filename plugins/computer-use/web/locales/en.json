@@ -1,0 +1,10 @@
+{
+  "settings.indicatorColor": "Control indicator color",
+  "settings.indicatorColor.orange": "Orange (default)",
+  "settings.indicatorColor.blue": "Blue",
+  "settings.indicatorColor.green": "Green",
+  "settings.indicatorColor.teal": "Teal",
+  "settings.indicatorColor.purple": "Purple",
+  "settings.indicatorColor.pink": "Pink",
+  "settings.indicatorColor.red": "Red"
+}

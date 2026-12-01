@@ -55,6 +55,8 @@ const makeStubs = (
     front?: () => string;
     postOk?: boolean;
     postThrows?: boolean;
+    /** 본 발사 실패(`postOk:false`) 때 함께 돌려줄 진행 줄 — 실패인데 «멈춤» 줄이 섞인 불명 경계를 만든다. */
+    failStdout?: string;
     /** ★가드가 **몇 번째 직전에** 멈추나 — 그 앞까지만 쏜 «정상 종료한 부분 실행». */
     guardStopAt?: number;
     /** ★«사람이 쓰는 중» 을 만들기 위한 유휴 초(작으면 가드가 막는다). */
@@ -79,6 +81,10 @@ const makeStubs = (
      *  `do` 를 부를 수 있고, 그 **사후** 캡처에서만 기하가 빠진다(실제 사고의 모양).
      */
     noScreensFrom?: number;
+    /** ★Windows 실행부의 **첫 입력 전 거절** 줄(§7 v4) — 본 발사가 `ok:true · fired 0` 으로 이 줄만 낸다(실행부가 내는 모양 그대로). */
+    refuseLine?: string;
+    /** 거절 줄을 낸 뒤 취소돼 `ok:false` 로 돌아오는 경우(줄은 완전하다). */
+    refuseFails?: boolean;
   } = {},
 ): { observe: Rec; control: Rec } => {
   let preflights = 0;
@@ -130,6 +136,10 @@ const makeStubs = (
       // ★★**가드 중단은 «정상 종료한 부분 실행»** 이다 — `ok:true` 인데 열을 다 못 냈다.
       //  실행부(mac.ts·win.ts)가 그 사실을 **stdout 으로** 말하므로 여기서도 그렇게 낸다
       //  (반환값에 플래그를 더하면 제품이 안 쓰는 통로를 검사가 지어내는 것이 된다).
+      if (!isRelease && opts.refuseLine !== undefined) {
+        if (opts.refuseFails === true) return Promise.resolve({ ok: false, reason: "failed", detail: "조작 취소", stdout: `${opts.refuseLine}\n` });
+        return Promise.resolve({ ok: true, fired: 0, stdout: `${opts.refuseLine}\n${JSON.stringify({ items: events.length, fired: 0, tried: 0, keys: "", stopped: null })}` });
+      }
       if (!isRelease && opts.guardStopAt !== undefined) {
         const cut = opts.guardStopAt;
         return Promise.resolve({
@@ -141,7 +151,7 @@ const makeStubs = (
       return Promise.resolve(
         ok
           ? { ok: true, fired: events.length, stdout: "" }
-          : { ok: false, reason: "failed", detail: "합성 실패", stdout: "" },
+          : { ok: false, reason: "failed", detail: "합성 실패", stdout: opts.failStdout ?? "" },
       );
     },
   },
@@ -174,12 +184,12 @@ export const check: RegressionCheck = {
 
     /** 한 판을 차린다 — 배선·기록·도구 둘. */
     const arena = (
-      opts: { cancelDuringPost?: AbortController; releaseThrows?: boolean; captureText?: () => string; front?: () => string; postOk?: boolean; postThrows?: boolean; releaseOk?: boolean; guardStopAt?: number; idle?: number; preflightDelayMs?: number; captureBytes?: number; noScreensFrom?: number } = {},
+      opts: { cancelDuringPost?: AbortController; releaseThrows?: boolean; captureText?: () => string; front?: () => string; postOk?: boolean; postThrows?: boolean; failStdout?: string; releaseOk?: boolean; guardStopAt?: number; idle?: number; preflightDelayMs?: number; captureBytes?: number; noScreensFrom?: number; refuseLine?: string; refuseFails?: boolean; platform?: string } = {},
     ): { log: Log; desktop: Rec; look: ToolLike; doTool: ToolLike } => {
       const log: Log = { posts: [], captures: [], order: [] };
       const desktop = newDesktop();
       const stubs = makeStubs(log, desktop, opts);
-      const w = { platform: "darwin", observe: stubs.observe, control: stubs.control, desktop };
+      const w = { platform: opts.platform ?? "darwin", observe: stubs.observe, control: stubs.control, desktop };
       const tools = createTools(w, host);
       const look = tools.find((t) => t.name === "look");
       const doTool = tools.find((t) => t.name === "do");
@@ -496,7 +506,9 @@ export const check: RegressionCheck = {
     }
     {
       // (2) ★`blocked` 가 **소유자별로** 오른다 — 한 칸이면 둘이 번갈아 막힐 때 영영 안 오른다.
-      const a = arena({ idle: 0 });
+      //  ★사람 사용(`user-active`)은 이제 거절이 아니라 같은 호출 안의 양보 대기다(2026-11-30 — `computer-use-yield-to-human`). 연속 계수는
+      //   **여전히 거절되는** 사유(유휴를 못 읽음 — `NaN`)로 잰다.
+      const a = arena({ idle: Number.NaN });
       const d = a.desktop as Rec;
       const blocked = d["blocked"] as Map<string, { reason: string; n: number }>;
       await a.doTool.handler({ frameId: "x", steps: [{ t: "click", x: 1, y: 1 }] }, extra);
@@ -660,6 +672,150 @@ export const check: RegressionCheck = {
           JSON.stringify(held3),
         ),
       );
+    }
+
+    // ── ①-f ★★**멈춘 단계를 보고한 부분 중단은 «실제로 누른 것» 만 놓는다** (2026-11-30, `…-stop-combo.md` §6 후속) ──
+    //  ★종전엔 부분 중단도 `touched`(열이 도중에 누르는 것 전부)로 놓아서, 맥 합성 실측에서 중지 뒤 **누른 적 없는 `x` 에 keyup** 이 갔다 —
+    //   키 뗌에 반응하는 표적에선 «멈춘 뒤 입력 0» 이 깨진다. 반대편(불명·실패·못 읽음 = 상위집합 유지)도 같이 못 박는다.
+    {
+      const kd = (key: string): Rec => ({ t: "keydown", key });
+      const ku = (key: string): Rec => ({ t: "keyup", key });
+      const releaseOf = async (opts: Parameters<typeof arena>[0], steps: Rec[]): Promise<{ rel: string[]; held: unknown; posts: number }> => {
+        const a = arena(opts);
+        const fid = frameIdOf(await a.look.handler({}, extra));
+        await a.doTool.handler({ frameId: fid, steps }, extra);
+        const rel = a.log.posts.slice(1).filter((p) =>
+          p.events.length > 0 && p.events.every((e) => e["t"] === "keyup" || e["t"] === "mouseup"),
+        );
+        return {
+          rel: rel.flatMap((p) => p.events.map((e) => `${String(e["t"])}:${String(e["key"] ?? e["button"])}`)),
+          held: (a.desktop as Rec)["held"],
+          posts: a.log.posts.length, // 본 발사 + 해제 — 해제 말고 다른 post 가 끼면 늘어난다
+        };
+      };
+      // (a) 아직 안 누른 키 — T2b 모양(shift 누름 → wait 도중 멈춤 → 뒤의 x 는 미실행)
+      const fa = await releaseOf({ guardStopAt: 1 }, [kd("shift"), { t: "wait", ms: 10 }, ku("shift"), kd("x"), ku("x")]);
+      out.push(assert(
+        "★★부분 중단(멈춘 단계 보고): 실제로 눌린 shift 만 놓는다 — 아직 안 누른 x 에 keyup 0",
+        JSON.stringify(fa.rel) === JSON.stringify(["keyup:shift"]) && fa.posts === 2,
+        fa,
+      ));
+      // (b) 이미 뗀 키 — shift 를 누르고 뗀 뒤 x 를 누른 채 멈춤 → x 만 놓는다(뗀 shift 에 keyup 0)
+      const fb = await releaseOf({ guardStopAt: 3 }, [kd("shift"), ku("shift"), kd("x"), { t: "wait", ms: 10 }, ku("x")]);
+      out.push(assert(
+        "★★부분 중단: 이미 뗀 shift 에 keyup 0 · 눌린 채인 x 는 놓는다",
+        JSON.stringify(fb.rel) === JSON.stringify(["keyup:x"]) && fb.posts === 2,
+        fb,
+      ));
+      // (c) 클릭 단계 앞에서 멈춤 — 누르지 않은 버튼에 mouseup 0(종전엔 touched.buttons 로 mouseup left 가 갔다)
+      const fc = await releaseOf({ guardStopAt: 1 }, [kd("shift"), { t: "click", x: 10, y: 10 }, ku("shift")]);
+      out.push(assert(
+        "★부분 중단: 클릭 단계 전에 멈췄으면 mouseup 0 · shift 만 놓는다",
+        JSON.stringify(fc.rel) === JSON.stringify(["keyup:shift"]) && fc.posts === 2,
+        fc,
+      ));
+      // (d) 반대편 — 실패(어디까지 쐈는지 모름)는 상위집합 그대로: 안 눌렸을 수 있는 x 도 놓는다
+      const fd = await releaseOf({ postOk: false }, [kd("shift"), { t: "wait", ms: 10 }, ku("shift"), kd("x"), ku("x")]);
+      out.push(assert(
+        "★반대 방향 — 본 발사 실패(불명)는 `touched` 상위집합 유지(x·shift 역순) — 눌린 채 남는 키가 고아 keyup 보다 나쁘다",
+        JSON.stringify(fd.rel) === JSON.stringify(["keyup:x", "keyup:shift"]),
+        fd,
+      ));
+      // (e) 반대편 — 멈춘 단계 번호가 열 밖(판독 불가)이면 상위집합 유지
+      const fe = await releaseOf({ guardStopAt: 9 }, [kd("shift"), { t: "wait", ms: 10 }, ku("shift"), kd("x"), ku("x")]);
+      out.push(assert(
+        "★반대 방향 — 멈춘 단계 번호가 열 밖이면(못 믿음) `touched` 상위집합 유지",
+        JSON.stringify(fe.rel) === JSON.stringify(["keyup:x", "keyup:shift"]),
+        fe,
+      ));
+      // (g) 키를 떼는 단계 앞에서 멈춤(가드는 keyup 보다 먼저) — 그 키는 아직 눌려 있다 → 놓는다(미아 0)
+      const fg = await releaseOf({ guardStopAt: 2 }, [kd("shift"), kd("x"), ku("x"), ku("shift")]);
+      out.push(assert(
+        "★★부분 중단: keyup 단계 앞에서 멈추면 그 키는 아직 눌림 — x·shift 역순으로 놓는다(눌린 채 남는 키 0)",
+        JSON.stringify(fg.rel) === JSON.stringify(["keyup:x", "keyup:shift"]) && fg.posts === 2,
+        fg,
+      ));
+      // (h) 키를 누르는 단계 앞에서 멈춤 — 그 키는 아직 안 눌렸다 → 놓지 않는다
+      const fh = await releaseOf({ guardStopAt: 1 }, [kd("shift"), kd("x"), ku("x"), ku("shift")]);
+      out.push(assert(
+        "★★부분 중단: keydown 단계 앞에서 멈추면 그 키(x)에 keyup 0 · shift 만 놓는다",
+        JSON.stringify(fh.rel) === JSON.stringify(["keyup:shift"]) && fh.posts === 2,
+        fh,
+      ));
+      // (i) 반대편 — 실패인데 «멈춤» 줄이 섞여 있어도(종료 상태 불명) 상위집합 유지
+      const fi = await releaseOf(
+        { postOk: false, failStdout: `${JSON.stringify({ step: 0 })}\n${JSON.stringify({ stopped: 1, why: "user-esc", saw: "" })}\n` },
+        [kd("shift"), { t: "wait", ms: 10 }, ku("shift"), kd("x"), ku("x")],
+      );
+      out.push(assert(
+        "★반대 방향 — 본 발사 실패면 멈춤 줄이 있어도 `touched` 상위집합 유지(x·shift)",
+        JSON.stringify(fi.rel) === JSON.stringify(["keyup:x", "keyup:shift"]),
+        fi,
+      ));
+      // (j) 같은 키 겹쳐 누르기는 발사 전 거절 — 실제 키는 눌림/뗌뿐이라 장부가 «아직 눌림» 을 거짓으로 남긴다(독립 검토 R1 반례 두 열 + 대소문자)
+      for (const [label, steps] of [
+        ["x↓ x↓ wait x↑ x↑", [kd("x"), kd("x"), { t: "wait", ms: 10 }, ku("x"), ku("x")]],
+        ["x↓ x↓ x↑ wait x↑", [kd("x"), kd("x"), ku("x"), { t: "wait", ms: 10 }, ku("x")]],
+        ["x↓ X↓ …", [kd("x"), kd("X"), ku("X"), ku("x")]],
+        // 같은 물리 키의 별칭(맥 키코드 53·36) — 이름 기준이면 통과해 중지 뒤 이미 뗀 키에 keyup 이 갔다(§6 한계 ①)
+        ["esc↓ escape↓ wait escape↑ esc↑", [kd("esc"), kd("escape"), { t: "wait", ms: 10 }, ku("escape"), ku("esc")]],
+        ["return↓ enter↓ enter↑ wait return↑", [kd("return"), kd("enter"), ku("enter"), { t: "wait", ms: 10 }, ku("return")]],
+        // 맥 표 밖 글자는 붙여넣기 ⌘V — 눌린 V(키코드 9)를 누르고 뗀다(독립 검토 R1)
+        ["v↓ :↓ :↑ wait v↑", [kd("v"), kd(":"), ku(":"), { t: "wait", ms: 10 }, ku("v")]],
+      ] as const) {
+        const a = arena({ guardStopAt: 3 });
+        const fid = frameIdOf(await a.look.handler({}, extra));
+        const r = await a.doTool.handler({ frameId: fid, steps: [...steps] }, extra);
+        const t = r.content.filter((c) => c["type"] === "text").map((c) => String(c["text"])).join("\n");
+        out.push(assert(`★★같은 키 겹쳐 누르기(${label}) → 발사 전 거절 · post 0`, a.log.posts.length === 0 && t.includes("이미 누른 채인 키를 다시"), { posts: a.log.posts.length, t: t.slice(0, 120) }));
+      }
+      {
+        // 반대편 — 뗀 뒤 다시 누르기는 그대로 간다
+        const a = arena();
+        const fid = frameIdOf(await a.look.handler({}, extra));
+        await a.doTool.handler({ frameId: fid, steps: [kd("x"), ku("x"), kd("x"), ku("x")] }, extra);
+        out.push(assert("반대 방향 — 뗀 뒤 다시 누르기(x↓ x↑ x↓ x↑)는 거절하지 않는다(본 발사 1회)", a.log.posts.length === 1, { posts: a.log.posts.length }));
+      }
+      // (k) ★★Windows 배치 판정은 실행부가 첫 입력 전에(§7 v4) — 부모는 서로 다른 글자·이름 키+글자를 막지 않고, 실행부 거절 줄을 거절로 보고한다
+      for (const [label, steps] of [
+        ["a↓ 1↓", [kd("a"), kd("1"), ku("1"), ku("a")]],
+        ["num1↓ 1↓", [kd("num1"), kd("1"), ku("1"), ku("num1")]],
+        [";↓ :↓", [kd(";"), kd(":"), ku(":"), ku(";")]],
+      ] as const) {
+        const a = arena({ platform: "win32" });
+        const fid = frameIdOf(await a.look.handler({}, extra));
+        const r = await a.doTool.handler({ frameId: fid, steps: [...steps] }, extra);
+        const t = r.content.filter((c) => c["type"] === "text").map((c) => String(c["text"])).join("\n");
+        out.push(assert(`★★Windows ${label} → 부모는 거절하지 않고 실행부로 보낸다(v3 포괄 거절 제거)`, a.log.posts.length === 1 && !t.includes("이미 누른 채인 키를 다시"), { posts: a.log.posts.length, t: t.slice(0, 120) }));
+      }
+      for (const refuseFails of [false, true]) {
+        const a = arena({ platform: "win32", refuseLine: JSON.stringify({ refused: "key-already-down", i: 1, key: ":", held: ";" }), refuseFails });
+        const fid = frameIdOf(await a.look.handler({}, extra));
+        const lines0 = hostLines.length;
+        const selfBefore = a.desktop["lastSelfInputMs"];
+        const r = await a.doTool.handler({ frameId: fid, steps: [kd(";"), kd(":"), ku(":"), { t: "wait", ms: 10 }, ku(";")] }, extra);
+        const t = r.content.filter((c) => c["type"] === "text").map((c) => String(c["text"])).join("\n");
+        const held = a.desktop["held"] as { keys: string[]; buttons: string[] };
+        const capturesAfter = a.log.captures.length;
+        const selfAfter = a.desktop["lastSelfInputMs"];
+        // 프레임 유지 — 같은 화면 id 로 다시 부르면 프레임 판정을 지나 실행부까지 간다(화면이 안 바뀌었다)
+        const again = await a.doTool.handler({ frameId: fid, steps: [kd("a"), ku("a")] }, extra);
+        const t2 = again.content.filter((c) => c["type"] === "text").map((c) => String(c["text"])).join("\n");
+        out.push(assert(
+          `★★실행부 첫 입력 전 거절${refuseFails ? "(줄을 낸 뒤 취소돼 ok:false)" : ""} → 거절 문구(겹친 두 키·«보내지 않았습니다») · 장부 빔 · 해제 post 0 · 사후 캡처 0 · 자기 입력 시각 그대로 · 프레임 유지 · 로그`,
+          a.log.posts.length === 2 && t.includes("«:»") && t.includes("«;»") && t.includes("자판 배치") && t.includes("보내지 않았습니다") &&
+            held.keys.length === 0 && held.buttons.length === 0 && capturesAfter === 1 && selfAfter === selfBefore && t2.includes("자판 배치") &&
+            hostLines.slice(lines0).some((l) => l.includes("실행부 배치 판정")),
+          { posts: a.log.posts.length, held, capturesAfter, selfBefore, selfAfter, t: t.slice(0, 160), t2: t2.slice(0, 120) },
+        ));
+      }
+      // (f) 줄인 장부도 놓기가 실패하면 보존한다 — 다음 호출이 갚을 근거(줄인 값 그대로)
+      const ff = await releaseOf({ guardStopAt: 1, releaseOk: false }, [kd("shift"), { t: "wait", ms: 10 }, ku("shift"), kd("x"), ku("x")]);
+      out.push(assert(
+        "★부분 중단 + 놓기 실패: 장부 = 실제로 눌린 shift 만 보존(다음 호출이 갚는다)",
+        JSON.stringify(ff.held) === JSON.stringify({ keys: ["shift"], buttons: [] }),
+        ff,
+      ));
     }
 
     // ── ①-c ★★**막다른 길이 없다** — `region` 은 줬는데 `frameId` 가 비면 ─────────────
@@ -1265,8 +1421,8 @@ export const check: RegressionCheck = {
 
     // 실제 native post 배선, execFile만 합성한다. kill 요청과 자식 종료를 구분한다.
     const req = createRequire(import.meta.url);
-    // 도우미 원문이 모듈 초기화 때 가장자리 빛 값(`GLOW`)을 박아 넣는다 — 빈 자리 대신 실제 값을 준다(⑤ 외형 확정).
-    const { GLOW } = await loadPluginModule<{ GLOW: unknown }>("../../../plugins/computer-use/src/indicator.ts");
+    // 도우미 원문이 모듈 초기화 때 가장자리 빛 값(`GLOW`)·단추 그림자 값(`SHADE`, 2026-11-30)을 박아 넣는다 — 빈 자리 대신 실제 값을 준다(⑤ 외형 확정).
+    const { GLOW, SHADE } = await loadPluginModule<{ GLOW: unknown; SHADE: unknown }>("../../../plugins/computer-use/src/indicator.ts");
     for (const platform of ["mac", "win"]) {
       const filename = new URL(`../../../plugins/computer-use/src/${platform}.ts`, import.meta.url);
       const source = await fs.readFile(filename, "utf8");
@@ -1281,7 +1437,7 @@ export const check: RegressionCheck = {
       };
       const exports: Rec = {};
       // `./indicator.js` — 표시 도우미 감시기(2026-11-24 ⑤ Windows 확대로 mac·win 둘 다 import). 이 검사는 발사 배선만 보므로 빈 자리로 둔다.
-      runInNewContext(js, { exports, require: (id: string) => id === "node:child_process" ? { execFile: mockExec } : id === "./control.js" ? { postTimeoutMs: () => 8000, keyDryEvents: () => [] } : id === "./observe.js" ? {} : id === "./indicator.js" ? { watchIndicatorChild: () => ({ stop: () => {} }), GLOW } : req(id), process, Buffer, console, setTimeout, clearTimeout });
+      runInNewContext(js, { exports, require: (id: string) => id === "node:child_process" ? { execFile: mockExec } : id === "./control.js" ? { postTimeoutMs: () => 8000, keyDryEvents: () => [], yieldEnv: () => "" } : id === "./observe.js" ? {} : id === "./indicator.js" ? { watchIndicatorChild: () => ({ stop: () => {} }), GLOW, SHADE } : req(id), process, Buffer, console, setTimeout, clearTimeout });
       const post = exports["post"] as (events: Rec[], signal?: AbortSignal) => Promise<Rec>;
       const before = new AbortController(); before.abort();
       const pre = post([{ t: "wait", ms: 100 }], before.signal);
@@ -1307,7 +1463,9 @@ export const check: RegressionCheck = {
     for (const trace of ["0", "1"]) {
       const exports: Rec = {};
       runInNewContext(ts.transpileModule(bridgeSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, {
-        exports, require: (id: string) => id === "../../worker-jobs.js" ? { asFiniteTimeoutMs: (n: number) => n } : req(id),
+        // 수명 신뢰 등록부(2026-11-30 §17)도 대체한다 — 이 검사의 서버는 등록부를 안 지나므로 실제와 같이 «신뢰 도구 없음».
+        exports, require: (id: string) => id === "../../worker-jobs.js" ? { asFiniteTimeoutMs: (n: number) => n, JOB_OWNING_TOOL_CALL_TIMEOUT_MS: () => Number.POSITIVE_INFINITY }
+          : id === "../../mcp-registry.js" ? { lifetimeToolsOf: () => new Set<string>() } : req(id),
         process: { env: { MCP_BRIDGE_TRACE: trace } }, console,
       });
       const adapt = exports["adaptSharedClaudeMcpServer"] as (config: unknown, name: string, timeout?: number, signal?: AbortSignal) => Promise<Bridge>;

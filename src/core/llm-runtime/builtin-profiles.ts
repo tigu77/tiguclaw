@@ -89,15 +89,16 @@ export const builtinPool = (cwd?: string): string[] => {
 export const builtinModelProfiles = (
   cwd?: string,
 ): Record<string, ModelProfile> => {
+  // 프로토타입 없는 맵 — 소비자가 이름으로 조회한다(`isSelectableProfile` 등 · `loadModelProfiles` 와 같은 이유, 2026-12-03).
+  const out: Record<string, ModelProfile> = Object.create(null) as Record<string, ModelProfile>;
   const pool = builtinPool(cwd);
-  if (pool.length === 0) return {};
+  if (pool.length === 0) return out;
   // 빌트인은 강도를 안 정한다 — 카탈로그 기본이 곧 벤더 설계값이다(오버라이드 0).
-  return {
-    [BUILTIN_PROFILE]: {
-      description: "빌트인 기본 — 모든 작업 · 인증된 provider 의 최신 모델로 자동 조립",
-      pool: pool.map((spec) => ({ spec })),
-    },
+  out[BUILTIN_PROFILE] = {
+    description: "빌트인 기본 — 모든 작업 · 인증된 provider 의 최신 모델로 자동 조립",
+    pool: pool.map((spec) => ({ spec })),
   };
+  return out;
 };
 
 /**

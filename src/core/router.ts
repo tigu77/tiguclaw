@@ -11,6 +11,7 @@ import type { IncomingMessage } from "../channels/types.js";
 import type { SteeringChannel } from "./steering.js";
 import {
   clearSessionModelOverride,
+  isHumanSessionKey,
   setSessionChannelMeta,
   SESSION_STORAGE_CHANNEL,
 } from "../store/sessions.js";
@@ -163,6 +164,9 @@ export const route = async (
       // 세션-정체성 저장 채널(canonical) — 정규화 시에만 실어보냄. 미지정 → 어댑터가
       // channel 폴백(회귀 0). 어댑터의 getSession/loadThreadHistory/saveSession 등이 이 값을 봄.
       ...(normalize ? { sessionChannel } : {}),
+      // 이 턴의 모델 선택을 읽은 좌표(위 `resolveSessionModelSelection` 과 같은 키) — 정규화된 사람의 대화일 때만(2026-12-03, `model_profile`).
+      //  엔드포인트(일회 nonce 좌표)·정규화 안 된 턴은 싣지 않는다 — 거기 쓴 선택은 다음 턴·대시보드가 읽지 않는다.
+      ...(normalize && isHumanSessionKey(sessionId) ? { modelSelection: { channel: sessionChannel, sessionId } } : {}),
       // 배달 좌표 캡처 — notifyDestFromCoords 가 세션 id 파싱 대신 우선 사용(§D3).
       ...(channelAddress !== undefined ? { channelAddress } : {}),
       attachments: msg.attachments,
@@ -236,11 +240,12 @@ export const route = async (
   // override 가 런타임에 거부되어 폴백한 경우 — 깨진 override 를 DB 에서 제거해
   // 다음 turn 정상화 (매 turn 경고 반복 방지). DB 쓰기는 router 경유(facade 는 순수).
   // 사용자가 다시 `/model` 로 지정하기 전까지는 env 풀(기본)로 동작.
-  if (out.modelOverrideRejected !== undefined) {
-    clearSessionModelOverride(sessionChannel, sessionId);
+  // ★턴 시작 때 읽은 그 값일 때만 지운다(2026-12-04) — 이 턴 안에서 비서가 `model_profile use_model` 로(또는 사용자가 `/model` 로) 새로 지정한 값은 남긴다.
+  if (out.modelOverrideRejected !== undefined && overrideRaw !== null) {
+    const cleared = clearSessionModelOverride(sessionChannel, sessionId, overrideRaw);
     console.warn(
       `route: model override '${out.modelOverrideRejected.requested}' rejected → ` +
-        `cleared (fell back to '${out.modelOverrideRejected.fellBackTo}') ` +
+        `${cleared ? "cleared" : "kept (changed during the turn)"} (fell back to '${out.modelOverrideRejected.fellBackTo}') ` +
         `channel=${msg.channel} session=${sessionId}`,
     );
   }

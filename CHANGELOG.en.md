@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.90.0] - 2026-12-04
+
+### Added
+- The assistant has a new `model_profile` tool for model selection. It keeps changing the profile or model for this conversation only separate from editing settings such as the default profile or a model in a profile, and its results say which one happened. It also shows the model this conversation is set to use and your profiles; this reflects your settings and may differ from the model that actually answered.
+
+### Changed
+- You can now pick any color for the computer-use screen-control indicator instead of one of seven fixed colors. In the plugin settings on the dashboard, click the current color to choose one; while you choose, a preview shaped like the stop button shows that color. Click Save to keep it, Cancel to return to the saved color, or Default to go back to orange. Colors you chose before stay the same.
+- The descriptions of the `look` and `do` tools, which view and control the screen, now tell the assistant to first look for a way to reach the goal without the screen, such as a dedicated tool, API, or CLI, and to use the screen only when there's no alternative.
+- The assistant's guidelines on edit approval and backups have changed. They tell it not to ask again for edits within the scope you requested or approved, and to check that part first when a risk the approval didn't cover comes up, such as changing files outside that scope or losing unrelated changes of yours. They call for a backup before editing only when existing means such as git can't restore the current state, and treat a code-review `--fix` request as approval for those fixes.
+- When you change the default model profile on the dashboard while a project setting overrides it, nothing is changed and you're told why.
+
+### Fixed
+- On the dashboard's plugin screen, actions such as saving a setting, turning a plugin on or off, or showing a widget on the home screen were shown as done even when they failed, if the server's error response wasn't JSON or didn't say whether the action succeeded.
+- The screen-control indicator guidance given to the assistant described the indicator as orange. It now refers to the indicator color you set.
+
 ## [0.89.0] - 2026-12-01
 
 ### Added
@@ -1407,7 +1422,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries before 0.40.0 are available in Korean only — see [CHANGELOG.ko.md](CHANGELOG.ko.md).
 
-[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.89.0...HEAD
+[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.90.0...HEAD
+[0.90.0]: https://github.com/tigu77/tiguclaw/compare/v0.89.0...v0.90.0
 [0.89.0]: https://github.com/tigu77/tiguclaw/compare/v0.88.1...v0.89.0
 [0.88.1]: https://github.com/tigu77/tiguclaw/compare/v0.88.0...v0.88.1
 [0.88.0]: https://github.com/tigu77/tiguclaw/compare/v0.87.0...v0.88.0

@@ -10,12 +10,16 @@
  *  ④ **런타임은 자기 몫만 본다** — 선언에 없는 키는 파일에 남아 있어도 안 흘러든다.
  *  ⑤ ★**화면이 행을 손으로 짓지 않는다** — `view-plugins.js` 에 플러그인 이름이 없어야
  *     플러그인이 늘어도 그 파일을 안 고친다([[feedback_hand_maintained_lists]]).
+ *  ⑥ **동작 결과 토스트 = 실제 성공**(2026-12-04) — 화면의 `pluginAction` 과 홈 위젯 스위치 처리기를 그대로 꺼내 응답 여러 모양으로 부른다.
+ *     «완료» 는 HTTP 성공 + 본문 `ok:true` 일 때만이다 — 비 JSON·`ok` 없는 오류(프록시 502 등)를 «완료» 로 띄우면 실패한 변경을 성공이라 말한다.
  *
- * 등급: ①~④는 **동작**(순수 함수·파일을 실제로 쓴다), ⑤는 소스 대조.
+ * 등급: ①~④·⑥은 **동작**(순수 함수·파일·화면 함수를 실제로 실행), ⑤는 소스 대조.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+import ts from "typescript";
 import { getPaths } from "../../core/paths.js";
 import {
   effectiveSettings,
@@ -40,7 +44,7 @@ export const check: RegressionCheck = {
     const v = readSettingsSpec([
       { key: "units", type: "enum", values: ["c", "f"], default: "c" },
       { key: "apiKey", type: "secret" },
-      { key: "nope", type: "color" }, // 화면이 못 그린다
+      { key: "nope", type: "date" }, // 화면이 못 그린다(`color` 는 2026-12-01 부터 그린다)
       { key: "units", type: "string" }, // 중복
       { key: "9bad", type: "string" }, // 이름 규칙 위반
       { key: "n", type: "number", default: "셋" }, // default 타입 불일치
@@ -60,8 +64,8 @@ export const check: RegressionCheck = {
     out.push(
       assert(
         "★모르는 type 을 거부하고 **아는 것을 말해준다**(집행·묘사 못 하는 선언은 안 받는다 — `readNeeds` 와 같은 규범)",
-        v.problems.some((p) => p.includes("color") && p.includes("아는 것은")),
-        v.problems.find((p) => p.includes("color")) ?? "없음",
+        v.problems.some((p) => p.includes("date") && p.includes("아는 것은") && p.includes("color")),
+        v.problems.find((p) => p.includes("date")) ?? "없음",
       ),
     );
     out.push(
@@ -207,6 +211,92 @@ export const check: RegressionCheck = {
       // 검사가 만든 것은 검사가 치운다(격리 홈이라 지워도 안전).
       writeFileSync(path.join(dir, "settings.json"), "{}\n", "utf8");
     }
+    // ── ⑥ 동작 결과 토스트 = 실제 성공 판정 (동작 — 화면 코드의 그 함수를 꺼내 실행) ──────────
+    //  `pluginAction`(설정 저장·켜기·끄기·설치·제거)과 홈 위젯 스위치 — 둘 다 «HTTP 성공 + 본문 `ok:true`» 일 때만 «완료».
+    {
+      const sf = ts.createSourceFile("view-plugins.js", view, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+      let init: string | undefined;
+      let widgetClick: string | undefined;
+      const visit = (n: ts.Node): void => {
+        if (init === undefined && ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === "pluginAction" && n.initializer)
+          init = n.initializer.getText(sf);
+        if (
+          widgetClick === undefined && ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) &&
+          n.expression.name.text === "addEventListener" && n.expression.expression.getText(sf) === "tg" &&
+          n.arguments.length === 2 && ts.isStringLiteral(n.arguments[0]!) && n.arguments[0]!.text === "click"
+        )
+          widgetClick = n.arguments[1]!.getText(sf);
+        ts.forEachChild(n, visit);
+      };
+      visit(sf);
+      type Res = { ok: boolean; json: () => Promise<unknown> };
+      const body = (status: number, b: unknown): Res => ({ ok: status >= 200 && status < 300, json: async () => b });
+      const notJson = (status: number): Res => ({ ok: status >= 200 && status < 300, json: async () => { throw new SyntaxError("Unexpected token <"); } });
+      const cases: Array<{ label: string; action: string; fetch: () => Promise<Res>; want: boolean }> = [
+        { label: "저장 200 ok:true", action: "set-setting", fetch: async () => body(200, { ok: true }), want: true },
+        { label: "저장 200 ok:true+restart", action: "set-setting", fetch: async () => body(200, { ok: true, restartNeeded: true }), want: true },
+        { label: "켜기 200 ok:true", action: "enable", fetch: async () => body(200, { ok: true }), want: true },
+        { label: "저장 400 ok:false+key", action: "set-setting", fetch: async () => body(400, { ok: false, reason: "x", reasonKey: "plugins.reason.badValueType" }), want: false },
+        { label: "저장 400 ok 없음", action: "set-setting", fetch: async () => body(400, { error: "name required" }), want: false },
+        { label: "끄기 502 ok 없음(프록시)", action: "disable", fetch: async () => body(502, { error: "bridge unreachable" }), want: false },
+        { label: "제거 500 비 JSON", action: "remove", fetch: async () => notJson(500), want: false },
+        { label: "저장 200 ok 없음", action: "set-setting", fetch: async () => body(200, {}), want: false },
+        { label: "설치 500 + ok:true 충돌", action: "install", fetch: async () => body(500, { ok: true }), want: false },
+        { label: "저장 전송 실패", action: "set-setting", fetch: async () => { throw new Error("offline"); }, want: false },
+      ];
+      const seen: string[] = [];
+      let allMatch = init !== undefined;
+      for (const c of cases) {
+        if (init === undefined) break;
+        const kinds: string[] = [];
+        const fn = vm.runInNewContext(`(${init})`, {
+          pluginsState: { busy: "" }, renderPluginsView: () => {}, fetchPlugins: async () => true, needsText: () => "",
+          i18n: (k: string) => k, showToast: (_m: string, kind: string) => kinds.push(kind), fetch: c.fetch, JSON,
+        }) as (a: string, n: string, e?: unknown) => Promise<boolean>;
+        const got = await fn(c.action, "computer-use", c.action === "set-setting" ? { key: "indicatorColor", value: "#123456" } : undefined);
+        const ok = got === c.want && kinds.length === 1 && kinds[0] === (c.want ? "good" : "bad");
+        if (!ok) allMatch = false;
+        seen.push(`${c.label}: 반환=${String(got)} 토스트=${kinds.join("+") || "없음"}${ok ? "" : " ★"}`);
+      }
+      out.push(
+        assert(
+          "★⑥ 플러그인 동작 결과 토스트가 실제 성공과 같다 — HTTP 성공이면서 본문 `ok:true` 일 때만 «완료»(good)·반환 true, 거절·`ok` 없는 응답·비 JSON·HTTP 실패와 본문 충돌·전송 실패는 실패(bad)·반환 false(설정 저장 밖 동작 포함)",
+          allMatch,
+          init === undefined ? "★pluginAction 선언을 못 찾음" : seen.join(" · "),
+        ),
+      );
+      const wcases: Array<{ label: string; fetch: () => Promise<Res>; want: boolean }> = [
+        { label: "200 ok:true", fetch: async () => body(200, { ok: true }), want: true },
+        { label: "200 ok:false", fetch: async () => body(200, { ok: false, error: "x" }), want: false },
+        { label: "502 ok 없음(프록시)", fetch: async () => body(502, { error: "bridge unreachable" }), want: false },
+        { label: "503 비 JSON", fetch: async () => notJson(503), want: false },
+        { label: "500 + ok:true 충돌", fetch: async () => body(500, { ok: true }), want: false },
+        { label: "전송 실패", fetch: async () => { throw new Error("offline"); }, want: false },
+      ];
+      const wseen: string[] = [];
+      let wMatch = widgetClick !== undefined;
+      for (const c of wcases) {
+        if (widgetClick === undefined) break;
+        const kinds: string[] = [];
+        const tg = { disabled: false };
+        const click = vm.runInNewContext(`(${widgetClick})`, {
+          tg, w: { type: "running-work/live", onHome: false }, renderPluginsView: () => {}, fetchPlugins: async () => true,
+          i18n: (k: string) => k, showToast: (_m: string, kind: string) => kinds.push(kind), fetch: c.fetch, JSON,
+        }) as () => Promise<void>;
+        await click();
+        const ok = kinds.length === 1 && kinds[0] === (c.want ? "good" : "bad") && tg.disabled === false;
+        if (!ok) wMatch = false;
+        wseen.push(`${c.label}: 토스트=${kinds.join("+") || "없음"}${ok ? "" : " ★"}`);
+      }
+      out.push(
+        assert(
+          "★⑥b 홈 위젯 스위치도 같은 판정 — HTTP 성공이면서 본문 `ok:true` 일 때만 «완료», 프록시 502 `{error}`·비 JSON·충돌·전송 실패는 실패",
+          wMatch,
+          widgetClick === undefined ? "★위젯 스위치 클릭 처리기를 못 찾음" : wseen.join(" · "),
+        ),
+      );
+    }
+
     return out;
   },
 };

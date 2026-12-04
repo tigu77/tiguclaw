@@ -12,16 +12,16 @@
  */
 import { setDashboardTitle, setLocale, setTheme } from "../../src/core/settings.js";
 import { listOutboundChannels } from "../../src/core/channel-outbound.js";
-import { isSelectableProfile, resolveModelProfiles, setResolvedProfileColor } from "../../src/core/llm-runtime/builtin-profiles.js";
+import { resolveModelProfiles, setResolvedProfileColor } from "../../src/core/llm-runtime/builtin-profiles.js";
 import { writeJson } from "../../src/core/net/write-json.js";
 import { readSuggestionSettings } from "../../src/core/next-message-suggestion.js";
 import { collectInventory, isCoreModule, isSelfReferentialModule } from "../../src/core/plugins/inventory.js";
 import { collectModules } from "../../src/core/plugins/providers.js";
-import { setDefaultProfile, readEgressChannels, setEgressChannels, setModuleDisabled, setSuggestionEnabled, setMemoryIndexCapBytes, isMemoryIndexCapValue, readMemoryIndexCapBytes, MEMORY_INDEX_CAP_MIN, MEMORY_INDEX_CAP_MAX, loadLimitResumeEnabled, setLimitResumeEnabled, loadNotifyOwnerEnabled, setNotifyOwnerEnabled } from "../../src/core/settings.js";
+import { readEgressChannels, setEgressChannels, setModuleDisabled, setSuggestionEnabled, setMemoryIndexCapBytes, isMemoryIndexCapValue, readMemoryIndexCapBytes, MEMORY_INDEX_CAP_MIN, MEMORY_INDEX_CAP_MAX, loadLimitResumeEnabled, setLimitResumeEnabled, loadNotifyOwnerEnabled, setNotifyOwnerEnabled } from "../../src/core/settings.js";
 import { MEMORY_INDEX_CAP_BYTES } from "../../src/core/prompt-assembly.js";
 import { resolveSessionId } from "../../src/core/threadkey.js";
 import { SESSION_STORAGE_CHANNEL } from "../../src/store/sessions.js";
-import { applySessionModelProfile, listSessionModelProfiles, UnknownSessionModelProfile } from "../../src/core/session-model-selection.js";
+import { applyDefaultModelProfile, applySessionModelProfile, listSessionModelProfiles, UnknownSessionModelProfile } from "../../src/core/session-model-selection.js";
 import { readJsonBody, bodyErrorStatus, writeInternalError } from "./http-body.js";
 import type { RouteCtx } from "./route-ctx.js";
 import { translate } from "../../src/core/i18n.js";
@@ -55,16 +55,19 @@ export const handleSetDefaultProfile = async (ctx: RouteCtx): Promise<void> => {
     writeJson(res, 400, { error: "name required" });
     return;
   }
-  if (!isSelectableProfile(name)) {
-    writeJson(res, 400, {
-      error: translate("srv.settings.noProfile", { name }),
-      available: Object.keys(resolveModelProfiles().profiles),
-    });
-    return;
-  }
+  // 판정·쓰기는 비서 도구(`model_profile`)와 같은 한 함수(2026-12-03) — 존재 검사 + 프로젝트 층이 덮으면 효과 없는 쓰기를 거절.
   try {
-    setDefaultProfile(name);
-    writeJson(res, 200, { ok: true, default: name });
+    const r = applyDefaultModelProfile(name);
+    if (r.ok) {
+      writeJson(res, 200, { ok: true, default: name });
+    } else if (r.reason === "unknown") {
+      writeJson(res, 400, {
+        error: translate("srv.settings.noProfile", { name }),
+        available: Object.keys(resolveModelProfiles().profiles),
+      });
+    } else {
+      writeJson(res, 400, { error: translate("srv.settings.defaultOverridden", { path: r.path }) });
+    }
   } catch (e) {
     writeSettingsFailure(ctx, e);
   }

@@ -53,19 +53,21 @@ export const envValue = (name: string): string | undefined => {
 export const KEYLESS_API_KEY = "not-needed";
 
 // 하드코딩 4종 상수 테이블(호출마다 새 객체 — 호출자가 고쳐도 테이블이 안 바뀐다).
-export const PROVIDER_REGISTRY: Record<string, () => ProviderConn> = {
-  openai: () => ({ adapter: "openai", apiKeyEnv: "OPENAI_API_KEY" }),
-  google: () => ({
+// ★프로토타입 없는 표 (2026-12-03) — `resolveProviderConn` 이 사용자 provider 이름으로 조회한다. 일반 객체면 사용자가 등록한
+//  `constructor` 를 상속된 `Object` 생성자 팩터리로 오인해 그 설정의 `baseURL`·키 변수를 버렸다.
+export const PROVIDER_REGISTRY: Record<string, () => ProviderConn> = Object.assign(Object.create(null) as Record<string, () => ProviderConn>, {
+  openai: (): ProviderConn => ({ adapter: "openai", apiKeyEnv: "OPENAI_API_KEY" }),
+  google: (): ProviderConn => ({
     adapter: "openai",
     baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/",
     apiKeyEnv: "GOOGLE_GENERATIVE_AI_API_KEY",
   }),
-  anthropic: () => ({ adapter: "claude", apiKeyEnv: "ANTHROPIC_API_KEY" }),
-  codex: () => ({
+  anthropic: (): ProviderConn => ({ adapter: "claude", apiKeyEnv: "ANTHROPIC_API_KEY" }),
+  codex: (): ProviderConn => ({
     adapter: "codex-oauth",
     apiKeyEnv: "OPENAI_CODEX_OAUTH_TOKEN",
   }),
-};
+});
 
 // known adapter 판정 — RegionAAdapter union 의 런타임 미러(exhaustive record 로 컴파일 타임
 // 강제: union 에 멤버가 추가되면 여기서 타입 에러가 나 갱신을 잊지 못한다). ★index.ts 에도 같은

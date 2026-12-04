@@ -132,42 +132,48 @@ export const watchIndicatorChild = (
 export const GLOW = { width: 58, alpha: 0.71, falloff: 2.1, rgb: [255, 153, 43] } as const;
 
 /**
- * **조작 표시 색** — 플러그인 설정 `indicatorColor`(매니페스트 `enum` · 2026-11-30 정태님 «플러그인에 색설정도 넣자»).
+ * **조작 표시 색** — 플러그인 설정 `indicatorColor`(매니페스트 `color` = `#rrggbb` · 2026-11-30 정태님 «플러그인에 색설정도 넣자» →
+ *  2026-12-01 «7색 프리셋 없이 현재 색을 보여주고 눌러 원하는 색 선택»).
  *
- * ★한 색이 표시 전부에 간다: `tint` = 중지 단추(조작/대기 문구 캡슐)·포인터 고리, `glow` = 가장자리 빛(같은 계열을 밝게). 글자는 언제나 흰 굵은 글씨.
+ * ★고른 색 하나가 표시 전부에 간다: `tint` = 중지 단추(조작/대기 문구 캡슐)·포인터 고리 = **고른 색 그대로**, `glow` = 가장자리 빛.
+ *  글자는 언제나 흰 굵은 글씨 · 단추 바깥 그림자도 그대로(`SHADE`). 아주 밝은 색이면 흰 글자가 흐려질 수 있다 — 글자색을 바꾸지 않고,
+ *  고를 때 대시보드가 흰 글자의 단추를 미리 보여준다(사용자가 판단한다).
+ * ★빛: 예전 일곱 색(`PRESET_GLOW` — 단추 색이 그 값이면)은 **원래의 빛 색 그대로**, 그 밖의 색은 고른 색 그대로.
+ *  예전에 저장한 이름(`"blue"` 등)은 코어가 매니페스트 `aliases` 로 원래 단추 색(`#0066cc`)으로 읽어 준다 — 그래서 여기는 `#rrggbb` 만 본다.
  * ★기본은 **주황 — 지금 그대로**다. 주황이면 도우미에 색을 넘기지 않아(빈 값) 두 도우미가 기존 내장값으로 그린다(바이트 그대로 · `GLOW`·맥 `TINT`·Windows `tint`).
- * ★다른 색은 흰 글씨 대비 4.5:1 이상만 둔다(WCAG AA — 단추 글자가 읽혀야 중지가 보인다, 회귀가 잰다). 맥 단추는 알파 0.9 라 **가장 밝은 배경(흰색)에 합성한 픽셀**로 잰다
- *  (Windows 단추는 불투명 — 그보다 진하다). 주황(기본·2.3:1)은 기존 디자인 보존.
- * ★목록 밖 값(손으로 고친 설정 파일·옛 값)은 주황 — `indicatorColorOf`. 도우미도 받은 `r,g,b` 를 다시 엄격히 읽는다(틀리면 내장 주황).
+ * ★`#rrggbb` 가 아닌 값(손으로 고친 값·없음)은 주황 — `indicatorColorOf`. 도우미도 받은 `r,g,b` 를 다시 엄격히 읽는다(틀리면 내장 주황).
  */
 export type Rgb = readonly [number, number, number];
-export const INDICATOR_COLORS: Readonly<Record<string, { readonly tint: Rgb; readonly glow: Rgb }>> = {
-  orange: { tint: [255, 140, 0], glow: GLOW.rgb },
-  blue: { tint: [0, 102, 204], glow: [64, 156, 255] },
-  green: { tint: [0, 112, 56], glow: [52, 199, 89] },
-  teal: { tint: [0, 108, 108], glow: [48, 176, 199] },
-  purple: { tint: [128, 64, 192], glow: [175, 82, 222] },
-  pink: { tint: [199, 21, 133], glow: [255, 55, 95] },
-  red: { tint: [204, 0, 0], glow: [255, 69, 58] },
+export const DEFAULT_INDICATOR_COLOR = "#ff8c00";
+/** 예전 일곱 색의 단추 색(`#rrggbb`) → 원래 빛 색. 이름 → 단추 색은 매니페스트 `aliases` 가 정본이다(회귀가 둘이 같은 일곱인지 본다). */
+export const PRESET_GLOW: Readonly<Record<string, Rgb>> = {
+  "#ff8c00": GLOW.rgb, // 주황(기본)
+  "#0066cc": [64, 156, 255], // 파랑
+  "#007038": [52, 199, 89], // 초록
+  "#006c6c": [48, 176, 199], // 청록
+  "#8040c0": [175, 82, 222], // 보라
+  "#c71585": [255, 55, 95], // 분홍
+  "#cc0000": [255, 69, 58], // 빨강
 };
-export const DEFAULT_INDICATOR_COLOR = "orange";
 export interface IndicatorColor {
-  readonly name: string;
+  /** `#rrggbb`(소문자) — 단추 색. */
+  readonly hex: string;
   readonly tint: Rgb;
   readonly glow: Rgb;
 }
-/** 설정 값 → 색(모르는 값·없음 = 기본 주황). 판정 한 곳. */
+const HEX_RE = /^#[0-9a-f]{6}$/i;
+/** 설정 값 → 색(`#rrggbb` 아닌 값·없음 = 기본 주황). 판정 한 곳. */
 export const indicatorColorOf = (v: unknown): IndicatorColor => {
-  const name = typeof v === "string" && Object.hasOwn(INDICATOR_COLORS, v) ? v : DEFAULT_INDICATOR_COLOR;
-  const c = INDICATOR_COLORS[name] as { tint: Rgb; glow: Rgb };
-  return { name, tint: c.tint, glow: c.glow };
+  const hex = typeof v === "string" && HEX_RE.test(v) ? v.toLowerCase() : DEFAULT_INDICATOR_COLOR;
+  const tint: Rgb = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as unknown as Rgb;
+  return { hex, tint, glow: Object.hasOwn(PRESET_GLOW, hex) ? (PRESET_GLOW[hex] as Rgb) : tint };
 };
 /**
  * 도우미에 넘길 색 env — `TIGUCLAW_INDICATOR_TINT`·`TIGUCLAW_INDICATOR_GLOW` = `"r,g,b"`. 기본(주황)·없음이면 **빈 값**(도우미가 내장값 — 지금과 같다).
  * ★언제나 명시한다 — 바깥 env 에 남은 값이 새지 않게(`TIGUCLAW_YIELD` 와 같은 규율).
  */
 export const indicatorColorEnv = (c: IndicatorColor | undefined): { TIGUCLAW_INDICATOR_TINT: string; TIGUCLAW_INDICATOR_GLOW: string } =>
-  c === undefined || c.name === DEFAULT_INDICATOR_COLOR
+  c === undefined || c.hex === DEFAULT_INDICATOR_COLOR
     ? { TIGUCLAW_INDICATOR_TINT: "", TIGUCLAW_INDICATOR_GLOW: "" }
     : { TIGUCLAW_INDICATOR_TINT: c.tint.join(","), TIGUCLAW_INDICATOR_GLOW: c.glow.join(",") };
 

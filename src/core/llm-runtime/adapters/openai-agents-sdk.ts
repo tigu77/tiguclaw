@@ -786,7 +786,7 @@ export const runOpenAi = async (
   if (!toolsNone && reaches("model-settings", turnKind)) {
     mcpServers.push(
       await adaptClaudeMcpServer(
-        createModelSettingsMcpServer(input.cwd ?? process.cwd()),
+        createModelSettingsMcpServer(input.cwd ?? process.cwd(), input.modelSelection),
         "model-settings",
       ),
     );

@@ -271,12 +271,13 @@ export interface ModelSpec {
 // 사용자 정의 provider(settings.json models.providers, 2026-07-18)는 이 맵에 없고
 // parseModelSpec 이 loadModelProviders 폴백으로 adapter 를 해석한다(config-driven 개방).
 // principle-check: 하드코딩 4종 authoritative — 사용자는 새 이름만 추가(override 불가).
-const PROVIDER_TO_ADAPTER: Record<string, RegionAAdapter> = {
+// 프로토타입 없는 표 — 사용자 입력 provider 이름으로 조회한다(`constructor:m` 이 상속 속성을 어댑터로 받던 것, 2026-12-03).
+const PROVIDER_TO_ADAPTER: Record<string, RegionAAdapter> = Object.assign(Object.create(null) as Record<string, RegionAAdapter>, {
   anthropic: "claude",
   codex: "codex-oauth",
   openai: "openai",
   google: "openai",
-};
+} satisfies Record<string, RegionAAdapter>);
 
 // known adapter 판정 — RegionAAdapter union 의 런타임 미러(exhaustive record 로 union 변경 시
 // 컴파일 에러). ★provider-registry.ts 에도 같은 record 가 있으나 provider-registry→index 는

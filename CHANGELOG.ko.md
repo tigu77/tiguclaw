@@ -8,6 +8,21 @@
 
 ## [Unreleased]
 
+## [0.90.0] - 2026-12-04
+
+### 추가
+- 비서가 모델 선택을 다루는 `model_profile` 도구가 추가되었습니다. 이 대화에서만 쓸 프로필·모델을 바꾸는 것과 기본 프로필이나 프로필 안의 모델 같은 설정을 고치는 것을 구분해 처리하고, 결과에도 어느 쪽인지 표시합니다. 이 대화에 설정된 모델과 프로필 목록도 보여 주며, 이는 설정 기준이라 실제로 응답한 모델과 다를 수 있습니다.
+
+### 변경
+- computer-use 조작 표시 색을 정해진 일곱 가지가 아닌 원하는 색으로 고를 수 있습니다. 대시보드 플러그인 설정에서 지금 색을 눌러 색을 고르면, 고르는 동안 중지 단추 모양의 미리보기가 그 색으로 바뀝니다. «저장» 을 눌러야 저장되고, «취소» 를 누르면 저장된 색으로, «기본값» 을 누르면 주황으로 돌아갑니다. 전에 고른 색은 그대로 유지됩니다.
+- 화면을 보는 `look` 과 화면을 조작하는 `do` 도구의 설명이, 목적을 이룰 전용 도구·API·CLI 같은 화면 밖 방법을 먼저 찾고 화면은 대안이 없을 때만 쓰도록 안내합니다.
+- 파일 편집 승인과 백업에 관한 비서 지침이 바뀌었습니다. 요청하거나 승인한 범위 안의 편집은 다시 묻지 않고, 범위 밖 파일을 바꾸거나 요청과 관계없는 사용자 변경을 잃을 위험처럼 승인에 없던 위험이 생기면 그 부분을 확인하도록 안내합니다. 편집 전 백업은 git 같은 기존 수단으로 지금 상태를 되돌릴 수 없을 때만 만들도록 하고, 코드 검토 스킬의 `--fix` 요청은 그 수정에 대한 승인으로 봅니다.
+- 대시보드에서 기본 모델 프로필을 바꿀 때 프로젝트 설정이 기본 프로필을 덮고 있으면, 아무것도 바꾸지 않고 그 사실을 알립니다.
+
+### 수정
+- 대시보드 플러그인 화면에서 서버의 오류 응답이 JSON 이 아니거나 성공 여부를 담고 있지 않으면, 설정 저장·켜기·끄기나 홈 위젯 표시 전환이 실패했는데도 «완료» 로 표시되던 문제를 수정했습니다.
+- 비서에게 주는 조작 표시 안내가 표시 색을 주황으로 설명하던 문제를 수정했습니다. 이제 설정한 조작 표시 색이라고 안내합니다.
+
 ## [0.89.0] - 2026-12-01
 
 ### 추가
@@ -2957,7 +2972,8 @@ First public release.
 - **HTTP bridge** — call the assistant from other local apps; data-driven custom endpoints and commands.
 - **Bilingual README** (English + 한국어) with step-by-step key/token guides and an uninstall guide.
 
-[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.89.0...HEAD
+[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.90.0...HEAD
+[0.90.0]: https://github.com/tigu77/tiguclaw/compare/v0.89.0...v0.90.0
 [0.89.0]: https://github.com/tigu77/tiguclaw/compare/v0.88.1...v0.89.0
 [0.88.1]: https://github.com/tigu77/tiguclaw/compare/v0.88.0...v0.88.1
 [0.88.0]: https://github.com/tigu77/tiguclaw/compare/v0.87.0...v0.88.0

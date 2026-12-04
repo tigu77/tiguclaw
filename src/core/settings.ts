@@ -19,7 +19,8 @@
  *  `provider:model` 문자열만 참조.
  */
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import path from "node:path";
 import { readSettingsRootForWrite, writeSettingsRootAtomic } from "./settings-file.js";
 import { getEventBus } from "./eventbus.js";
 import { getPaths, projectScope, projectScopeLegacy } from "./paths.js";
@@ -196,20 +197,117 @@ export interface SettingsLayer {
  *  필요로 해 신설. `loadSettingsLayers` 는 이 함수의 `.settings` 투영(단일 파서 유지 —
  *  중복 readOne 0).
  */
+/** 읽는 순서 그대로의 설정 파일 경로(뒤가 이긴다) — 로더와 «홈을 덮는 층» 판정이 같은 순서를 쓴다. */
+const settingsSources = (cwd: string): { scope: "home" | "project"; path: string }[] => [
+  { scope: "home", path: getPaths().settings },
+  { scope: "project", path: projectScope(cwd).settings },
+  { scope: "project", path: projectScopeLegacy(cwd).settings },
+];
+
 export const loadSettingsLayersWithSource = (
   cwd: string = process.cwd(),
 ): SettingsLayer[] => {
-  const sources: { scope: "home" | "project"; path: string }[] = [
-    { scope: "home", path: getPaths().settings },
-    { scope: "project", path: projectScope(cwd).settings },
-    { scope: "project", path: projectScopeLegacy(cwd).settings },
-  ];
   const layers: SettingsLayer[] = [];
-  for (const { scope, path } of sources) {
+  for (const { scope, path } of settingsSources(cwd)) {
     const settings = readOne(path);
     if (settings !== undefined) layers.push({ scope, path, settings });
   }
   return layers;
+};
+
+/**
+ * **프로필 컨테이너의 (이름, 원본 값) — 병합기와 같은 순회** (2026-12-03). `loadModelProfiles` 가 이것으로 읽고, 출처·쓰기 가드·풀 쓰기도
+ * 이것으로 읽는다(같은 규칙을 여러 자리에서 흉내 내지 않으려고 — 배열 컨테이너·비열거 키(`length`)·상속 속성이 다 같은 답).
+ */
+export const profileEntries = (container: unknown): Array<[string, unknown]> =>
+  container !== null && typeof container === "object" ? Object.entries(container as Record<string, unknown>) : [];
+
+/**
+ * **저장이 실제로 쓰는 자리** — 부모 폴더의 실경로 + 파일 이름. 마지막 요소(파일 자체의 심볼릭 링크)는 따라가지 않는다:
+ * 원자 저장(`writeSettingsRootAtomic` — 임시 파일 → `rename`)은 링크 대상을 고치지 않고 **그 이름의 링크를 일반 파일로 바꾼다**(구현 R4).
+ * 폴더 링크(macOS `/var` → `/private/var`)는 같게 본다 · 파일이 아직 없어도 된다.
+ * ★**자리가 없으면 undefined** — 부모 폴더를 운영체제가 풀 수 없거나(없는 폴더를 지나는 `..` 등) 끝이 구분자(폴더여야 하는 경로)면
+ *  그 경로로는 파일을 읽을 수 없다. 글자 정규화로 «같은 자리» 를 만들어 내지 않는다(구현 R8).
+ */
+const writePlaceOf = (p: string): string | undefined => {
+  if (p.endsWith("/") || p.endsWith(path.sep)) return undefined;
+  try {
+    // ★`.native` — JS 판 `realpathSync` 는 `..` 를 먼저 글자로 지운다(실측: `h/jump/..` → `h`, native → 링크 대상의 부모).
+    const parent = realpathSync.native(path.dirname(p));
+    // 부모가 **폴더**여야 그 안의 파일이다 — `홈/settings.json/.` 처럼 부모가 파일이면 읽을 수 없는 경로다(구현 R9).
+    if (!statSync(parent).isDirectory()) return undefined;
+    return path.join(parent, path.basename(p));
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * **이 층 경로가 홈에 쓴 파일을 읽는가 — 방향이 있다**(구현 R5): 홈은 «쓰는 자리»(`writePlaceOf` — 원자 저장은 그 이름을 교체한다),
+ * 다른 층은 «나중에 읽는 자리»(링크를 끝까지 따라간 실경로 · 파일이 아직 없으면 쓰는 자리와 같은 규칙). 그래서
+ * 홈 파일이 프로젝트 파일을 가리키는 링크면 아니고(쓰면 링크가 끊긴다), 프로젝트 파일이 홈 파일을 가리키는 링크면 맞다(새 홈을 읽는다).
+ */
+export const readsHomeFile = (layerPath: string, home: string): boolean => {
+  // 링크를 **한 단계씩** 따라가다 홈의 쓰기 자리에 닿으면 «홈을 읽는다» — 그 홈이 링크이거나 아직 없어도(구현 R6). 최종 실경로만 비교하면
+  //  «프로젝트 → 홈 → 다른 파일» 이나 «아직 없는 홈을 가리키는 링크» 를 놓친다.
+  // ★링크 대상은 **글자로 정규화하지 않고** 이어 붙인다 — `a/jump/../x` 의 `..` 는 파일시스템이 `jump` 를 먼저 따라간 뒤 적용한다(구현 R7-1).
+  //  자리 비교는 `writePlaceOf`(부모 폴더 실경로)가 그 순서로 푼다. 상한은 **따라가는 횟수** 40 — 마지막에 도착한 자리도 비교한다(R7-2).
+  // 홈 폴더가 없으면(아직 만들지 않은 홈) 정규화 경로로 — 홈은 쓰기 때 만들어진다.
+  const homePlace = writePlaceOf(home) ?? path.resolve(home);
+  let p = layerPath;
+  for (let follows = 0; ; follows += 1) {
+    const here = writePlaceOf(p);
+    if (here === undefined) return false; // 읽을 수 없는 경로 — 홈을 다시 읽는 층이 아니다(R8)
+    if (here === homePlace) return true;
+    if (follows >= 40) return false;
+    let st;
+    try {
+      st = lstatSync(p);
+    } catch {
+      return false;
+    }
+    if (!st.isSymbolicLink()) return false;
+    const target = readlinkSync(p);
+    p = path.isAbsolute(target) ? target : `${path.dirname(p)}${path.sep}${target}`;
+  }
+};
+
+/**
+ * **홈을 실제로 덮는 프로젝트 층** — 홈과 **다른 파일**인 프로젝트 층만 (2026-12-03, `model_profile` 구현 R1-1).
+ * ★데몬 cwd 가 홈이면 레거시 프로젝트 경로(`<cwd>/settings.json`)가 홈 파일 그 자체라 로더가 같은 파일을 두 층으로 낸다 —
+ *  그걸 «프로젝트가 덮는다» 로 읽으면 정상 쓰기를 «효과 없음» 으로 거절한다.
+ */
+export const projectLayersOverHome = (cwd: string = process.cwd()): SettingsLayer[] => {
+  const home = getPaths().settings;
+  // 홈에 쓴 값을 실제로 덮는 것은 **홈 파일이 마지막으로 읽힐 자리 뒤**의 층뿐이다(뒤 층이 이긴다) — cwd 가 홈이면 레거시 경로로 홈이
+  //  맨 뒤에 다시 읽혀 그 앞의 `.tiguclaw` 층은 덮지 못한다(구현 R2-1). 판정은 **경로 순서**로 한다 — 홈 파일이 아직 없어도(첫 쓰기)
+  //  쓰고 나면 그 자리에서 읽힌다(구현 R3-1).
+  const sources = settingsSources(cwd);
+  let lastHome = 0;
+  sources.forEach((s, i) => { if (i > 0 && readsHomeFile(s.path, home)) lastHome = i; });
+  const out: SettingsLayer[] = [];
+  sources.forEach((s, i) => {
+    if (i <= lastHome || s.scope !== "project") return;
+    const settings = readOne(s.path);
+    if (settings !== undefined) out.push({ scope: s.scope, path: s.path, settings });
+  });
+  return out;
+};
+
+/**
+ * **병합에서 채택된 그 프로필의 출처 층** — 같은 이름은 뒤 층이 이기되 **유효한 항목만** 채택된다(`loadModelProfiles` 와 같은 판정).
+ * 원본 층 객체는 `JSON.parse` 결과(일반 객체)라 자기 키로만 본다. 없으면 undefined. (2026-12-03, `model_profile` 구현 R1-3)
+ */
+export const profileOrigin = (name: string, cwd: string = process.cwd()): "home" | "project" | undefined => {
+  const home = getPaths().settings;
+  let origin: "home" | "project" | undefined;
+  for (const l of loadSettingsLayersWithSource(cwd)) {
+    // 병합기와 같은 순회(`profileEntries`) — 그 이름의 항목이 유효할 때만 채택된다(구현 R2-2·R3-2).
+    const hit = profileEntries(l.settings.models?.profiles).find(([n]) => n === name);
+    if (hit === undefined || validateProfile(name, hit[1], false) === undefined) continue;
+    origin = l.scope === "project" && !readsHomeFile(l.path, home) ? "project" : "home";
+  }
+  return origin;
 };
 
 /**
@@ -323,14 +421,12 @@ export const loadModelProfiles = (
   cwd: string = process.cwd(),
   diagnose = false,
 ): Record<string, ModelProfile> => {
-  const merged: Record<string, ModelProfile> = {};
+  // ★프로토타입 없는 맵 (2026-12-03, `model_profile` 설계 R2-1) — 소비자가 이름으로 `profiles[name]` 을 읽는다. 일반 객체면
+  //  `constructor` 같은 상속 속성이 «있는 프로필» 로 읽혀, 저장된 `models.default: "constructor"` 가 기본 프로필로 행세했다.
+  const merged: Record<string, ModelProfile> = Object.create(null) as Record<string, ModelProfile>;
   // 홈이 먼저, 프로젝트가 나중 → 같은 이름은 프로젝트가 override(뒤가 이김).
   for (const layer of loadSettingsLayers(cwd)) {
-    const profiles = layer.models?.profiles;
-    if (profiles === null || typeof profiles !== "object") continue;
-    for (const [name, val] of Object.entries(
-      profiles as Record<string, unknown>,
-    )) {
+    for (const [name, val] of profileEntries(layer.models?.profiles)) {
       const validated = validateProfile(name, val, diagnose);
       if (validated !== undefined) merged[name] = validated;
     }
@@ -443,7 +539,8 @@ export const loadModelProviders = (
   cwd: string = process.cwd(),
   diagnose = false,
 ): Record<string, ModelProviderConfig> => {
-  const merged: Record<string, ModelProviderConfig> = {};
+  // 프로토타입 없는 맵 — `loadModelProfiles` 와 같은 이유(이름으로 조회한다, 2026-12-03).
+  const merged: Record<string, ModelProviderConfig> = Object.create(null) as Record<string, ModelProviderConfig>;
   for (const layer of loadSettingsLayers(cwd)) {
     const providers = layer.models?.providers;
     if (providers === null || typeof providers !== "object") continue;
@@ -935,6 +1032,35 @@ export const setProfilePoolReasoning = (
 
   writeSettingsRootAtomic(file, root);
   return true;
+};
+
+/**
+ * **홈 프로필 풀의 한 자리를 바꾼다** (2026-12-03, `model_profile` 의 `replace_model` — 설계 `docs/decisions/2026-12-03-model-profile-tool.md` §2-5).
+ *
+ * ★자리를 여기서 고르지 않는다 — 부르는 쪽이 넘긴 `pick(rawPool)` 이 **쓰기 직전 다시 읽은 원본 배열**로 판정을 처음부터 다시 하고
+ *  바꿀 자리(또는 거절 사유)를 돌려준다. 계획과 쓰기 사이의 외부 편집(이름이 새로 모호해짐 · 같은 원소의 부속 설정 변경 · 다른 자리에
+ *  같은 모델 추가 · 앞에 원소 삽입)을 같은 판정이 잡는다.
+ * ★그 자리만 `to` 문자열로 바꾸고 프로필의 다른 키·다른 원소·다른 프로필·다른 최상위 키는 그대로 둔다(파일은 원자 쓰기로 다시 직렬화된다).
+ * ★깨진 파일이면 던진다(그 위에 쓰지 않는다). 프로필·풀이 원본에 없으면 `"missing"`.
+ */
+export const replaceProfilePoolModel = (
+  profile: string,
+  pick: (rawPool: readonly unknown[]) => { index: number } | { reason: string },
+  to: string,
+): { ok: true } | { ok: false; reason: string } => {
+  const file = getPaths().settings;
+  const root = readSettingsRootForWrite(file);
+  const models = root.models;
+  const profiles = models !== null && typeof models === "object" && !Array.isArray(models) ? (models as Record<string, unknown>).profiles : undefined;
+  // 병합기와 같은 순회로 그 이름의 원본 항목을 찾는다(배열 컨테이너도 — 구현 R3-3). 찾은 값은 `root` 안의 같은 객체라 그 자리에서 고친다.
+  const prof = profileEntries(profiles).find(([n]) => n === profile)?.[1];
+  const pool = prof !== null && typeof prof === "object" && !Array.isArray(prof) ? (prof as Record<string, unknown>).pool : undefined;
+  if (!Array.isArray(pool)) return { ok: false, reason: "missing" };
+  const r = pick(pool);
+  if ("reason" in r) return { ok: false, reason: r.reason };
+  pool[r.index] = to;
+  writeSettingsRootAtomic(file, root);
+  return { ok: true };
 };
 
 /**

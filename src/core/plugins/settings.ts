@@ -34,7 +34,7 @@ import {
  *  않는다"* 인 것과 같은 규범이다 — 그릴 수 없는 종류를 받으면 선언은 있는데 화면엔 아무것도
  *  안 생기고, 플러그인 작성자는 자기가 뭘 잘못했는지 모른다.
  */
-export type PluginSettingType = "string" | "number" | "boolean" | "enum" | "secret";
+export type PluginSettingType = "string" | "number" | "boolean" | "enum" | "secret" | "color";
 
 const KNOWN_TYPES: ReadonlySet<string> = new Set<PluginSettingType>([
   "string",
@@ -42,7 +42,22 @@ const KNOWN_TYPES: ReadonlySet<string> = new Set<PluginSettingType>([
   "boolean",
   "enum",
   "secret",
+  "color",
 ]);
+
+/**
+ * **`color` 칸의 값 — `#rrggbb` 하나** (2026-12-01, 정태님 «현재 색을 그대로 보여주고 눌러 원하는 색 선택»).
+ * ★엄격하다: 16진 여섯 자리만(세 자리·이름·`rgb()`·알파 없음). 저장은 소문자로 맞춘다 — 같은 색이 두 글자로 갈리지 않게.
+ */
+const COLOR_RE = /^#[0-9a-f]{6}$/i;
+const colorOf = (v: unknown): string | undefined => (typeof v === "string" && COLOR_RE.test(v) ? v.toLowerCase() : undefined);
+
+/**
+ * 읽을 때의 `color` 값 — `#rrggbb`, 아니면 선언한 옛 이름(`aliases`)의 색. 둘 다 아니면 `undefined`(= 없는 것 → 기본).
+ * ★옛 이름은 **읽기에서만** 받는다(전에 저장한 값이 업데이트 뒤에도 같은 색으로 보이게). 새로 쓰는 값은 `#rrggbb` 만이다.
+ */
+const readColor = (v: unknown, spec: PluginSettingSpec): string | undefined =>
+  colorOf(v) ?? (typeof v === "string" && spec.aliases !== undefined && Object.hasOwn(spec.aliases, v) ? spec.aliases[v] : undefined);
 
 export interface PluginSettingSpec {
   readonly key: string;
@@ -51,6 +66,11 @@ export interface PluginSettingSpec {
   readonly labelKey?: string;
   /** `enum` 일 때의 값들. */
   readonly values?: readonly string[];
+  /**
+   * `color` 일 때 — **전에 저장된 옛 이름 → 그 색**(`#rrggbb`). 읽기에서만 쓰인다(예: `enum` 이던 칸을 `color` 로 바꾼 플러그인이
+   *  이미 저장된 `"blue"` 를 원래 색으로 이어 보이게). 새 저장은 `#rrggbb` 만 받는다.
+   */
+  readonly aliases?: Readonly<Record<string, string>>;
   readonly default?: string | number | boolean;
   /**
    * ★**이 값의 정본은 홈 `.env` 의 이 환경변수다** (2026-09-02 정태님: *"홈셋팅도 같이
@@ -143,6 +163,7 @@ export const readSettingsSpec = (raw: unknown): SettingsSpecVerdict => {
       type: PluginSettingType;
       labelKey?: string;
       values?: string[];
+      aliases?: Record<string, string>;
       default?: string | number | boolean;
       env?: string;
       readOnly?: boolean;
@@ -182,6 +203,23 @@ export const readSettingsSpec = (raw: unknown): SettingsSpecVerdict => {
       }
       spec.values = vs as string[];
     }
+    if (type === "color" && (e.env !== undefined || e.default === undefined)) {
+      // ★색 칸은 설정 파일 칸이고 늘 한 색을 보인다 — `.env` 는 `#` 를 못 담고(한 줄·문자 판정), 기본이 없으면 «미설정» 과
+      //  어떤 색이 화면에서 갈리지 않아 되돌릴 길이 없다(독립 검토 R1).
+      problems.push(`${at}: color 는 default("#rrggbb")가 필요하고 env 를 쓸 수 없습니다`);
+      continue;
+    }
+    if (type === "color" && e.aliases !== undefined) {
+      const a = e.aliases;
+      const ok =
+        a !== null && typeof a === "object" && !Array.isArray(a) &&
+        Object.entries(a).every(([k, v]) => k !== "" && colorOf(v) !== undefined);
+      if (!ok) {
+        problems.push(`${at}: color 의 aliases 는 { 옛 이름: "#rrggbb" } 객체여야 합니다`);
+        continue;
+      }
+      spec.aliases = Object.fromEntries(Object.entries(a).map(([k, v]) => [k, colorOf(v) as string]));
+    }
     if (e.default !== undefined) {
       const d = e.default;
       const okDefault =
@@ -191,8 +229,10 @@ export const readSettingsSpec = (raw: unknown): SettingsSpecVerdict => {
             ? typeof d === "boolean"
             : type === "number"
               ? typeof d === "number"
-              : typeof d === "string" &&
-                (type !== "enum" || (spec.values ?? []).includes(d));
+              : type === "color"
+                ? colorOf(d) !== undefined
+                : typeof d === "string" &&
+                  (type !== "enum" || (spec.values ?? []).includes(d));
       if (!okDefault) {
         problems.push(
           type === "secret"
@@ -201,7 +241,7 @@ export const readSettingsSpec = (raw: unknown): SettingsSpecVerdict => {
         );
         continue;
       }
-      spec.default = d as string | number | boolean;
+      spec.default = type === "color" ? (colorOf(d) as string) : (d as string | number | boolean);
     }
     seen.add(key);
     specs.push(spec);
@@ -256,6 +296,7 @@ const coerceEnv = (
     return undefined;
   }
   if (spec.type === "enum") return (spec.values ?? []).includes(v) ? v : undefined;
+  if (spec.type === "color") return readColor(v, spec);
   return v;
 };
 
@@ -271,7 +312,8 @@ export const effectiveSettings = (
       if (typeof v === "string" && v !== "") out[spec.key] = v;
       continue;
     }
-    const v = raw[spec.key];
+    // ★색은 정규화해서 준다(`#RRGGBB`·옛 이름 → `#rrggbb`) — 플러그인·화면이 한 모양만 본다.
+    const v = spec.type === "color" ? readColor(raw[spec.key], spec) : raw[spec.key];
     const ok =
       spec.type === "boolean"
         ? typeof v === "boolean"
@@ -395,8 +437,10 @@ export const writePluginSetting = (
         ? typeof value === "boolean"
         : spec.type === "number"
           ? typeof value === "number" && Number.isFinite(value)
-          : typeof value === "string" &&
-            (spec.type !== "enum" || (spec.values ?? []).includes(value));
+          : spec.type === "color"
+            ? colorOf(value) !== undefined // 새 값은 `#rrggbb` 만(옛 이름은 읽기에서만)
+            : typeof value === "string" &&
+              (spec.type !== "enum" || (spec.values ?? []).includes(value));
     if (!ok)
       return {
         ok: false,
@@ -408,7 +452,7 @@ export const writePluginSetting = (
   // ★깨진 파일이면 **여기서 던진다** — 호출부가 사유를 사용자에게 그대로 전한다.
   const raw = readRaw(plugin, true);
   if (value === undefined) delete raw[key];
-  else raw[key] = value;
+  else raw[key] = spec.type === "color" ? (colorOf(value) as string) : value;
   writeSettingsRootAtomic(settingsFile(plugin), raw);
   return { ok: true };
 };
@@ -472,6 +516,9 @@ export const writePluginEnvSetting = async (
   }
   if (v !== "" && spec.type === "enum" && !(spec.values ?? []).includes(v)) {
     return { ok: false, error: `'${key}' 값이 type 'enum' 과 맞지 않습니다`, errorKey: "plugins.reason.settingTypeMismatch", errorArgs: { key, type: spec.type } };
+  }
+  if (v !== "" && spec.type === "color" && colorOf(v) === undefined) {
+    return { ok: false, error: `'${key}' 값이 type 'color' 과 맞지 않습니다`, errorKey: "plugins.reason.settingTypeMismatch", errorArgs: { key, type: spec.type } };
   }
   const { upsertHomeEnvVars } = await import("../env-file.js");
   await upsertHomeEnvVars({ [name]: v });

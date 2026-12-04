@@ -816,7 +816,7 @@ export const runClaude = async (
         // 모델 추론 강도 손잡이(set_model_reasoning) — 홈 settings.json 의
         // models.reasoning 한 키만. 3어댑터 동일(#2 — 키가 provider:model 이라 어댑터 무관).
         ...(reaches("model-settings", turnKind)
-          ? { "model-settings": createModelSettingsMcpServer(cwd) }
+          ? { "model-settings": createModelSettingsMcpServer(cwd, input.modelSelection) }
           : {}),
         // 홈 위젯 배치(configure_home) — 위젯 플랫폼 §J.5. 3어댑터 동일(홈 settings.json
         // 한 키를 쓸 뿐이라 어댑터 무관). ★이 도구가 "비서가 배치한다"(A3)를 성립시킨다.

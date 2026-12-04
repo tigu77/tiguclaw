@@ -128,6 +128,10 @@ function formatUsageLine(usage, now) {
        *  키가 그대로 보이는데, 그건 실패지만 **보이는 실패**다(위젯 호스트와 같은 규칙).
        */
       const pluginCatalogs = new Map();
+      /** 색 칸에서 고르고 아직 저장하지 않은 색 — `<플러그인>:<키>` → `#rrggbb`. 화면을 다시 그려도 미리보기가 남게(저장·취소·기본값이 지운다). */
+      const pendingColors = new Map();
+      /** 저장 요청이 나가 있는 색 칸(`<플러그인>:<키>`) — 전체 `busy` 는 다른 플러그인을 누르면 바뀌므로, 같은 색을 두 번 보내지 않게 칸별로 막는다(독립 검토 R4). */
+      const savingColors = new Set();
       const pluginText = (plugin, key) => {
         if (!key) return "";
         const c = pluginCatalogs.get(plugin);
@@ -404,9 +408,11 @@ function formatUsageLine(usage, now) {
    */
   const needsDisableConfirm = (p) => p.enabled !== false && p.selfReferential === true;
 
+  /** 플러그인 동작 하나 — 서버가 `{ ok: true }` 로 받아들였을 때만 `true`(거절·전송 실패·알 수 없는 응답은 `false`). */
   const pluginAction = async (action, name, extra) => {
         pluginsState.busy = name + ":" + action;
         renderPluginsView();
+        let ok = false;
         try {
           const r = await fetch("/api/plugins/action", {
             method: "POST",
@@ -414,13 +420,15 @@ function formatUsageLine(usage, now) {
             body: JSON.stringify({ action, name, ...(extra || {}) }),
           });
           const d = await r.json().catch(() => ({}));
+          ok = r.ok && d.ok === true;
           // ★서버가 준 **키**로 화면 언어에 맞춰 그린다 (2026-08-30, 적대 검토 C조 C3).
           //  종전엔 `d.reason` 을 그대로 띄워서 영어 사용자가 토스트에서 한국어를 만났다 —
           //  0.43.2 가 "화면 언어대로 나옵니다" 라고 고친 바로 그 기능의 형제 경로였다.
           // ★해석됐을 때만 쓴다. `i18n` 은 없는 키면 **키 자체**를 돌려주므로, 카탈로그가
           //  아직 그 키를 모르면 `plugins.reason.…` 라는 글자가 뜬다 — 그건 한국어 문장보다
           //  나쁘다. 그래서 서버 문장이 마지막 폴백으로 남는다(여기서 문장을 지어내진 않는다).
-          if (d.ok === false) {
+          // ★토스트도 반환값과 같은 판정(`ok`)으로 고른다 — 비 JSON·`ok` 없는 오류 응답을 «완료» 로 띄우지 않게.
+          if (!ok) {
             const t = d.reasonKey ? i18n(d.reasonKey, d.reasonArgs) : "";
             showToast(t && t !== d.reasonKey ? t : d.reason || i18n("plugins.failed"), "bad");
           }
@@ -444,6 +452,7 @@ function formatUsageLine(usage, now) {
           await fetchPlugins();
           renderPluginsView();
         }
+        return ok;
       };
 
       /**
@@ -1087,7 +1096,8 @@ function formatUsageLine(usage, now) {
                   body: JSON.stringify({ type: w.type, enabled: !w.onHome }),
                 });
                 const d = await r.json().catch(() => ({}));
-                if (d.ok === false) {
+                // ★`pluginAction` 과 같은 판정 — HTTP 성공 + 본문 `ok:true` 일 때만 «완료»(프록시 502 `{error}`·비 JSON 은 실패).
+                if (!(r.ok && d.ok === true)) {
                   showToast(d.reason || d.error || i18n("plugins.failed"), "bad");
                   return;
                 }
@@ -1177,6 +1187,87 @@ function formatUsageLine(usage, now) {
                 row.appendChild(inp);
                 if (spec.suggest) row.appendChild(suggestButton(p.name, spec, inp));
               }
+            } else if (spec.type === "color") {
+              // ★지금 색을 견본으로 보여주고, 누르면 고른다(2026-12-01 정태님). 고르는 동안은 옆 미리보기만 바뀌고(화면 안의 그림 —
+              //  서버·플러그인에 아무것도 보내지 않는다), 저장은 **«저장» 단추**로만, 되돌리기는 «취소» 로 한다.
+              //  ★색 이벤트로 저장하지 않는다 — 브라우저마다 뜻이 다르다: 맥 WebKit 은 색 패널에서 색을 바꿀 때마다 `change` 를
+              //  낸다(`ColorInputType::didChooseColor` → `dispatchFormControlChangeEvent`), Chromium 은 선택기를 닫을 때 낸다(독립 검토 R2).
+              // 색 칸은 언제나 기본색이 있다(코어가 `default` 없는 선언을 받지 않는다) — 저장값이 없으면 기본색이 지금 색이다.
+              const saved = String(spec.value !== undefined ? spec.value : spec.default).toLowerCase();
+              const pkey = p.name + ":" + spec.key;
+              const wrap = document.createElement("span");
+              wrap.className = "plugin-setting-colorbox";
+              const pv = pluginText(p.name, "settings." + spec.key + ".preview");
+              let chip = null;
+              if (pv) {
+                // 플러그인이 미리보기 문구를 줬을 때만 — 흰 굵은 글자 단추(그 색 배경 · 바깥 옅은 그림자).
+                chip = document.createElement("span");
+                chip.className = "plugin-setting-colorpreview";
+                chip.textContent = pv;
+                chip.title = i18n("plugins.color.preview");
+                wrap.appendChild(chip);
+              }
+              const inp = document.createElement("input");
+              inp.className = "plugin-setting-color";
+              inp.type = "color";
+              // 저장 전에 고른 색은 화면을 다시 그려도 남는다(목록 갱신이 고르던 색을 지우지 않게).
+              inp.value = pendingColors.get(pkey) || saved;
+              inp.title = i18n("plugins.color.pick");
+              inp.setAttribute("aria-label", label.textContent + " — " + i18n("plugins.color.pick"));
+              inp.disabled = busy;
+              wrap.appendChild(inp);
+              const mk = (key) => {
+                const b = document.createElement("button");
+                b.type = "button";
+                b.className = "settings-toggle";
+                b.textContent = i18n(key);
+                b.disabled = busy;
+                wrap.appendChild(b);
+                return b;
+              };
+              const save = mk("plugins.color.save");
+              const cancel = mk("plugins.color.cancel");
+              if (savingColors.has(pkey)) save.disabled = cancel.disabled = inp.disabled = true;
+              // 기본값으로 — 칸을 지운다(서버가 기본을 준다). 저장된 색이 이미 기본이면 두지 않는다.
+              const rs = saved !== String(spec.default).toLowerCase() ? mk("plugins.color.reset") : null;
+              const sync = () => {
+                const v = inp.value.toLowerCase();
+                if (v === saved) pendingColors.delete(pkey);
+                else pendingColors.set(pkey, v);
+                if (chip) chip.style.backgroundColor = v;
+                const dirty = pendingColors.has(pkey);
+                save.style.display = dirty ? "" : "none";
+                cancel.style.display = dirty ? "" : "none";
+                if (rs) rs.style.display = dirty ? "none" : "";
+              };
+              inp.addEventListener("input", sync);
+              inp.addEventListener("change", sync);
+              save.addEventListener("click", async () => {
+                const v = pendingColors.get(pkey);
+                if (v === undefined || savingColors.has(pkey)) return;
+                // ★고른 색은 저장이 **받아들여진 뒤에만** 지운다 — 거절·전송 실패면 그대로 남아 다시 «저장» 할 수 있다(독립 검토 R3).
+                //  요청 중엔 이 칸의 저장·취소·견본을 막는다(`savingColors` — 다른 플러그인을 눌러도 풀리지 않는다).
+                savingColors.add(pkey);
+                let ok = false;
+                try {
+                  ok = await pluginAction("set-setting", p.name, { key: spec.key, value: v });
+                } finally {
+                  savingColors.delete(pkey);
+                }
+                if (ok && pendingColors.get(pkey) === v) pendingColors.delete(pkey);
+                renderPluginsView();
+              });
+              cancel.addEventListener("click", () => {
+                inp.value = saved;
+                sync();
+                inp.focus();
+              });
+              if (rs) rs.addEventListener("click", () => {
+                pendingColors.delete(pkey);
+                void pluginAction("set-setting", p.name, { key: spec.key, value: null });
+              });
+              sync();
+              row.appendChild(wrap);
             } else if (spec.type === "enum") {
               const sel = document.createElement("select");
               sel.className = "plugin-setting-input";

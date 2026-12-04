@@ -20,17 +20,17 @@
     "settings": [
       {
         "key": "indicatorColor",
-        "type": "enum",
-        "values": [
-          "orange",
-          "blue",
-          "green",
-          "teal",
-          "purple",
-          "pink",
-          "red"
-        ],
-        "default": "orange",
+        "type": "color",
+        "default": "#ff8c00",
+        "aliases": {
+          "orange": "#ff8c00",
+          "blue": "#0066cc",
+          "green": "#007038",
+          "teal": "#006c6c",
+          "purple": "#8040c0",
+          "pink": "#c71585",
+          "red": "#cc0000"
+        },
         "labelKey": "settings.indicatorColor"
       }
     ]

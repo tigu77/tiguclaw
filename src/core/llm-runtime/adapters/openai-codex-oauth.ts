@@ -1058,7 +1058,7 @@ export const runOpenAiCodex = async (
     //  판정에 쓰이고, 셋 중 하나의 등급을 바꿔도 나머지가 딸려가지 않는다.
     if (reaches("model-settings", turnKind)) {
       const modelSettingsBridge = await adaptClaudeMcpServer(
-        createModelSettingsMcpServer(input.cwd ?? process.cwd()),
+        createModelSettingsMcpServer(input.cwd ?? process.cwd(), input.modelSelection),
         "model-settings",
       );
       allBridges.push(modelSettingsBridge);

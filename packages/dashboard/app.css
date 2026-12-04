@@ -66,6 +66,9 @@
         --fg-plain: #fff;
         --fg-rgb: 255 255 255;
         --shadow-rgb: 0 0 0;
+        /* 조작 표시 미리보기(플러그인 색 칸) — 실제 표시처럼 테마와 무관하게 흰 글자 · 검정 바깥 그림자(2026-12-01). */
+        --indicator-label: #fff;
+        --indicator-shade: rgba(0,0,0,.24);
         --bg-rgb: 8 10 15;
         --bg-soft-rgb: 13 17 24;
         --panel-solid-rgb: 16 20 29;
@@ -608,6 +611,12 @@
       .plugin-restart-bar button { border:0; border-radius:8px; padding:6px 12px; font:inherit; font-size:0.8125rem; cursor:pointer; background:var(--accent); color:var(--on-accent); }
       .plugin-setting-envvalue { color:var(--text); font-size:.75rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:220px; }
       .plugin-setting-envname { color:var(--text-mute); font-size:.6875rem; }
+      /* 색 칸(2026-12-01) — 지금 색 견본(누르면 고른다) + 그 색의 흰 굵은 글자 단추 미리보기(바깥 옅은 그림자 — 표시 도우미와 같은 모양). */
+      .plugin-setting-colorbox { margin-left:auto; display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap; justify-content:flex-end; }
+      .plugin-setting-color { width:34px; height:24px; padding:0 2px; border:1px solid var(--border); border-radius:8px; background:var(--card); cursor:pointer; }
+      .plugin-setting-color:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+      .plugin-setting-colorpreview { color:var(--indicator-label); font-weight:700; font-size:.8125rem; line-height:1.25; padding:5px 12px; border-radius:999px;
+        box-shadow:0 0 0 1px var(--indicator-shade), 0 0 6px var(--indicator-shade); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; }
       /* 위젯 상자(2026-08-28 홈 → 2026-10-20 위젯 패널). 패널은 세로 한 열이라 격자·size 등급을 여기서 풀 게 없다. */
       .wg-body { min-width:0; }
       .wg-note { padding:14px; border:1px dashed var(--border); border-radius:16px;

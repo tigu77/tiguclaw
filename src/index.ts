@@ -102,7 +102,6 @@ import {
   telegramTargetFor,
   getSessionModelOverride,
   initStore,
-  setSessionModelOverride,
   SESSION_STORAGE_CHANNEL,
 } from "./store/sessions.js";
 // 컨텍스트 리셋 — `/clear` 가 claude(세션)·codex/openai(재전송 히스토리 경계·롤링 요약)를
@@ -113,8 +112,6 @@ import {
   effectiveDefaultProfileName,
 } from "./core/llm-runtime/builtin-profiles.js";
 import {
-  parseModelSpec,
-  parseModelSpecList,
   speedCostKeyFor,
   specLabel,
   errorDetail,
@@ -130,7 +127,7 @@ import {
   loadModelProfiles,
 } from "./core/settings.js";
 import { renderModelProfiles } from "./core/entry/models-command.js";
-import { handleModelMenu } from "./core/entry/model-command.js";
+import { handleModelMenu, handleModelRawCommand } from "./core/entry/model-command.js";
 import { renderProviders } from "./core/entry/providers-command.js";
 import {
   hasSupervisorRespawn,
@@ -208,34 +205,6 @@ import { catalogModelKeys, modelCapsFor } from "./core/llm-runtime/model-catalog
 import { providerAuthAvailable } from "./core/llm-runtime/provider-availability.js";
 import { listProviderNames } from "./core/llm-runtime/provider-registry.js";
 import { formatInboundLog, type InboundRoute } from "./core/inbound-log.js";
-
-// `/model` set 시점 best-effort sanity (설계: model-spec-validation §3-3, 하이브리드 C).
-// 차단 아님 — provider 와 model prefix 가 명백히 어긋날 때만 "혼동 가능성" 경고 1줄.
-// 카탈로그가 아니라 얇은 휴리스틱 (principle-check Q5: 모델 카탈로그를 코어에 넣지 말 것).
-// 새 모델명도 prefix 만 맞으면 통과 — claude-sonnet-4-7 처럼 형식상 정상·미실재 ID 는
-// 일부러 통과시킨다 (그건 런타임 안전망이 권위 있게 잡음). false positive 억제 위해
-// provider 가 맵에 없거나 prefix 가 하나라도 맞으면 무경고.
-const MODEL_PREFIX_HINTS: Record<string, readonly string[]> = {
-  anthropic: ["claude-"],
-  codex: ["gpt", "o", "codex"],
-  openai: ["gpt", "o"],
-};
-
-// args = 사용자가 친 `provider:model` 원문. 경고 문구(있으면) 또는 null 반환.
-// 순수 함수 — 부수효과 없음. parseModelSpec 성공 후에만 호출(provider 는 유효 가정).
-export const modelSpecSanityWarning = (args: string): string | null => {
-  const idx = args.indexOf(":");
-  if (idx === -1) return null; // parseModelSpec 통과 가정이므로 도달 안 함 — 방어.
-  const provider = args.slice(0, idx).trim().toLowerCase();
-  const model = args.slice(idx + 1).trim().toLowerCase();
-  const hints = MODEL_PREFIX_HINTS[provider];
-  // 모르는 provider 또는 빈 model → 판단 보류 (경고 안 함).
-  if (hints === undefined || model === "") return null;
-  // prefix 중 하나라도 맞으면 정상 — 무경고.
-  if (hints.some((p) => model.startsWith(p))) return null;
-  const expected = hints.map((p) => `\`${p}\``).join(" / ");
-  return translate("srv.model.sanityWarning", { spec: args, provider, expected });
-};
 
 // 파일 로깅 최우선 활성화 — 이후 모든 console.*(부팅·plugin·route·handler 스택)가
 // <home>/logs/daemon-<날짜>.log 에 미러됨 (터미널 전용 한계 해소 → 영구 파일, 사후 진단).
@@ -967,43 +936,8 @@ const handler: MessageHandler = async (msg) => {
       );
       return;
     }
-    // 콤마 풀 파싱 (architect 정책 b — 유효한 것만 저장 + 무효 경고, 유효 0개면 거부).
-    // parseModelSpecList 는 무효 part 를 drop 하므로, 무효 식별을 위해 raw split 각각을
-    // parseModelSpec 으로 재시도해 유효/무효 원문을 분리한다. 채널 입구 단일 지점 파싱
-    // (원칙 4: 모델에게 슬래시/풀 처리 안 시킴).
-    const rawParts = args
-      .split(",")
-      .map((p) => p.trim())
-      .filter((p) => p !== "");
-    const invalidParts = rawParts.filter((p) => parseModelSpec(p) === null);
-    const validPool = parseModelSpecList(args);
-    if (validPool.length === 0) {
-      // 유효 spec 0개 → 기존 단일 거부 톤 재사용 (저장 안 함).
-      await replyCommand(msg, translate("srv.model.invalid", { spec: args }));
-      return;
-    }
-    // canonical 저장 — region specLabel 이 adapter→provider 복원 보장(round-trip 안전).
-    // 원문이 아니라 정규화된 provider:model 풀을 저장해 router 재-parse 가 항상 성공.
-    const canonical = validPool.map(specLabel).join(",");
-    setSessionModelOverride(sidChannel, msg.threadKey, canonical);
-    // sanity 경고 — 각 유효 spec(canonical 라벨)에 prefix 휴리스틱 적용, 합산.
-    const sanityWarnings = validPool
-      .map((s) => modelSpecSanityWarning(specLabel(s)))
-      .filter((w): w is string => w !== null);
-    const extraLines: string[] = [];
-    if (invalidParts.length > 0) {
-      extraLines.push(
-        translate("srv.model.ignored", { items: invalidParts.map((p) => `\`${p}\``).join(", ") }),
-      );
-    }
-    extraLines.push(...sanityWarnings);
-    const setLine =
-      validPool.length === 1
-        ? translate("srv.model.set", { spec: canonical })
-        : translate("srv.model.setPool", { spec: canonical, count: validPool.length });
-    await replyCommand(msg,
-      setLine + (extraLines.length === 0 ? "" : `\n${extraLines.join("\n")}`),
-    );
+    // 직접 지정(raw) 경로는 `model-command.ts` 로 옮겼다(2026-12-04 — 동작 불변, 실제 입구를 회귀가 부를 수 있게).
+    await handleModelRawCommand(msg, args, sidChannel);
     return;
   }
   // `/models` (복수) — 모델 프로파일 *목록 표시*. `/model`(단수, 설정)과 짝. 읽기 전용·

@@ -219,7 +219,13 @@ installing can *see* what you're asking for.
 ]
 ```
 
-Types: `string`, `number`, `boolean`, `enum`, `secret`.
+Types: `string`, `number`, `boolean`, `enum`, `secret`, `color`.
+
+A `color` value is a single `#rrggbb`. The screen shows a swatch of the current color; clicking it opens a color picker. A picked color is
+saved with the Save button and dropped with Cancel (color events from the picker alone never save). A `default` (`#rrggbb`) is required, and `env` isn't allowed (it's a settings-file field). If the plugin's locale has a `settings.<key>.preview`
+string, a button with that text in white bold shows the color live while picking (it's only a picture on the page — nothing is saved
+or run). When you turn a setting that used to store other values (say, `enum` names) into `color`, `"aliases": { "old": "#rrggbb" }`
+keeps old stored values reading as that color — new saves accept `#rrggbb` only.
 
 Rows in the settings screen are generated **from this declaration**. You don't write UI code.
 

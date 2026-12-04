@@ -1458,6 +1458,13 @@ export const check: RegressionCheck = {
           !withInd.includes("구별되지 않을 수 있습니다") && !noInd.includes("구별되지 않을 수 있습니다"),
         { withInd: withInd.includes("사람의 중지 조합"), noInd: noInd.includes("사람의 중지 조합") },
       ));
+      // 조작 표시 색은 설정으로 바뀐다(2026-12-04) — 모델에 가는 표시 안내가 한 색을 이름으로 박지 않는다.
+      const shotNote = String((idx as unknown as { INDICATOR_IN_SHOT?: unknown }).INDICATOR_IN_SHOT);
+      out.push(assert(
+        "#W9b 표시 안내(look 설명·찍은 그림 «표시 참고:»)에 옛 «주황» 고정 문구가 없고, 색은 설정한 조작 표시 색이라고 말한다",
+        !withInd.includes("주황") && withInd.includes("조작 표시 색") && shotNote.startsWith("\n\n표시 참고:") && !shotNote.includes("주황") && shotNote.includes("조작 표시 색"),
+        { look: withInd.includes("주황"), shot: shotNote.slice(0, 80) },
+      ));
       await a.plugin.stop();
     }
 

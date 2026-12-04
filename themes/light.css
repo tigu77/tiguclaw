@@ -35,6 +35,9 @@
   --fg-rgb: 15 23 42;
   --shadow: 0 18px 50px rgba(15, 23, 42, 0.14);
   --shadow-rgb: 15 23 42;
+  /* 조작 표시 미리보기(플러그인 색 칸) — 실제 화면 표시처럼 테마와 무관하게 흰 글자 · 검정 바깥 그림자(기본과 같은 값). */
+  --indicator-label: #fff;
+  --indicator-shade: rgba(0,0,0,.24);
 
   --accent: #0284c7;
   --accent-rgb: 2 132 199;

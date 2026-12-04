@@ -140,6 +140,13 @@ export interface RegionASdkInput {
    */
   sessionChannel?: ChannelName;
   /**
+   * **이 턴의 모델 선택을 라우터가 읽은 대화 좌표** (2026-12-03, `docs/decisions/2026-12-03-model-profile-tool.md` §2-1).
+   * 라우터만 싣는다 — 세션 정규화된 **사람의 대화**(`isHumanSessionKey`)일 때만. 어댑터는 그대로 `model-settings` 서버에 넘기고
+   *  `model_profile` 이 «이 대화» 의 조회·선택에 쓴다(모델 인자로 받지 않는다). 없으면(전용 스케줄·감시·엔드포인트·매니저 등
+   *  선택을 읽지 않는 실행) 그 도구는 대화 선택을 무변경 거절한다. 요청 payload 에 실리지 않는다.
+   */
+  modelSelection?: { channel: ChannelName; sessionId: string };
+  /**
    * 신규(additive, 2026-07-15) — **배달 좌표(delivery address)** (채널/세션 분리 §D3).
    * telegram=chatId, http=threadKey 등 이 인입의 outbound 목적지. 세션 id 를 파싱해
    * 좌표를 도출하던 것(extractTelegramChatId/deriveTargetFromThreadKey)을 대체하는

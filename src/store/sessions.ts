@@ -2114,14 +2114,14 @@ export const setSessionModelOverride = (
 export const clearSessionModelOverride = (
   channel: ChannelName,
   threadKey: string,
+  /** 주면 저장값이 **이 값일 때만** 지운다 — 턴 시작 때 읽은 값이 거부돼 정리하는 사이 새로 지정된 값을 지우지 않게(2026-12-04, `model_profile use_model`). */
+  onlyIf?: string,
 ): boolean => {
   const handle = requireDb("clearSessionModelOverride");
-  const result = handle
-    .prepare(
-      `DELETE FROM session_model_override
-       WHERE channel = ? AND thread_key = ?`,
-    )
-    .run(channel, threadKey);
+  const result =
+    onlyIf === undefined
+      ? handle.prepare(`DELETE FROM session_model_override WHERE channel = ? AND thread_key = ?`).run(channel, threadKey)
+      : handle.prepare(`DELETE FROM session_model_override WHERE channel = ? AND thread_key = ? AND model_spec = ?`).run(channel, threadKey, onlyIf);
   return result.changes > 0;
 };
 

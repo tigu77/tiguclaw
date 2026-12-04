@@ -1,10 +1,4 @@
 {
   "settings.indicatorColor": "조작 표시 색",
-  "settings.indicatorColor.orange": "주황 (기본)",
-  "settings.indicatorColor.blue": "파랑",
-  "settings.indicatorColor.green": "초록",
-  "settings.indicatorColor.teal": "청록",
-  "settings.indicatorColor.purple": "보라",
-  "settings.indicatorColor.pink": "분홍",
-  "settings.indicatorColor.red": "빨강"
+  "settings.indicatorColor.preview": "조작 중 · 눌러서 중지 · Shift+Esc"
 }

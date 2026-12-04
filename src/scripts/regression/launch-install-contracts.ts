@@ -70,7 +70,7 @@ const run = async (): Promise<Assertion[]> => {
     for (const runtime of ["source", "built"]) {
       const c = { ...context, runtime, homeRaw: context.homeRaw + "\r\n\t" };
       const xml = render(c);
-      const parsed = process.platform === "win32" ? powershell(psPlist, xml) : spawnSync("/usr/bin/python3", ["-c", "import sys,plistlib,json; print(json.dumps(plistlib.loads(sys.stdin.buffer.read())))"], { input: xml, encoding: "utf8", timeout: 15_000 });
+      const parsed = process.platform === "win32" ? powershell(psPlist, xml) : spawnSync("python3", ["-c", "import sys,plistlib,json; print(json.dumps(plistlib.loads(sys.stdin.buffer.read())))"], { input: xml, encoding: "utf8", timeout: 15_000 });
       let value: any; try { value = JSON.parse(parsed.stdout.replace(/^\uFEFF/, "")); } catch { value = null; }
       out.push(assert(`plist standard-parser roundtrip ${runtime}`, completed(parsed, 0) && value?.Label === c.label && JSON.stringify(value?.ProgramArguments) === JSON.stringify(strings(c)) && value?.WorkingDirectory === c.repoRoot && value?.EnvironmentVariables.TIGUCLAW_HOME === c.homeRaw && value?.EnvironmentVariables.TIGUCLAW_RUNTIME === runtime && value?.EnvironmentVariables.PATH === path.dirname(c.nodePath) + ":/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" && value?.StandardOutPath === path.join(c.logsDir, "launchd.out.log") && value?.StandardErrorPath === path.join(c.logsDir, "launchd.err.log"), { stderr: parsed.stderr, error: parsed.error?.message, status: parsed.status, signal: parsed.signal }));
     }

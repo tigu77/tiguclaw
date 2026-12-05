@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - On the dashboard's plugin screen, actions such as saving a setting, turning a plugin on or off, or showing a widget on the home screen were shown as done even when they failed, if the server's error response wasn't JSON or didn't say whether the action succeeded.
 - The screen-control indicator guidance given to the assistant described the indicator as orange. It now refers to the indicator color you set.
+- Updated `cross-spawn`, a dependency used for MCP connections over standard I/O on Windows, from `7.0.6` in v0.89.0 to `7.1.1`. The candidate’s npm audit no longer reports the earlier advisories `GHSA-ghv9-86vm-4v8m` and `GHSA-m6qr-m48x-3xhh`, or the subsequent advisory affecting `7.1.0`, `GHSA-w3gc-668g-rf8f`. Standard I/O connections were verified on macOS for both MCP consumers; Windows was not tested.
+
+### Remaining security risk
+- The OpenAI Agents SDK still installs `tar@7.5.22` as a transitive dependency, unchanged from v0.89.0. The 20 previously reported advisories remain. We found no use of the affected SDK sandbox in the default chat, attachment, or update paths we reviewed, but the risk from the installed dependency remains. `npm audit` still exits with code `1` and reports five related packages at high severity.
 
 ## [0.89.0] - 2026-12-01
 

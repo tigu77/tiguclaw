@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - You can now pick any color for the computer-use screen-control indicator instead of one of seven fixed colors. In the plugin settings on the dashboard, click the current color to choose one; while you choose, a preview shaped like the stop button shows that color. Click Save to keep it, Cancel to return to the saved color, or Default to go back to orange. Colors you chose before stay the same.
 - The descriptions of the `look` and `do` tools, which view and control the screen, now tell the assistant to first look for a way to reach the goal without the screen, such as a dedicated tool, API, or CLI, and to use the screen only when there's no alternative.
-- The assistant's guidelines on edit approval and backups have changed. They tell it not to ask again for edits within the scope you requested or approved, and to check that part first when a risk the approval didn't cover comes up, such as changing files outside that scope or losing unrelated changes of yours. They call for a backup before editing only when existing means such as git can't restore the current state, and treat a code-review `--fix` request as approval for those fixes.
+- The assistant does not ask again before making ordinary edits within the approved scope. It respects any file limits you specify and preserves unrelated edits you made. It checks with you before going beyond that scope or risking the loss of those edits. It does not make a separate copy if existing means can restore the state immediately before the edit. Code review is read-only; `--fix` or an explicit request in plain language to fix what the review finds authorizes a separate step to fix only confirmed issues within scope. The plugin creation skill no longer repeats the shared recovery guidance.
 - When you change the default model profile on the dashboard while a project setting overrides it, nothing is changed and you're told why.
 
 ### Fixed
@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated `cross-spawn`, a dependency used for MCP connections over standard I/O on Windows, from `7.0.6` in v0.89.0 to `7.1.1`. The candidate’s npm audit no longer reports the earlier advisories `GHSA-ghv9-86vm-4v8m` and `GHSA-m6qr-m48x-3xhh`, or the subsequent advisory affecting `7.1.0`, `GHSA-w3gc-668g-rf8f`. Standard I/O connections were verified on macOS for both MCP consumers; Windows was not tested.
 
 ### Remaining security risk
-- The OpenAI Agents SDK still installs `tar@7.5.22` as a transitive dependency, unchanged from v0.89.0. The 20 previously reported advisories remain. We found no use of the affected SDK sandbox in the default chat, attachment, or update paths we reviewed, but the risk from the installed dependency remains. `npm audit` still exits with code `1` and reports five related packages at high severity.
+- The OpenAI Agents SDK still installs `tar@7.5.22` as a transitive dependency, unchanged from v0.89.0. The candidate’s latest audit reports 21 advisories directly against `tar`. We found no use of the affected SDK sandbox in the default chat, attachment, or update paths we reviewed, but the risk from the installed dependency remains. `npm audit` still exits with code `1` and reports five related packages at high severity.
 
 ## [0.89.0] - 2026-12-01
 

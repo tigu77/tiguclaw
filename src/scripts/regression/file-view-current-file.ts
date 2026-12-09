@@ -37,8 +37,9 @@ const SECRET_DIR_LINK_IN = "★평범한 이름의 디렉터리 링크가 프로
 const SECRET_DIR_LINK_OUT = "★평범한 이름의 디렉터리 링크가 밖의 `.ssh/` 를 가리키면 그 아래 파일은 403 — 해석 **후** 진짜 경로로 판정";
 const ENV_NAMED_PLAIN = "비밀 이름의 일반 파일(`plain/.env.shared`)은 403 — 입력 경로 이름으로 판정(링크 해석 전 판정의 대체는 아니다)";
 const RACE_NO_SWAP = "★★검사 뒤 파일이 바뀌어도 검사가 읽은 내용에 닿는다 — 연 뒤 다른 파일로 교체 → 409 · 연 뒤 3MB 로 커짐 → 413 · **읽은 양이 상한+1 이하** · 정상 200";
+const SAME_FILE_IDENTITY = "★★연 파일과 그 경로의 파일은 **같은 방법(열린 핸들 · 다시 열기도 비차단)**으로 잰다 — 경로 stat 의 장치 번호가 달리 나와도(집 Windows Node 22.14 실측 `dev=0`) 정상 파일 200 · 그 경로의 신원을 잴 수 없거나 장치 번호만 달라도 409(내용 0)";
 export const FILE_LINK_ASSERTIONS: readonly string[] = [LINK_TO_ENV, ENV_NAMED_LINK, ESCAPE_FILE_LINK, RACE_SWAP_BEFORE, RACE_SWAP_AFTER];
-export const LINK_FREE_COVERAGE: readonly string[] = [ESCAPE_DIR_LINK, SECRET_DIR_LINK_IN, SECRET_DIR_LINK_OUT, ENV_NAMED_PLAIN, RACE_NO_SWAP];
+export const LINK_FREE_COVERAGE: readonly string[] = [ESCAPE_DIR_LINK, SECRET_DIR_LINK_IN, SECRET_DIR_LINK_OUT, ENV_NAMED_PLAIN, RACE_NO_SWAP, SAME_FILE_IDENTITY];
 
 export const check: RegressionCheck = {
   name: "file-view-current-file",
@@ -196,7 +197,7 @@ export const check: RegressionCheck = {
     const raceHome = mkdtempSync(path.join(tmpdir(), "tiguclaw-regression-fvrace-home-"));
     const rr = spawnSync(process.execPath, ["--import", "tsx", child], { encoding: "utf8", timeout: 60_000, env: { ...process.env, TIGUCLAW_HOME: raceHome } });
     rmSync(raceHome, { recursive: true, force: true });
-    type RaceResult = { status: number; bytes?: number; outside: boolean; other: boolean; readBytes?: number } | { skipped: string };
+    type RaceResult = { status: number; bytes?: number; outside: boolean; other: boolean; readBytes?: number; reopens?: number; reopenNonBlocking?: boolean } | { skipped: string };
     let race: Record<string, RaceResult | undefined> = {};
     try { race = JSON.parse((rr.stdout ?? "").trim().split("\n").pop() ?? "{}"); } catch { race = {}; }
     const ran = (m: string) => { const v = race[m]; return v === undefined || "skipped" in v ? undefined : v; };
@@ -208,6 +209,16 @@ export const check: RegressionCheck = {
         none?.status === 200 && none.bytes === 5 &&
           replaceAfter?.status === 409 && !replaceAfter.other &&
           growOnRead?.status === 413 && growOnRead.readBytes !== undefined && growOnRead.readBytes <= 2 * 1024 * 1024 + 1,
+        raceGot,
+      ),
+    );
+    const devDiffers = ran("pathDevDiffers"), unavailable = ran("identityUnavailable"), otherDevice = ran("otherDevice");
+    out.push(
+      assert(
+        SAME_FILE_IDENTITY,
+        none?.reopens === 1 && none.reopenNonBlocking === true &&
+          devDiffers?.status === 200 && devDiffers.bytes === 5 && unavailable?.status === 409 && unavailable.bytes === undefined &&
+          otherDevice?.status === 409 && otherDevice.bytes === undefined,
         raceGot,
       ),
     );

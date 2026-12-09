@@ -44,6 +44,12 @@ const localStamp = (d: Date): string =>
 
 let initialized = false;
 
+/** 로그 파일에만 쓰는 한 줄(콘솔 없이) — 초기화 전 콘솔로만 나간 줄을 파일에 보충할 때. 로깅 전이면 아무것도 안 한다. */
+let writeFileOnly: ((line: string) => void) | null = null;
+export const logToFileOnly = (text: string): void => {
+  writeFileOnly?.(text);
+};
+
 /** 지금 열려 있는 로그 파일 — `logFatal` 의 동기 append 대상(롤오버 시 갱신). */
 let currentLogPath: string | null = null;
 
@@ -140,6 +146,15 @@ export const initFileLogging = (): string | null => {
   };
 
   // 부팅 구분선 — 재시작마다 경계 가시화 (어느 부팅의 로그인지).
+  writeFileOnly = (text: string): void => {
+    try {
+      const now = new Date();
+      currentStream(now).write(`[${localStamp(now)}] [log] ${redactSecrets(text)}\n`);
+    } catch {
+      /* 미러와 같은 정책 — 관측 손실 감수 */
+    }
+  };
+
   try {
     stream.write(
       `\n===== daemon boot ${localStamp(new Date())} (pid ${process.pid}) =====\n`,

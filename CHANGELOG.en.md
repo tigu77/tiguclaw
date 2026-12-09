@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - On the dashboard, the result that a runnable command (`run:`) posts when it finishes could merge into another answer in the same conversation and not show, or overwrite an answer still in progress, clearing its progress indicator and freezing its elapsed-time display. Results (success, failure, or stop) that arrive after you update now appear once as a separate message, live, after a refresh, and after switching tabs.
+- On Windows, the ⤢ current-file view on the dashboard's Read, Edit, and Write cards could refuse an unchanged file with "the file was changing". This is fixed; it still won't read the file if the path now points to a different file or it can't confirm that it is the same file.
+- On Windows, the startup line reporting the result of reading `.env` appeared only in the console and was missing from the daemon log file. It is now written to the log file once at each startup.
 
 ### Remaining security risk
 - The OpenAI Agents SDK still installs `tar@7.5.22` as a transitive dependency, unchanged from v0.90.0. This candidate's audit reports 23 advisories directly against `tar`, two more than at the v0.90.0 release (`GHSA-5qxq-cgm8-6j7r` and `GHSA-343g-5v7x-x325`). Both let an untrusted archive exhaust memory during extraction. We found no path to that extraction in the default product code we reviewed, but the risk from the installed dependency remains. `npm audit` still exits with code `1` and reports five related packages at high severity. We will update once the SDK ships a fix.

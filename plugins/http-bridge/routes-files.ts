@@ -351,9 +351,16 @@ export const handleFileView = async (ctx: RouteCtx): Promise<void> => {
       writeJson(res, after.status, { error: after.error });
       return;
     }
+    // ★그 경로의 파일도 **연 파일과 같은 방법(열린 핸들의 stat)**으로 잰다(2026-12-09 집 Windows 실측 — Node 22.14/libuv 1.49.2 에서
+    //  같은 일반 파일이 핸들 stat `dev=2025080768`, 경로 stat `dev=0` · `ino` 같음 → 정상 파일까지 409). 확인 못 하면 409 그대로.
     let atPath: import("node:fs").BigIntStats;
     try {
-      atPath = nodeFs.statSync(after.real, { bigint: true });
+      const fd = nodeFs.openSync(after.real, flags);
+      try {
+        atPath = nodeFs.fstatSync(fd, { bigint: true });
+      } finally {
+        nodeFs.closeSync(fd);
+      }
     } catch {
       writeJson(res, 409, { error: translate("srv.fileView.changing") });
       return;

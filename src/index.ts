@@ -135,7 +135,7 @@ import {
   cleanupSelfRestartTask,
   createShutdownProgress,
 } from "./core/restart.js";
-import { initFileLogging, logFatal } from "./core/logging.js";
+import { initFileLogging, logFatal, logToFileOnly } from "./core/logging.js";
 import { acquireHomeLock } from "./store/home-lock.js";
 import { channelRefsField, startEventPersistence } from "./core/event-persist.js";
 import { reconcileNoticeStatesAtBoot, recoverUndeliveredNotices } from "./core/job-report-delivery.js";
@@ -236,7 +236,8 @@ process.on("uncaughtException", (err) => {
 // ★env 로드 요약을 **여기서** 찍는다 (2026-08-01 A4b). load-env 는 import 부작용이라
 //  위 initFileLogging 보다 먼저 돌아, 종전엔 이 줄이 데몬 로그에 영원히 안 남았다
 //  (부팅 206회 중 0건). "어느 .env 를 쓰는가" 는 409 봇 충돌 사고의 전제였다.
-flushEnvLoadLog();
+//  파일 전용 쓰기를 넘긴다 — 폴백이 먼저 콘솔로만 냈어도 파일에 한 번 남는다(Windows 실측).
+flushEnvLoadLog(logToFileOnly);
 // ★검색 도구(ripgrep) 해소 결과 — 같은 이유로 여기서 흘린다. 없으면 codex 계열 검색이
 //  통째로 죽는데, 그 사실이 로그에 없으면 사용자는 "왜 못 찾지" 만 겪는다(윈도우 실측).
 // ★진단에서 **조치**로 (2026-08-27). 종전엔 없어도 경고 한 줄이 전부였고, 그 줄을 볼

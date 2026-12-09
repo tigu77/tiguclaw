@@ -125,14 +125,24 @@ export const loadHomeEnv = (): void => {
 let envLoadSummary: string | null = null;
 
 let envLogFlushed = false;
+let envLogInFile = false;
 /**
- * env 로드 요약을 **한 번만** 찍는다. 진입점이 로깅을 켠 직후 부르면 데몬 로그 파일에 남는다.
- * 멱등 — 명시 호출과 setImmediate 폴백이 겹쳐도 한 줄이다.
+ * env 로드 요약을 **한 번만** 찍는다. 진입점이 로깅을 켠 직후 파일 전용 쓰기(`logToFileOnly`)를 넘겨 부르면
+ * 데몬 로그 파일에 남는다. 멱등 — 명시 호출과 setImmediate 폴백이 겹쳐도 콘솔·파일 각각 한 줄이다.
+ * ★폴백이 먼저 콘솔로만 냈으면(로거 설치 전) 파일에만 보충한다 (2026-12-09 집 Windows 실측: 데몬의 모듈
+ *  그래프가 비동기 import 를 기다리는 동안 폴백이 먼저 돌아 stdout 1줄·로그 파일 0줄). 순서에 기대지 않는다.
+ *  로깅을 켠 **직후**(사이에 await 없이) 불러야 한다 — 그 사이 폴백이 미러로 파일에 쓰면 두 줄이 된다.
  */
-export const flushEnvLoadLog = (): void => {
-  if (envLogFlushed || envLoadSummary === null) return;
-  envLogFlushed = true;
-  console.log(envLoadSummary);
+export const flushEnvLoadLog = (toLogFile?: (line: string) => void): void => {
+  if (envLoadSummary === null) return;
+  if (!envLogFlushed) {
+    envLogFlushed = true;
+    envLogInFile = toLogFile !== undefined; // 로깅을 켠 뒤의 명시 호출 — 콘솔 미러가 파일에도 쓴다
+    console.log(envLoadSummary);
+  } else if (toLogFile !== undefined && !envLogInFile) {
+    envLogInFile = true;
+    toLogFile(envLoadSummary);
+  }
 };
 
 // 부작용 실행 — 진입점이 `import "./core/load-env.js"` 를 **가장 먼저** 두면 이 시점에 로드된다

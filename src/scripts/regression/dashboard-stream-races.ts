@@ -337,6 +337,8 @@ const sseRaces = async (): Promise<Assertion[]> => {
   const core = js("chat-core.js");
   vm.runInContext(section(core, "      const renderedMsgKeys = new Set();", "      /**\n       * 빈 채팅 자리에"), ctx);
   vm.runInContext(section(js("virtualization.js"), "      const vtTsOf =", "      // 하단 재-pin"), ctx);
+  // 독립 출력 판정(2026-12-08)은 sse.js 가 부른다 — 대역이 아니라 util.js 원문 한 줄.
+  vm.runInContext((/const standaloneIdOf = [^\n]*\n/.exec(js("util.js"))?.[0] ?? "") + (/const isStandaloneMessage = [^\n]*\n/.exec(js("util.js"))?.[0] ?? ""), ctx);
   vm.runInContext(js("sse.js"), ctx);
   vm.runInContext(section(js("axis1-options.js"), "      const queueOptimisticBubble", null), ctx);
   vm.runInContext(section(js("tabs.js"), "      const resetStreamState = () => {", "      // active 세션 이력 fetch"), ctx);

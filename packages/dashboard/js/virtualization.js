@@ -492,7 +492,7 @@
             const ty = it.node.dataset.type || "";
             if (Number.isFinite(t) && ty.indexOf("channel.message") === 0) {
               const role = ty.endsWith(".out") ? "assistant" : "user";
-              const k = msgKey(t, role);
+              const k = msgKey(t, role, it.node.dataset.standalone || ""); // 독립 출력은 자기 식별자 키(2026-12-08).
               renderedMsgKeys.delete(k);
               // 이력 행은 id 로도 등록돼 있다 — 같이 지워야 다시 로드된다(대칭).
               const rid = it.node.dataset ? it.node.dataset.id : undefined;

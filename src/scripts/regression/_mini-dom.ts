@@ -559,8 +559,11 @@ export const internalTextHelpersSource = (i18nStub = true): string => {
   // 화면에 그리지 않는 내부 기록 메시지 판정(2026-11-02) — 이력 병합·진행 턴 이어받기가 부른다.
   const c = /const isInternalMessage = [^\n]*\n/.exec(util)?.[0];
   const d = /const isRecordOnlyMessage = [\s\S]*?;\n/.exec(util)?.[0];
-  if (a === undefined || b === undefined || c === undefined || d === undefined) throw new Error("util.js 에서 내부 기록 판정을 못 찾음");
-  return `${i18nStub ? "const i18n = (k) => k;\n" : ""}${a}${b}${c}${d}`;
+  // 독립 출력 판정(2026-12-08) — 이력 병합·진행 턴 이어받기가 부른다.
+  const e = /const standaloneIdOf = [^\n]*\n/.exec(util)?.[0];
+  const f = /const isStandaloneMessage = [^\n]*\n/.exec(util)?.[0];
+  if (a === undefined || b === undefined || c === undefined || d === undefined || e === undefined || f === undefined) throw new Error("util.js 에서 내부 기록 판정을 못 찾음");
+  return `${i18nStub ? "const i18n = (k) => k;\n" : ""}${a}${b}${c}${d}${e}${f}`;
 };
 /** 응답 대역 — 검사가 URL 마다 값을 정한다. */
 export const jsonResponse = (body: unknown, status = 200): any => ({

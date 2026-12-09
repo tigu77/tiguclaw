@@ -438,7 +438,7 @@
        *   답 행이 있다. 그러면 끝난 턴이라 전부 이력으로 보낸다. 아니면 종전대로 마지막 묶음을 넘긴다.
        *  ★«아무 비서 행 뒤» 를 끝으로 세면 안 된다(적대 검토 F2) — 스케줄 배달·매니저 실패 보고처럼 턴 중간에도
        *   평범한 비서 행이 오고, 그걸 끝으로 세면 진행 턴 앞부분이 이력으로 가 그 행이 중복으로 버려졌다.
-       *   선택지(kind)·시스템 통지·첨부 행은 답이 아니다.
+       *   선택지(kind)·시스템 통지·첨부·독립 출력(실행형 커맨드 결과, 2026-12-08) 행은 답이 아니다.
        * @returns {{hist: any[], live: any[]}}
        */
       const splitLiveResume = (activities, entries, turnActive) => {
@@ -446,7 +446,7 @@
         const last = activities[activities.length - 1];
         const isAnswerRow = (e) =>
           !!e && e.role === "assistant" && typeof e.ts === "number" &&
-          !(typeof e.kind === "string" && e.kind !== "") && e.notice !== true &&
+          !(typeof e.kind === "string" && e.kind !== "") && e.notice !== true && !isStandaloneMessage(e) &&
           !(e.attachments && e.attachments.length);
         if (last.kind === "text" && entries.some((e) => isAnswerRow(e) && e.ts >= (last.ts ?? 0))) {
           return { hist: activities, live: [] };

@@ -33,6 +33,8 @@
         // 복합 커서의 두 번째 축도 같이 심는다 — 프루닝은 DOM 만 보고 커서를 되살리므로
         // id 가 없으면 ts 만 새로 당겨지고 id 는 옛 값에 남아 커서가 조용히 퇴행한다.
         if (typeof entry.id === "number") div.dataset.id = String(entry.id);
+        // 독립 출력 식별자 — 가상화 상한(`vtCap`)이 이 말풍선의 중복 제거 키를 되짚는다(라이브와 같은 표식).
+        if (isOut && isStandaloneMessage(entry)) div.dataset.standalone = standaloneIdOf(entry);
         // 완료 턴 표식 — 라이브와 같은 값(메뉴 «여기까지로 갈라내기»). 통지·사용자 메시지엔 없다.
         if (isOut && !isNotice && typeof entry.turnId === "string" && entry.turnId) div.dataset.turn = entry.turnId;
         const head = document.createElement("div");
@@ -285,7 +287,8 @@
         //  자기 키(ts|threadKey)는 buildHistoryDiv 안에서 건다.
         if (typeof entry.kind === "string" && entry.kind !== "") return buildHistoryDiv(entry);
         const role = entry.role === "assistant" ? "assistant" : "user";
-        const key = msgKey(entry.ts, role);
+        // 독립 출력 행은 자기 식별자 키 — `ts|role` 을 같이 등록하지 않아 같은 ms 의 다른 비서 글(라이브·보류)이 막히지 않는다(2026-12-08).
+        const key = msgKey(entry.ts, role, role === "assistant" ? standaloneIdOf(entry) : "");
         // ★같은 ms·같은 역할 행이 둘이면 `ts|role` 로는 **한쪽이 조용히 사라진다**
         //  (2026-08-23 3라운드). 복합 커서가 DB 에서 다 가져와도 여기서 버리면 소용없다 —
         //  같은 증상의 두 번째 경로다. 라이브 DB 실측 3,997행 중 3행(0.08%)이 해당한다.
@@ -497,7 +500,11 @@
             activityEnd++;
           }
           if (activityStart < end) previousActivity = merged[end - 1].a;
-          const m = activityStart > start ? merged[activityStart - 1].m : null;
+          // 독립 출력 행(실행형 커맨드 결과, 2026-12-08)은 답 후보가 아니다 — 제자리에 두고 그 앞의 행을 후보로 본다.
+          //  안 건너뛰면 같은 ms 의 [답, 결과, 조각] 에서 진짜 답이 옮겨지지 않아 답이 두 번 그려졌다(GPT R1).
+          let mi = activityStart - 1;
+          while (mi >= start && isStandaloneMessage(merged[mi].m)) mi--;
+          const m = mi >= start ? merged[mi].m : null;
           if (m && m.role === "assistant" && m.notice !== true &&
               !(typeof m.kind === "string" && m.kind !== "") && !(m.attachments && m.attachments.length) &&
               typeof text === "string" && text !== "" && typeof m.text === "string" &&
@@ -505,7 +512,7 @@
                 // 제안 태그 제거는 정본만 trimEnd 한다. 완료 답 표식이 있을 때만
                 // 이 차이를 허용한다 — 평범한 배달의 접두·접미 대응은 넓히지 않는다.
                 (typeof m.turnId === "string" && m.turnId !== "" && text.trimEnd() !== "" && m.text.trimEnd() === text.trimEnd()))) {
-            const [answer] = merged.splice(activityStart - 1, 1);
+            const [answer] = merged.splice(mi, 1);
             merged.splice(activityEnd - 1, 0, answer);
           }
           start = end;
@@ -542,6 +549,12 @@
             //   같이 안 봤다. 첨부(`mHasAtt`)가 이미 같은 이유로 예외인데 한 번 더 놓쳤다.
             //  `sawTextThread` 는 건드리지 않는다 — 선택지는 텍스트 세그먼트를 끝내지 않는다.
             if (typeof it.m.kind === "string" && it.m.kind !== "") {
+              units.push({ kind: "msg", entry: it.m });
+              continue;
+            }
+            // ★독립 출력 행(실행형 커맨드의 늦은 결과, 2026-12-08)도 **어떤 턴의 답이 아니다** — 세그먼트 중복으로 버리지 않고, 진행 중 턴의
+            //  세그먼트·답 짝(`sawTextThread`·`lastTextUnit`)과 강도 넘기기도 끊지 않는다. 끊으면 뒤의 진짜 답 행이 중복 말풍선으로 남았다.
+            if (isStandaloneMessage(it.m)) {
               units.push({ kind: "msg", entry: it.m });
               continue;
             }

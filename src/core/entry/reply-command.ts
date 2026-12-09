@@ -178,7 +178,7 @@ export const publishInternalHandled = (bus: EventBus, at: { channel: string; thr
 export const replyCommand = async (
   msg: { reply: (t: string, o?: { turnFailed?: boolean }) => Promise<unknown>; channel: string; threadKey: string },
   text: string,
-  opts?: { ephemeral?: boolean; turnFailed?: boolean },
+  opts?: { ephemeral?: boolean; turnFailed?: boolean; standalone?: string },
 ): Promise<OutCoords | undefined> => {
   await Promise.resolve(opts?.turnFailed === true ? msg.reply(text, { turnFailed: true }) : msg.reply(text)).catch(() => {});
   try {
@@ -188,6 +188,10 @@ export const replyCommand = async (
       text: text.slice(0, EVENT_TEXT_MAX),
       // 발행은 한다(라이브 화면엔 보인다) — 적재만 `event-persist` 가 건너뛴다.
       ...(opts?.ephemeral === true ? { ephemeral: true } : {}),
+      // ★독립 출력(2026-12-08) — 어떤 턴의 답도 마감도 아니다(실행형 커맨드의 늦은 결과). 값 = 그 출력의 식별자(실행의 셸 id) — 표식이자
+      //  중복 제거 키다(같은 ms 의 다른 비서 글과 갈린다). 화면은 그 대화의 다른 턴을 닫거나 그 답 자리에 합치지 않고 따로 그린다.
+      //  저장은 행 `data.standalone` 으로 따라간다(`event-persist`).
+      ...(typeof opts?.standalone === "string" && opts.standalone !== "" ? { standalone: opts.standalone } : {}),
     });
     return opts?.ephemeral === true ? undefined : at;
   } catch {

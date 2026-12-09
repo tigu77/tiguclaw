@@ -31,7 +31,8 @@
       // 쓰기 훅이 event.ts 를 그대로 chat_log 에 기록하므로, "ts|role" 키로 이미 렌더된
       // 메시지를 추적해 SSE 의 channel.message.in/out 이 같은 키면 스킵한다(안정 dedup).
       const renderedMsgKeys = new Set();
-      const msgKey = (ts, role) => String(ts) + "|" + role;
+      // 독립 출력(실행형 커맨드의 늦은 결과, 2026-12-08)은 셋째 인자 = 그 식별자(`standaloneIdOf`) — 같은 ms 의 다른 비서 글과 키가 갈린다.
+      const msgKey = (ts, role, standaloneId) => String(ts) + "|" + role + (standaloneId ? "|s:" + standaloneId : "");
       // 도구 스텝 dedup(기능 B) — chat-history 로 그린 영속 스텝과 SSE replay(같은 활동) 가
       // 겹치지 않게. 키 = ts|threadKey|seq (라이브 activity·영속 activity 동일).
       const renderedActivityKeys = new Set();

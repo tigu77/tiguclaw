@@ -419,7 +419,7 @@
                 return;
               }
             }
-          } else { cancelErrClear(tk); markTurnDone(tk); } // out = 성공 종결(즉시).
+          } else if (!isStandaloneMessage(ev.payload)) { cancelErrClear(tk); markTurnDone(tk); } // out = 성공 종결(즉시). 독립 출력(실행 결과)은 어떤 턴의 끝도 아니다(2026-12-08).
           // ★안 본 메시지 적재 (2026-08-12) — **활성 세션 가드보다 먼저** 해야 한다.
           //  아래 `!isActiveThread → return` 이 비활성 세션을 여기서 끊으므로, 그 뒤에 두면
           //  정작 세려던 경우(다른 탭에 온 답)에 한 번도 안 불린다. 실제로 그렇게 뒀다가
@@ -432,7 +432,7 @@
           if (!isActiveThread(tk)) return;
           // dedup — chat-history 로 이미 그린 과거 메시지면(ts|role 일치) 스킵.
           const role = ev.type === "channel.message.out" ? "assistant" : "user";
-          const key = msgKey(ev.ts, role);
+          const key = msgKey(ev.ts, role, role === "assistant" ? standaloneIdOf(ev.payload) : "");
           const draw = () => {
             if (renderedMsgKeys.has(key)) return;
             // ★재연결 replay 로 온 *과거* 메시지는 바닥에 붙이지 않는다 — 붙이면 옛 메시지가

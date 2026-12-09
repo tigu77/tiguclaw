@@ -85,6 +85,8 @@ for (const [label, root, source] of [["home", userDir, "user"], ["plugin", path.
 const node = `"${process.execPath}"`;
 write(path.join(W, "where.js"), "console.log('WHERE', process.cwd());");
 write(path.join(W, "slow.js"), "setTimeout(() => console.log('SLOW-DONE'), 20000);");
+write(path.join(W, "fail.js"), "console.log('FAIL-OUT'); process.exit(3);");
+ucmd("cfail", `---\nscope: projects\nrun: '${node} "${path.join(W, "fail.js")}"'\n---\n`);
 ucmd("crun", `---\nscope: projects\nrun: '${node} "${path.join(W, "where.js")}"'\n---\n`);
 ucmd("grun", "---\nrun: echo SHOULD-NOT\n---\n");
 ucmd("slow", `---\nscope: projects\nrun: '${node} "${path.join(W, "slow.js")}"'\n---\n`);
@@ -226,9 +228,41 @@ try {
     { ex: ex.kind === "run" ? { path: ex.project.path, script: ex.script } : ex, exG },
   );
   replies.length = 0;
+  // ★늦은 결과 = 독립 출력(2026-12-08, `run-result-standalone`) — 실제 셸 경로의 발행 원천과 저장(`chat_log.data`)을 같은 실행으로 잰다.
+  const { getEventBus } = await import("../../core/eventbus.js");
+  const { startEventPersistence } = await import("../../core/event-persist.js");
+  const { getRecentChatLog } = await import("../../store/chat-log.js");
+  startEventPersistence(getEventBus());
+  const outs: Array<Record<string, unknown>> = [];
+  getEventBus().subscribe((e) => { if (e.type === "channel.message.out") outs.push({ ...(e.payload as Record<string, unknown>) }); });
   await dispatch("/project run pa crun", tk);
   const ranHere = await until(() => replies.some((r) => r.includes("WHERE")), 15_000);
   c.check("④ 공통 실행형이 그 프로젝트 폴더에서 실제로 돈다", ranHere && replies.some((r) => r.includes(`WHERE ${A}`) || r.includes(A)), replies.slice(-2));
+  {
+    await until(() => outs.some((p) => String(p.text).includes("WHERE")), 5_000);
+    const startOut = outs.find((p) => String(p.text).startsWith("▶"));
+    const doneOut = outs.find((p) => String(p.text).includes("WHERE"));
+    const rows = getRecentChatLog({ threadKey: tk, limit: 50 });
+    const startRow = rows.find((r) => r.text.startsWith("▶"));
+    const doneRow = rows.find((r) => r.text.includes("WHERE"));
+    c.check(
+      "★실행형 늦은 결과(성공): 발행 payload `standalone` = 그 실행의 셸 id(빈 값 아님) · 저장 행 `data.standalone` 같은 값 / 즉시 시작 안내는 표식 없음(그 명령 턴의 응답 그대로)",
+      typeof doneOut?.standalone === "string" && doneOut.standalone !== "" && doneRow?.data?.standalone === doneOut.standalone &&
+        startOut !== undefined && startOut.standalone === undefined &&
+        startRow !== undefined && startRow.data?.standalone === undefined,
+      { startOut, doneOut, startRow, doneRow },
+    );
+    await dispatch("/project run pa cfail", tk);
+    await until(() => outs.some((p) => String(p.text).includes("FAIL-OUT")), 15_000);
+    const failOut = outs.find((p) => String(p.text).includes("FAIL-OUT"));
+    const failRow = getRecentChatLog({ threadKey: tk, limit: 50 }).find((r) => r.text.includes("FAIL-OUT"));
+    c.check(
+      "★실행형 늦은 결과(실패): 발행 `standalone`(셸 id — 성공 실행과 다른 값) · 저장 `data.standalone` 같은 값",
+      typeof failOut?.standalone === "string" && failOut.standalone !== "" && failOut.standalone !== doneOut?.standalone &&
+        String(failOut.text).startsWith("❌") && failRow?.data?.standalone === failOut.standalone,
+      { failOut, failRow },
+    );
+  }
 
   // ── ⑤ 메뉴 — 텔레그램 /project open · 브리지 GET ────────────────────────
   offers.length = 0;
@@ -372,6 +406,14 @@ try {
   const already = replies.filter((r) => r.includes(translate("srv.project.runAlready", { command: "slow", project: "pa" }))).length;
   const stopped = await pc.stopProjectRuns(tk);
   c.check("★R1⑥ A·B 공통 slow 동시 실행은 둘 다 시작 · 같은 A 두 번째는 «이미 실행 중»", started === 2 && already === 1 && stopped === 2, { started, already, stopped, replies });
+  {
+    // 중지된 실행의 늦은 결과도 독립 출력 — 셸 종료가 알리는 그 한 통.
+    const stopHeads = ["pa", "pb"].map((project) => translate("srv.project.runStopped", { command: "slow", project }));
+    const isStop = (p: Record<string, unknown>): boolean => stopHeads.some((h) => String(p.text).startsWith(h));
+    await until(() => outs.filter(isStop).length >= 2, 10_000);
+    const stopOuts = outs.filter(isStop);
+    c.check("★실행형 늦은 결과(중지): 발행 payload `standalone`(셸 id) — 동시에 멈춘 두 실행은 서로 다른 값", stopOuts.length === 2 && stopOuts.every((p) => typeof p.standalone === "string" && p.standalone !== "") && stopOuts[0]!.standalone !== stopOuts[1]!.standalone, stopOuts);
+  }
 
   // ── ② 도구(register_command scope) · ⑦ list_commands · ⑧ 인벤토리 ──────
   type Tools = Record<string, { handler: (a: Record<string, unknown>, e: unknown) => Promise<{ content?: { text?: string }[]; isError?: boolean }>; inputSchema?: unknown }>;

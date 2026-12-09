@@ -269,6 +269,9 @@
       // 문구/빈 본문으로 추측하지 않고 서버의 내부+recordOnly 명시 표식을 함께 확인한다.
       const isRecordOnlyMessage = (m) => isInternalMessage(m) &&
         (m.recordOnly === true || (!!m.data && typeof m.data === "object" && m.data.recordOnly === true));
+      /** «독립 출력» 의 식별자(2026-12-08 — 실행형 커맨드의 늦은 결과, 서버 `replyCommand` `standalone` = 그 실행의 셸 id). 표식이자 식별자 — 어떤 턴의 답도 마감도 아니어서 다른 턴 카드를 닫거나 그 답 자리에 합치지 않고, 진행 턴 이어받기가 «답» 으로 세지 않으며, 중복 제거 키도 이 값으로 가른다(같은 ms 의 다른 비서 글과 섞이지 않게). 라이브 payload 는 `standalone`, 이력 행은 `data.standalone`. 아니면 "". */
+      const standaloneIdOf = (m) => { const v = !m ? undefined : m.standalone !== undefined ? m.standalone : (!!m.data && typeof m.data === "object" ? m.data.standalone : undefined); return typeof v === "string" && v !== "" ? v : ""; };
+      const isStandaloneMessage = (m) => standaloneIdOf(m) !== "";
       const currentLocale = () =>
         (window.__TIGU_I18N__ && window.__TIGU_I18N__.locale) || "ko";
 

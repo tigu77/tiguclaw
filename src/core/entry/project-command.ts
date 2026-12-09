@@ -358,7 +358,9 @@ const startRun = async (msg: SlashCtx["msg"], project: LinkedProject, command: s
   void started.done
     .then(async (r) => {
       RUNS.delete(started.shellId);
-      await replyCommand(msg, formatRunResult(command, project.name, r, Date.now() - t0));
+      // ★늦게 오는 결과(성공·실패·중지)는 **독립 출력**이다 — 그 사이 이 대화에서 돈 다른 턴의 답이 아니다(2026-12-08).
+      //  표식 없이 보내면 대시보드가 직전 턴 카드의 답으로 흡수해 결과가 사라지고 그 답의 행 좌표가 바뀌었다.
+      await replyCommand(msg, formatRunResult(command, project.name, r, Date.now() - t0), { standalone: started.shellId });
     })
     .catch(() => {
       /* 결과 전송 실패 — 셸 카드에 결과가 남는다 */

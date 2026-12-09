@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.90.1] - 2026-12-09
+
+### Fixed
+- On the dashboard, the result that a runnable command (`run:`) posts when it finishes could merge into another answer in the same conversation and not show, or overwrite an answer still in progress, clearing its progress indicator and freezing its elapsed-time display. Results (success, failure, or stop) that arrive after you update now appear once as a separate message, live, after a refresh, and after switching tabs.
+
+### Remaining security risk
+- The OpenAI Agents SDK still installs `tar@7.5.22` as a transitive dependency, unchanged from v0.90.0. This candidate's audit reports 23 advisories directly against `tar`, two more than at the v0.90.0 release (`GHSA-5qxq-cgm8-6j7r` and `GHSA-343g-5v7x-x325`). Both let an untrusted archive exhaust memory during extraction. We found no path to that extraction in the default product code we reviewed, but the risk from the installed dependency remains. `npm audit` still exits with code `1` and reports five related packages at high severity. We will update once the SDK ships a fix.
+
 ## [0.90.0] - 2026-12-04
 
 ### Added
@@ -1426,7 +1434,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries before 0.40.0 are available in Korean only — see [CHANGELOG.ko.md](CHANGELOG.ko.md).
 
-[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.90.0...HEAD
+[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.90.1...HEAD
+[0.90.1]: https://github.com/tigu77/tiguclaw/compare/v0.90.0...v0.90.1
 [0.90.0]: https://github.com/tigu77/tiguclaw/compare/v0.89.0...v0.90.0
 [0.89.0]: https://github.com/tigu77/tiguclaw/compare/v0.88.1...v0.89.0
 [0.88.1]: https://github.com/tigu77/tiguclaw/compare/v0.88.0...v0.88.1

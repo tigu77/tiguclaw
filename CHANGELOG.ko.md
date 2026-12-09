@@ -8,6 +8,14 @@
 
 ## [Unreleased]
 
+## [0.90.1] - 2026-12-09
+
+### 수정
+- 대시보드에서 실행형 커맨드(`run:`)가 끝난 뒤 오는 결과가 같은 대화의 다른 답에 합쳐져 보이지 않거나, 진행 중인 답의 본문을 덮고 그 진행 표시를 끄고 경과 시간 표시를 멈추던 문제를 수정했습니다. 업데이트 후 도착하는 결과(성공·실패·중지)는 실시간 화면·새로고침·탭 전환 어디서나 별도 메시지로 한 번 표시됩니다.
+
+### 남은 보안 위험
+- OpenAI Agents SDK가 간접 설치하는 `tar@7.5.22`는 v0.90.0과 같은 버전입니다. 이 후보의 감사에서는 `tar`에 대한 직접 권고가 23건으로, v0.90.0 발행 때보다 2건(`GHSA-5qxq-cgm8-6j7r`, `GHSA-343g-5v7x-x325`) 늘었습니다. 둘 다 신뢰할 수 없는 압축 파일을 풀 때 메모리를 소진시키는 문제입니다. 검토한 기본 제품 코드에서 해당 압축 해제 경로는 확인하지 못했지만, 설치된 의존성의 위험은 남아 있습니다. `npm audit`는 여전히 종료 코드 `1`이며, 관련 패키지 5개를 높은 등급으로 집계합니다. SDK가 수정판을 내면 갱신합니다.
+
 ## [0.90.0] - 2026-12-04
 
 ### 추가
@@ -2976,7 +2984,8 @@ First public release.
 - **HTTP bridge** — call the assistant from other local apps; data-driven custom endpoints and commands.
 - **Bilingual README** (English + 한국어) with step-by-step key/token guides and an uninstall guide.
 
-[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.90.0...HEAD
+[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.90.1...HEAD
+[0.90.1]: https://github.com/tigu77/tiguclaw/compare/v0.90.0...v0.90.1
 [0.90.0]: https://github.com/tigu77/tiguclaw/compare/v0.89.0...v0.90.0
 [0.89.0]: https://github.com/tigu77/tiguclaw/compare/v0.88.1...v0.89.0
 [0.88.1]: https://github.com/tigu77/tiguclaw/compare/v0.88.0...v0.88.1

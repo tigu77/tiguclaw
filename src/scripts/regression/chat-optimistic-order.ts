@@ -30,7 +30,7 @@ const vtItems=[],vtIndex=new Map(),cardByThread=new Map(),pendingQueued=[],rende
 const vtObserver={observe:()=>{}};let vtReorderAnchor=null;const pageScroll=()=>false,pinsBottom=()=>true;let vtJumpTop=false;const getClientH=()=>800;
 const vtRecomputeDividers=()=>{},vtCap=()=>{},scheduleRelayout=()=>{},applyFilter=()=>{},refreshChatEmpty=()=>{},scrollChatToNewest=()=>{};
 const assistantName='assistant',i18n=x=>x,makeCardCaret=()=>new Node('span');
-const buildChannelBadge=()=>null,renderModelLabel=()=>{},isInternalText=()=>false,isInternalMessage=()=>false,isRecordOnlyMessage=()=>false,setTurnModel=()=>{},setTurnCost=()=>{},renderKindIcon=()=>'';
+const buildChannelBadge=()=>null,renderModelLabel=()=>{},isInternalText=()=>false,isInternalMessage=()=>false,isRecordOnlyMessage=()=>false,isStandaloneMessage=()=>false,standaloneIdOf=()=>'',setTurnModel=()=>{},setTurnCost=()=>{},renderKindIcon=()=>'';
 const setChatBody=(el,text)=>{el.textContent=text};
 const buildReplyRef=()=>null,buildAttachmentsPreview=()=>new Node();
 const ADAPTERS=['codex'],isEndpointThread=()=>false,metaEffort=()=>'',renderedActivityKeys=new Set(),actKey=(ts,t,s)=>ts+'|'+t+'|'+s;

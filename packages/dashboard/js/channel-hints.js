@@ -443,6 +443,10 @@
         // 누적 평문 델타는 폐기되고 out 전체본으로 치환 = 부분 렌더 오차 자가치유.
         // 완료 턴 표식(2026-10-15) — 저장이 확인된 정상 답에만 온다. 메뉴 «여기까지로 갈라내기» 가 이 값을 찾는다(통지엔 없다).
         const turnId = isOut && payload.notice !== true && payload.turn && typeof payload.turn.id === "string" ? payload.turn.id : "";
+        // ★독립 출력(실행형 커맨드의 늦은 결과, 2026-12-08)은 어떤 턴의 답도 아니다 — 아래 답 승격·세그먼트 확정 분기에 들이지 않고, 마감도 하지 않는다.
+        //  들이면 마감된 직전 카드의 답 말풍선에 흡수돼 결과가 사라지고 그 답의 행 좌표(`data-rowts`)가 바뀌었다. 열린 턴이면 진행 말풍선을 덮고 닫았다.
+        //  그 턴의 본문·좌표·진행·경과 시간은 그대로 두고 독립 말풍선 하나로만 그린다(아래 공통 경로, 그룹 밖).
+        const standalone = isOut && isStandaloneMessage(payload);
         // ★«내부 처리» 통지(`audience:"internal"`, 2026-11-02 notify-owner-report-contract §12)는 답이 아니다 — 아래 답 승격·세그먼트 중복
         //  분기에 들이지 않는다. 활동 없이 끝난 생략 턴이면 직전 턴의 마감된 카드가 남아 있어, 들이면 그 답 말풍선에 흡수돼 상태 줄이
         //  사라지고 직전 답의 행 좌표(`data-rowts`)까지 바뀐다(GPT 코드 R1 재현). 아래 통지 경로가 상태 줄 + 열린 카드 마감을 한다.
@@ -463,7 +467,7 @@
             scheduleRelayout();
             return;
           }
-        } else if (isOut) {
+        } else if (isOut && !standalone) {
           const card = cardByThread.get(thread);
           // 인터리브(2026-07-13): 이 턴이 kind:"text" 세그먼트를 냈으면 마지막 텍스트는 이미
           // 세그먼트 버블이 소유 → 최종 답변 버블을 따로 만들거나 승격하지 않는다(중복 방지). 턴만 마감.
@@ -514,6 +518,7 @@
         div.dataset.type = (ev.type || "").toLowerCase();
         if (ev.ts != null) div.dataset.ts = String(ev.ts); // prune 후 커서 복구용 수치 ts.
         if (turnId) div.dataset.turn = turnId;
+        if (standalone) div.dataset.standalone = standaloneIdOf(payload); // 가상화 상한(`vtCap`)이 중복 제거 키를 되짚는다(이력과 같은 표식).
         const head = document.createElement("div");
         head.className = "bubble-meta"; // 채팅 버블 메타 줄 간격(생성 지점 4곳 공통).
         head.appendChild(makeCardCaret()); // 도구 카드와 **같은 캐럿** — 맨 앞.
@@ -543,7 +548,7 @@
         // ★사용자 메시지가 진행 중 턴에 끼어들면 그 자리에서 그룹을 닫는다 (2026-08-12).
         //  안 닫으면 이후 답변이 **이 메시지보다 위**(턴 시작 때 잡힌 자리)에 그려진다.
         if (!isOut) interruptOpenTurn(thread);
-        const group = isOut ? completeTurnGroup(thread) : null;
+        const group = isOut && !standalone ? completeTurnGroup(thread) : null;
         if (group) {
           confirmTurnGroupTs(cardByThread.get(thread), ev.ts);
           group.appendChild(div); // 그룹 내 스텝 카드 다음 = 답변 말풍선(서브트리 변형 → RO 반영).

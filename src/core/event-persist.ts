@@ -379,6 +379,8 @@ const startChatLogPersistence = (bus: EventBus): void => {
       const isCopy = payload.copyOfRecorded === true;
       // 답글 표시(2026-10-23, `core/reply-preview.ts`) — 사용자 메시지에만. 새로고침·다른 기기에서도 카드 위 «↩ 원문» 이 뜬다.
       const replyTo = event.type === "channel.message.in" ? replyPreviewFromPayload(payload.replyTo) : undefined;
+      // 독립 출력 식별자(`standalone`, 2026-12-08 — `replyCommand`) — out 에서만. 새로고침·탭 전환 뒤에도 다른 턴과 섞이지 않고 같은 키로 중복이 걸린다.
+      const standaloneId = event.type === "channel.message.out" && typeof payload.standalone === "string" ? payload.standalone : "";
       const chatId = isCopy ? originalRowOfCopy(payload.copyOf) : recordChatMessage({
         ts: event.ts, // ★event.ts 그대로 — 클라이언트 dedup 키.
         threadKey,
@@ -389,14 +391,15 @@ const startChatLogPersistence = (bus: EventBus): void => {
         // 시스템 통지 표식 승계 — 새로고침 후에도 비서 발화와 구분되게. 라이브만 구분되면
         // 같은 데이터가 경로마다 달라진다(모델 표시에서 겪은 함정과 동형).
         ...(payload.notice === true ? { notice: true } : {}),
-        // replyTo와 내부 표식을 한 data에 합친다. recordOnly는 internal out에서만 신뢰한다.
-        ...((replyTo !== undefined || (event.type === "channel.message.out" && payload.audience === "internal")) ? {
+        // replyTo와 내부·독립 표식을 한 data에 합친다. recordOnly는 internal out에서만 신뢰한다.
+        ...((replyTo !== undefined || (event.type === "channel.message.out" && (payload.audience === "internal" || standaloneId !== ""))) ? {
           data: {
             ...(replyTo !== undefined ? { replyTo } : {}),
             ...(event.type === "channel.message.out" && payload.audience === "internal" ? {
               audience: "internal",
               ...(payload.recordOnly === true ? { recordOnly: true } : {}),
             } : {}),
+            ...(standaloneId !== "" ? { standalone: standaloneId } : {}),
           },
         } : {}),
         // 실제 응답 모델 — 있으면 함께 영속(새로고침 후 표시). 없으면 키 생략(거짓값 금지).

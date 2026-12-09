@@ -12,6 +12,9 @@ import { flushEnvLoadLog } from "../../core/load-env.js";
 import { initFileLogging, logToFileOnly } from "../../core/logging.js";
 import { migrateLegacyAgent } from "../../core/paths.js";
 
+// 폴백 선행 모드 — 진입점의 모듈 그래프가 비동기 import 를 기다리는 동안 이벤트 루프가 도는 것을 **결정적으로** 흉내 낸다:
+//  로깅을 켜기 전에 한 번 양보하면 load-env 가 먼저 예약한 폴백이 먼저 돈다(2026-12-09 Windows 실측 순서).
+if (process.env.LOG_DIAG_FALLBACK_FIRST === "1") await new Promise((r) => setImmediate(r));
 // 로거 설치 직전 표식(콘솔에만) — 폴백이 이보다 먼저 `[env]` 를 냈는지(로거 설치 전 선행)를 부모가 본다.
 process.stdout.write("LOG_DIAG_BEFORE_LOGGING\n");
 const logFile = initFileLogging();

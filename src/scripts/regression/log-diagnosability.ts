@@ -17,11 +17,11 @@
  * ★소스 정규식으로는 이걸 못 본다 — 종전에도 `console.log` 호출은 멀쩡히 **있었다**.
  *  문제는 그게 **언제** 불리느냐였다. 그래서 자식 프로세스를 띄워 **실제로 찍힌 것**을 본다.
  */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { assert, spawnWithin, type Assertion, type RegressionCheck } from "./_framework.js";
 import { readSource, sourceOrder } from "./_wiring.js";
 
@@ -54,8 +54,8 @@ export const check: RegressionCheck = {
     const shaped = `${"1234567890"}:${"AA"}${"z".repeat(33)}`;
     const childEnvReport = (stdout: string): string => (stdout.match(/LOCALAPPDATA_KEYS=(\S+)/) ?? [])[1] ?? "미출력";
     // ★시한을 넘기면 **자식을 죽인다** — `spawnWithin` 이 그걸 맡는다(2026-09-20).
-    // 명시 flush 모드 고정(부모 env 가 바꾸지 못하게).
-    const r = await spawnChild("로거 자식 실행", ["--import", "tsx", child, shaped], { LOG_DIAG_SKIP_FLUSH: "0" });
+    // 명시 flush·명시 먼저 순서로 고정(부모 env 가 바꾸지 못하게).
+    const r = await spawnChild("로거 자식 실행", ["--import", "tsx", child, shaped], { LOG_DIAG_SKIP_FLUSH: "0", LOG_DIAG_FALLBACK_FIRST: "0" });
     const cap = { out: r.out, err: r.err, logPath: (r.out.match(/LOGFILE=(.+)/) ?? [])[1] ?? "" };
     const fileText =
       cap.logPath === "" ? "" : await readFile(cap.logPath.trim(), "utf8").catch(() => "");
@@ -109,22 +109,20 @@ export const check: RegressionCheck = {
       ),
     );
     // ★폴백이 로거 설치 **전에** 먼저 도는 경우도 잰다 (2026-12-09 집 Windows 실측: 데몬 stdout 1줄·로그 파일 0줄).
-    //  진입점의 모듈 그래프가 비동기 import 를 기다리는 동안 이벤트 루프가 돌면 폴백이 먼저 콘솔로 낸다. 맥 자식은
-    //  그 대기가 없어 위 단언이 못 본다 — 플랫폼만 win32 로 보이게 하면 load-env 가 `windows-tools.mjs` 를 기다려
-    //  같은 순서가 된다. 홈을 따로 줘 위 자식의 로그 파일과 섞지 않는다(env 는 위와 같은 `spawnChild`).
-    const winRoot = mkdtempSync(path.join(tmpdir(), "log-diag-win32-"));
+    //  진입점의 모듈 그래프가 비동기 import 를 기다리는 동안 이벤트 루프가 돌면 폴백이 먼저 콘솔로 낸다. 그 대기 길이는
+    //  OS·기계마다 달라(플랫폼을 win32 로 흉내 낸 자식도 Linux CI 에선 명시 flush 가 먼저였다) 자식이 로깅 전에 한 번
+    //  양보해 순서를 고정한다. 홈을 따로 줘 위 자식의 로그 파일과 섞지 않는다(env 는 위와 같은 `spawnChild`).
+    const ffRoot = mkdtempSync(path.join(tmpdir(), "log-diag-fallback-first-"));
     try {
-      const preload = path.join(winRoot, "as-win32.mjs");
-      writeFileSync(preload, `Object.defineProperty(process, "platform", { value: "win32" });\n`);
-      const runWin32 = async (home: string, skipFlush: "0" | "1") => {
-        const w = await spawnChild(`로거 자식 실행(win32 분기·${home})`, ["--import", pathToFileURL(preload).href, "--import", "tsx", child], {
-          TIGUCLAW_HOME: path.join(winRoot, home), LOG_DIAG_SKIP_FLUSH: skipFlush,
+      const runFallbackFirst = async (home: string, skipFlush: "0" | "1") => {
+        const w = await spawnChild(`로거 자식 실행(폴백 선행·${home})`, ["--import", "tsx", child], {
+          TIGUCLAW_HOME: path.join(ffRoot, home), LOG_DIAG_SKIP_FLUSH: skipFlush, LOG_DIAG_FALLBACK_FIRST: "1",
         });
         const log = (w.out.match(/LOGFILE=(.+)/) ?? [])[1]?.trim() ?? "";
         const lines = (log === "" ? "" : await readFile(log, "utf8").catch(() => "")).split("\n");
         return { w, log, lines, env: lines.filter((l) => l.includes("[env] ")).length };
       };
-      const explicit = await runWin32("home", "0");
+      const explicit = await runFallbackFirst("home", "0");
       const envAt = explicit.lines.findIndex((l) => l.includes("[env] "));
       const markAt = explicit.lines.findIndex((l) => l.includes("LOG_DIAG_AFTER_EXPLICIT_FLUSH"));
       const outLines = explicit.w.out.split("\n");
@@ -134,7 +132,7 @@ export const check: RegressionCheck = {
       const beforeLoggingAt = outLines.findIndex((l) => l.includes("LOG_DIAG_BEFORE_LOGGING"));
       out.push(
         assert(
-          "검사 전제: win32 흉내 자식에서 폴백이 로거 설치 전에 먼저 돈다",
+          "검사 전제: 폴백 선행 자식에서 폴백이 로거 설치 전에 먼저 돈다",
           outEnvAt !== -1 && beforeLoggingAt !== -1 && outEnvAt < beforeLoggingAt,
           `콘솔 [env] 줄 ${outEnvAt} / 설치 직전 표식 ${beforeLoggingAt}`,
         ),
@@ -149,7 +147,7 @@ export const check: RegressionCheck = {
         ),
       );
       // 명시 flush 가 없는 진입점은 폴백 하나로 찍힌다 — 사라지거나 겹치면 안 된다.
-      const fallback = await runWin32("home-fallback", "1");
+      const fallback = await runFallbackFirst("home-fallback", "1");
       const fbOut = fallback.w.out.split("\n").filter((l) => l.includes("[env] ")).length;
       out.push(
         assert(
@@ -158,7 +156,7 @@ export const check: RegressionCheck = {
           `rc=${fallback.w.code} · stdout ${fbOut}건`,
         ),
       );
-      const leaked = [["기본", r.out], ["win32 명시", explicit.w.out], ["win32 폴백", fallback.w.out]]
+      const leaked = [["기본", r.out], ["폴백 선행 명시", explicit.w.out], ["폴백만", fallback.w.out]]
         .map(([name, o]) => `${name}=${childEnvReport(o)}`);
       out.push(
         assert(
@@ -168,7 +166,7 @@ export const check: RegressionCheck = {
         ),
       );
     } finally {
-      rmSync(winRoot, { recursive: true, force: true });
+      rmSync(ffRoot, { recursive: true, force: true });
     }
 
     // ★② 정상 상태는 error 가 아니다.

@@ -181,6 +181,14 @@ export const check: RegressionCheck = {
         `search=${js.includes("jumpTs")} tabs=${tabs.includes("window.jumpToMessageTs")} hist=${hist.includes("window.vtScrollToTs")} vt=${vt.includes("window.vtScrollToTs")}`,
       ),
       assert(
+        // ★도착지는 시각이 아니라 **그 행**으로 고른다(2026-12-11) — 검색이 행 id 를 넘기고 → tabs 가 `searchHitPick`(정확 선택, 못 고르면 가장 가까운 줄)으로
+        //  점프한다. 시각만 넘기면 세그먼트로 그린 답 바로 뒤의 줄에 내려앉았다. 고르는 동작 자체는 `runtime-notice-shown-once` 가 실행해 본다.
+        "★결과 클릭이 행 id 로 그 행을 고른다(jumpRef → searchHitPick → replyTargetPick · 폴백 vtNearestTo)",
+        js.includes("jumpRef") && tabs.includes("meta.jumpRef") && tabs.includes("searchHitPick(") &&
+          hist.includes("const searchHitPick") && vt.includes("const vtNearestTo"),
+        `search=${js.includes("jumpRef")} tabs=${tabs.includes("searchHitPick(")} hist=${hist.includes("const searchHitPick")} vt=${vt.includes("const vtNearestTo")}`,
+      ),
+      assert(
         // ★못 닿으면 **말한다**. 조용히 세션만 열리면 사용자는 클릭이 씹혔다고 읽는다.
         "★점프 실패를 사용자에게 알린다(조용한 실패 0)",
         tabs.includes("notifyJumpMiss") && js.includes("notifyJumpMiss"),

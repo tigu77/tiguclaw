@@ -58,6 +58,8 @@ export interface RouteOutput {
    * (고지 문구는 이미 text 에 facade 가 덧붙였음 — 이 필드는 관측/메타 용.)
    */
   modelOverrideRejected?: { requested: string; fellBackTo: string };
+  /** 런타임 output 그대로 — `text` 끝에 붙은 런타임 안내(대화 기록 화면이 통지 행으로 가른다, `deliverTurnReply`). */
+  runtimeNotice?: string;
 }
 
 export const route = async (
@@ -270,5 +272,6 @@ export const route = async (
     ...(typeof out.reasoning === "string" && out.reasoning !== "" ? { reasoning: out.reasoning } : {}),
     ...(out.usage !== undefined ? { usage: out.usage } : {}),
     ...(out.turn !== undefined ? { turn: out.turn } : {}),
+    ...(out.runtimeNotice !== undefined ? { runtimeNotice: out.runtimeNotice } : {}),
   };
 };

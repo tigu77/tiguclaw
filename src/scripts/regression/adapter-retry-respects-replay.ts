@@ -198,12 +198,20 @@ export const check: RegressionCheck = {
       );
       if (use !== "") {
         const fn = new Function(
-          "isToolsUnsupported", "e", "toolsNone", "mcpServers", "effectiveAc", "input", "canReplay",
+          "isToolsUnsupported", "e", "toolsNone", "mcpServers", "effectiveAc", "input", "canReplay", "progressed",
           `return (${use});`,
         ) as (...a: unknown[]) => boolean;
-        const run = (guard: unknown): boolean =>
+        const run = (guard: unknown, progressed = false): boolean =>
           fn(() => true, new Error("tools unsupported"), false, [{}],
-             { signal: { aborted: false } }, { replay: guard }, canReplay);
+             { signal: { aborted: false } }, { replay: guard }, canReplay, progressed);
+        // 읽기 전용 도구(Read)는 guard 를 더럽히지 않는다 — 그래도 «진행 뒤» 면 다시 묻지 않는다(2026-12-11).
+        out.push(
+          assert(
+            "★★읽기 전용 도구가 이미 돌았거나 글이 나간 뒤(진행 뒤)에는 guard 가 깨끗해도 no-tools 재시작을 하지 않는다",
+            !run(before, true),
+            `재시작=${run(before, true)}`,
+          ),
+        );
         out.push(
           assert(
             "★부작용 **전** tools-unsupported 는 no-tools 로 복구한다",

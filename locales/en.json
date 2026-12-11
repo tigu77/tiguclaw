@@ -1193,6 +1193,8 @@
   "srv.model.fallback": "⚠️ The selected model `{model}` couldn't be used, so the default model answered.",
   "srv.model.fallbackHowTo": "To choose a model again: `/model <provider:model>`.",
   "srv.model.fallbackReason": "Reason: {reason}",
+  "srv.openai.answeredWithoutTools": "ℹ️ This model (`{model}`) doesn't support tools, so this answer was made without them — no files, web pages, or other tools were used.",
+  "srv.openai.toolsRejectedAfterProgress": "This model refused tools partway through the answer, so the answer couldn't be finished. The request wasn't run again so that tool runs or text already produced aren't repeated. Switch to a model that supports tools and ask again.",
   "srv.model.overrideUnusable": "⚠️ This conversation's model override `{override}` can't be used, so the session profile or default model is used instead — clear it with `/model reset`.",
   "srv.model.specIssue.form": "'{spec}' in {where} isn't in `provider:model` form, so it's skipped.",
   "srv.model.specIssue.misconfigured": "'{spec}' in {where} is skipped because provider '{provider}' is misconfigured and was ignored — see the `[settings] models.providers.{provider}` warning above.",

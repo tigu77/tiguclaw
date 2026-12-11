@@ -131,6 +131,8 @@ import {
   isReplaySafeTool,
   markToolDispatch,
 } from "../replay-safety.js";
+import { markReplayBlocked, withPartialReport } from "../partial-failure.js";
+import { translate } from "../../i18n.js";
 import { isReadOnlyTool } from "./openai-codex-oauth.js";
 import {
   runPreToolUseHooks,
@@ -625,6 +627,9 @@ export const runOpenAi = async (
   let reportMarked = false;
   /** 도구 미지원으로 도구 없이 다시 물었나 — 그 시도는 생략을 증명하지 못한다(§3-3). */
   let toolsDropped = false;
+  /** 이 턴에서 모델이 부른 도구 이름 · 흘려보낸 글 — 도구 미지원 거부가 «진행 뒤» 에 왔는지 가른다(그때는 도구 없이 다시 묻지 않는다). */
+  const calledTools = new Set<string>();
+  let streamedText = "";
   // 선택지를 전달하지 못해 텍스트로 대신 물어야 하는 질문 — 비어 있지 않으면 보고 생략을 증명하지 않는다(판정은 prompt-options 팩토리).
   const fallbackQuestions = new Set<string>();
 
@@ -1586,6 +1591,7 @@ export const runOpenAi = async (
             typeof data.delta === "string"
           ) {
             deltaStream.push(data.delta); // coalesce → publish (순수 텍스트 증분).
+            streamedText += data.delta;
           }
         } else if (
           ev.type === "run_item_stream_event" &&
@@ -1599,6 +1605,7 @@ export const runOpenAi = async (
             | { type?: unknown; name?: unknown; arguments?: unknown; callId?: unknown; call_id?: unknown }
             | undefined;
           if (raw?.type === "function_call" && typeof raw.name === "string") {
+            calledTools.add(raw.name);
             // 이 도구 앞까지 누적된 연속 텍스트가 있으면 kind:"text" 로 먼저 닫는다
             // (인터리브 순서 보존 — 텍스트 세그먼트가 이 도구보다 낮은 seq 를 받게).
             closeTextSegment();
@@ -1804,11 +1811,17 @@ export const runOpenAi = async (
     //  이 재시작도 «원 요청을 처음부터 다시» 다. 도구 미지원이 **실행 전에** 드러난 경우는
     //  종전대로 복구하고(그때는 guard 가 비어 있다), 이미 도구가 실행에 들어갔으면 멈춘다 —
     //  두 번째 시도가 성공하면 앞의 부분 실행 실패가 새 성공 응답에 가려진다.
+    // ★★**읽기 전용 도구라도 «진행 뒤» 거부면 다시 묻지 않는다** (2026-12-11). guard 는 되돌릴 수 없는 도구만 세서,
+    //  `Read` 가 성공한 뒤 후속 요청이 같은 400 을 받으면 원 질문을 도구 없이 다시 물어 **읽은 결과를 버린 답을 정상 성공**으로
+    //  냈다(합성 서버 재현: 두 번째 요청 거부 → 세 번째 요청 도구 0개 → «WIRE » 성공). 도구 결과를 지시로 올려 다시 보내지도
+    //  않는다 — 같은 맥락을 안전하게 이어 갈 길이 없으니 부분 실패로 끝내고, 바깥 폴백도 원 질문을 다시 돌리지 않게 막는다.
+    const progressed = calledTools.size > 0 || streamedText !== "";
     if (
       isToolsUnsupported(e) &&
       !toolsNone &&
       mcpServers.length > 0 &&
       !effectiveAc.signal.aborted &&
+      !progressed &&
       canReplay(input.replay)
     ) {
       console.warn(
@@ -1842,6 +1855,21 @@ export const runOpenAi = async (
       toolsDropped = true;
       result = await runOnce(noToolsAgent, false);
     } else {
+      if (isToolsUnsupported(e) && !toolsNone && !effectiveAc.signal.aborted && progressed) {
+        // 되돌릴 수 없는 도구가 이미 시작돼 막힌 턴이면 그 사유(«어느 도구가 시작됐나», `replayBlockedReason`)를 그대로 둔다 —
+        //  퍼사드가 그것으로 표식한다. 여기서 막는 건 그 guard 가 아직 열려 있던 «진행» 뿐이다(GPT R1 F2).
+        if (canReplay(input.replay)) {
+          const reason = translate("srv.openai.toolsRejectedAfterProgress");
+          if (input.replay !== undefined) input.replay.blockedReason = reason;
+          markReplayBlocked(e, reason);
+        }
+        if (streamedText !== "") withPartialReport(e, streamedText);
+        console.warn(
+          `openai: '${model}' 진행 뒤 도구 거부 — 도구 없이 다시 묻지 않고 부분 실패로 끝냄 ` +
+            `(부른 도구=${[...calledTools].slice(0, 8).join(",") || "-"} 보인 글=${streamedText.length}자 ` +
+            `channel=${input.channel} thread=${input.threadKey})`,
+        );
+      }
       throw e;
     }
   }
@@ -1913,5 +1941,6 @@ export const runOpenAi = async (
     ...openAiTurnItemsField(turnToolItems, text),
     ...(lastTimeline !== undefined ? { timing: lastTimeline.summary() } : {}),
     ...(picked.choiceEnd === true ? { choiceEnd: true as const } : {}),
+    ...(toolsDropped ? { toolsDropped: true as const } : {}),
   };
 };

@@ -253,6 +253,10 @@
         }
         return null;
       };
+      // 검색 결과 이동의 선택(2026-12-11) — 결과가 가진 **행 id**(·시각)로 답글 원문 이동과 같은 정확 선택을 먼저 하고, 못 고르면 종전대로 가장
+      //  가까운 줄(`vtNearestTo`). 시각만 넘기면 세그먼트로 그린 답(말풍선 시각 = 세그먼트 시각) 바로 뒤의 줄(런타임 안내 통지 등)에 내려앉았다(GPT R4).
+      const searchHitPick = (ref) => (items, strongOnly) =>
+        replyTargetPick(ref)(items, strongOnly) || (strongOnly === true ? null : vtNearestTo(ref.ts, items));
       /**
        * 답글 표시 줄 `↩ 원문 앞부분…` (2026-10-23) — 이력·실시간·낙관 버블 **세 생성 지점이 이 함수 하나**를 쓴다.
        *  재료는 서버가 만든 `{ text, ts? }`(`core/reply-preview.ts`). 글은 **텍스트로만** 넣는다(마크다운·HTML 해석 없음).

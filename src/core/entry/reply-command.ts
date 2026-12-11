@@ -28,8 +28,9 @@ export interface OutCoords {
  * ★egress 사본이 원본 행을 짚는 좌표를 만드는 곳은 여기 하나다 — 시각을 한 번 만들어 발행과 반환에 같이 쓴다
  *  (따로 `Date.now()` 를 부르면 1ms 어긋나 원본을 못 찾는다). 적재는 버스 구독자(`event-persist`)가 동기로 한다.
  */
-export const publishReplyOut = (bus: EventBus, payload: { threadKey: string } & Record<string, unknown>): OutCoords => {
-  const ts = Date.now();
+export const publishReplyOut = (bus: EventBus, payload: { threadKey: string } & Record<string, unknown>, at?: number): OutCoords => {
+  // `at` — 이 행이 그 뒤 행보다 **확실히 이른 시각**이어야 할 때만(런타임 안내 행, `deliverTurnReply`). 평소엔 지금 시각.
+  const ts = at ?? Date.now();
   bus.publish({ type: "channel.message.out", ts, payload });
   return { threadKey: payload.threadKey, ts };
 };
@@ -91,7 +92,7 @@ export const finishTriggerOutput = async (t: {
  */
 export const deliverTurnReply = async (t: {
   msg: { channel: string; threadKey: string; reply: (text: string, opts?: { replyToTrigger?: boolean }) => Promise<void | ChannelMessageRef> };
-  out: Pick<RouteOutput, "text" | "replyToTrigger" | "model" | "reasoning" | "turn" | "usage">;
+  out: Pick<RouteOutput, "text" | "replyToTrigger" | "model" | "reasoning" | "turn" | "usage" | "runtimeNotice">;
   replyText: string;
   bus: EventBus;
   /**
@@ -117,11 +118,34 @@ export const deliverTurnReply = async (t: {
   }
   // 인입 채널 응답 — 반환 = 실제로 보낸 채널 메시지 id(있는 채널만) — 송신 이벤트에 실어 대화 기록 행에 묶는다(답글 원문 정확 조회, 2026-10-19).
   const sentRef = await msg.reply(t.replyText, out.replyToTrigger === true ? { replyToTrigger: true } : undefined);
+  // ★런타임 안내는 기록에서 본문과 가른다 (2026-12-11, `docs/decisions/2026-12-11-openai-tools-unsupported-honesty.md`).
+  //  채널 답(`replyText`)엔 본문 끝에 붙은 채 한 번 나가고, 대화 기록 화면엔 본문 행 + 시스템 통지 행으로 남는다 — 본문 행 상한에 잘리지 않고,
+  //  세그먼트로 이미 그린 턴의 답 행이 실시간 화면에서 버려져도 안내는 따로 그려진다. 본문이 비었으면 가르지 않는다(안내가 곧 답 행).
+  const tail = out.runtimeNotice !== undefined ? `\n\n${out.runtimeNotice}` : "";
+  const cut = tail === "" ? -1 : out.text.lastIndexOf(tail);
+  const rowText = cut > 0 ? out.text.slice(0, cut) + out.text.slice(cut + tail.length) : out.text;
+  // ★통지 행은 답 행 **앞에** 내고 답 행은 그보다 **뒤 시각**에 둔다(GPT R3) — 같은 ms 두 행이면 실시간 답글의 «시각 → 행» 조회(`chatIdAtExactTs`)와
+  //  검색 이동이 둘을 못 가르고, 뒤에 두면 «여기까지로 갈라내기»(턴 표식 행 id 까지 물려받음)에서 안내가 빠진다. 통지 시각은 «지금 + 1ms» 다 —
+  //  이 턴이 이미 낸 텍스트 세그먼트(시각 ≤ 지금)와 같은 ms 면 새로고침 병합의 동률 처리(독립 출력은 제자리)로 답 위에 올라간다(GPT R4).
+  //  그래서 세그먼트로 그린 답 아래, 답 행(실시간엔 버려짐)보다 앞에 놓인다.
+  // 독립 출력 = 어떤 턴의 답·마감도 아니다(라이브·저장·이력·중복 키가 이미 따르는 계약 — util.js `standaloneIdOf`). 안 읽음 배지는 답 행이 올린다.
+  const noticeAt = rowText !== out.text ? Date.now() + 1 : undefined;
+  if (noticeAt !== undefined) {
+    publishReplyOut(t.bus, {
+      channel: msg.channel,
+      threadKey: msg.threadKey,
+      text: out.runtimeNotice,
+      notice: true,
+      unread: false,
+      standalone: `runtime-notice:${noticeAt}`,
+    }, noticeAt);
+  }
+  const answerAt = noticeAt === undefined ? undefined : Math.max(Date.now(), noticeAt + 1);
   // 반환 = 이 송신 이벤트의 좌표 — egress 사본이 이 원본 행을 짚는다(2026-10-25).
   const original = publishReplyOut(t.bus, {
     channel: msg.channel,
     threadKey: msg.threadKey,
-    text: out.text.slice(0, EVENT_TEXT_MAX),
+    text: rowText.slice(0, EVENT_TEXT_MAX),
     ...channelRefsField(msg.channel, sentRef),
     // 실제 응답 모델(2026-07-27) — chat_log 로 영속돼 새로고침 후에도 답변에 모델이 붙는다.
     ...(typeof out.model === "string" && out.model !== "" ? { model: out.model } : {}),
@@ -135,7 +159,7 @@ export const deliverTurnReply = async (t: {
       const missing = out.usage?.unreportedRequests;
       return { spend: { ...spend, ...(typeof missing === "number" && missing > 0 ? { unreportedRequests: missing } : {}) } };
     })(),
-  });
+  }, answerAt);
   await t.fanOut(t.replyText, original);
   t.suggest();
 };

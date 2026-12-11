@@ -211,6 +211,8 @@
       label: hit.sessionLabel,
       channel: hit.channel,
       jumpTs: hit.ts,
+      // 행 id — 도착지를 시각이 아니라 그 행으로 고른다(같은 ms 근처의 다른 줄에 내려앉지 않게, `searchHitPick`).
+      ...(Number.isInteger(hit.id) ? { jumpRef: { id: hit.id } } : {}),
     });
     if (!ok) setStatus(i18n("search.jump.noSession"));
   };

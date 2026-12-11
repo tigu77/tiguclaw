@@ -116,7 +116,7 @@ export const check: RegressionCheck = {
       const rc = stripComments(readSourceSync("src/core/entry/reply-command.ts"));
       const wiring = {
         success: fanBy("text").map((a) => a[4] ?? null),
-        successForwards: /const original = publishReplyOut\(t\.bus, \{[\s\S]*?\}\);\s*await t\.fanOut\(t\.replyText, original\);/.test(rc),
+        successForwards: /const original = publishReplyOut\(t\.bus, \{[\s\S]*?\}(?:, answerAt)?\);\s*await t\.fanOut\(t\.replyText, original\);/.test(rc), // `answerAt` = 런타임 안내 행 뒤 시각(2026-12-11)
         failure: fanBy("shownFailure").map((a) => a[4] ?? null),
         stopped: fanBy("STOPPED_NOTICE()").map((a) => a[4] ?? null),
         publishBinds: (idx.match(/const original = publishReplyOut\(bus, \{/g) ?? []).length + (rc.match(/const original = publishReplyOut\(t\.bus, \{/g) ?? []).length,

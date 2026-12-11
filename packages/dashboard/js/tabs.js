@@ -562,7 +562,10 @@
         if (meta && typeof meta.jumpTs === "number") {
           const ts = meta.jumpTs;
           void (already ? Promise.resolve() : lastHistoryLoad)
-            .then(() => (window.jumpToMessageTs ? window.jumpToMessageTs(ts) : "no-api"))
+            // 검색 결과의 행 좌표가 있으면 정확 선택 먼저(`searchHitPick`, history-render.js) — 없으면 종전 «가장 가까운 줄».
+            .then(() => (window.jumpToMessageTs
+              ? window.jumpToMessageTs(ts, meta.jumpRef && typeof searchHitPick === "function" ? searchHitPick({ ...meta.jumpRef, ts }) : undefined)
+              : "no-api"))
             .then((r) => {
               // "switched" = 점프 도중 사용자가 다른 탭으로 갔다 — 실패가 아니라 떠난 것이라 알리지 않는다.
               if (r !== "ok" && r !== "switched" && typeof window.notifyJumpMiss === "function") window.notifyJumpMiss(r);

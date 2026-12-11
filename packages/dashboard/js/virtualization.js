@@ -819,28 +819,28 @@
       const JUMP_TOLERANCE = 6;   // 이 픽셀 안이면 도착으로 본다.
       // `pick`(선택) = 목록에서 **정확한 대상**을 고르는 함수(items → item|null). 주면 «가장 가까운 것» 을 쓰지 않는다 —
       //  답글의 원문처럼 «다른 메시지에 내려놓으면 틀린» 이동용(2026-10-23). 안 주면 종전대로(검색 결과 이동).
+      // ★**가장 가까운** 아이템 — 완전일치가 아니다(`vtScrollToTs` 의 기본 착지 · 검색 결과 정확 선택의 폴백 `searchHitPick`, 2026-12-11 한 함수로).
+      //  화면의 `data-ts` 와 `chat_log.ts` 가 항상 같지 않다(실측: 486ms 차이 —
+      //  렌더는 턴/활동 기준 ts 를 쓰는 줄이 있고, 저장은 메시지 기준이다). 완전일치로
+      //  찾으면 **바로 그 줄이 화면에 있는데도** "못 찾음" 이 된다.
+      //  대신 창을 넓게 잡지 않는다 — 멀리 있는 엉뚱한 줄에 내려놓느니 못 찾았다고 말한다.
+      const vtNearestTo = (ts, items) => {
+        const NEAR_MS = 60_000;
+        let best = null;
+        let bestD = Infinity;
+        for (const it of items) {
+          const t = vtTsOf(it.node);
+          if (t === null || !Number.isFinite(t)) continue;
+          const d = Math.abs(t - ts);
+          if (d < bestD) { bestD = d; best = it; }
+        }
+        return bestD <= NEAR_MS ? best : null;
+      };
       window.vtScrollToTs = async (ts, pick) => {
         if (typeof ts !== "number" || !Number.isFinite(ts)) return false;
         stickBottom = false;
         if (typeof updateChatJump === "function") updateChatJump();
-        // ★**가장 가까운** 아이템을 찾는다 — 완전일치가 아니다.
-        //  화면의 `data-ts` 와 `chat_log.ts` 가 항상 같지 않다(실측: 486ms 차이 —
-        //  렌더는 턴/활동 기준 ts 를 쓰는 줄이 있고, 저장은 메시지 기준이다). 완전일치로
-        //  찾으면 **바로 그 줄이 화면에 있는데도** "못 찾음" 이 된다.
-        //  대신 창을 넓게 잡지 않는다 — 멀리 있는 엉뚱한 줄에 내려놓느니 못 찾았다고 말한다.
-        const NEAR_MS = 60_000;
-        const findHit = () => {
-          if (typeof pick === "function") return pick(vtItems) || null;
-          let best = null;
-          let bestD = Infinity;
-          for (const it of vtItems) {
-            const t = vtTsOf(it.node);
-            if (t === null || !Number.isFinite(t)) continue;
-            const d = Math.abs(t - ts);
-            if (d < bestD) { bestD = d; best = it; }
-          }
-          return bestD <= NEAR_MS ? best : null;
-        };
+        const findHit = () => (typeof pick === "function" ? pick(vtItems) || null : vtNearestTo(ts, vtItems));
         const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
         let hit = null;
         let lastTop = -1;

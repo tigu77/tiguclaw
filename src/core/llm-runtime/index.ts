@@ -1696,6 +1696,12 @@ const runPool = async (
       // 성공 — 조기 회복(만료 전이라도 쿨다운 해제). internal 호출도 해제(어댑터 헬스는
       // 대화 여부와 무관) — 엔트리 없으면 no-op.
       clearCooldownOnSuccess(spec);
+      // 도구 없이 답했다(도구 미지원 모델) — 사용자에게 **한 번** 알린다. 자리는 저장 **뒤**(모델이 다음 턴에 읽는 기록엔 안 넣는다,
+      //  아래 `runRegionA` 폴백 고지와 같은 규칙). 내부 호출은 값으로 쓰이니 건드리지 않는다.
+      if (output.toolsDropped === true && input.internal !== true) {
+        const notice = translate("srv.openai.answeredWithoutTools", { model: output.model || spec.model });
+        return { ...output, text: output.text === "" ? notice : `${output.text}\n\n${notice}`, runtimeNotice: notice };
+      }
       return output;
     } catch (e) {
       // 사용자 /stop 취소 = 실패 아님 → turn_error 미발행(실패 집계·건강 점검 오염 방지) +

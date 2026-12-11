@@ -5,9 +5,11 @@
  * 계약(설계 docs/decisions/2026-11-28-claude-compaction-window-design.md §4·§7):
  *  - `models.limits.<provider:model>.autoCompactWindow`(정수 100,000~1,000,000) 를 적었으면 그 값을 SDK
  *    `options.settings.autoCompactWindow` 로 싣는다.
- *  - 안 적었으면(2026-12-11 정태님 «기본 40만으로») provider `anthropic` 이고 알려진 창이 40만보다 큰 모델(1M 세대)에만
- *    기본 400,000 — 작은 창(haiku 200K)·창 모르는 표기·다른 provider·모델 미지정은 `settings` 키 없음(압축을 끄는 게 아니다).
- *  - 층: 홈 → 프로젝트 `.tiguclaw` → 레거시, 필드 단위로 뒤가 이긴다 · `null` = SDK 기본을 명시로 고름(기본 400,000 도 안 건다) ·
+ *  - 안 적었으면(2026-12-11 정태님 «기본 40만으로» · «공통 압축값도 데이터로 빼두자») provider `anthropic` 이고 알려진 창이
+ *    1M 인 모델에만 공통값 `models.autoCompactWindow` — 정본은 배포 기본 데이터 `defaults/settings.json`(400,000), 홈·프로젝트
+ *    settings.json 이 같은 키로 덮는다(`null` = 공통값 없음). 작은 창(haiku 200K)·창 모르는 표기·다른 provider·모델 미지정은
+ *    `settings` 키 없음(압축을 끄는 게 아니다) — **공통값을 바꿔도 대상은 그대로**다.
+ *  - 층: 홈 → 프로젝트 `.tiguclaw` → 레거시, 필드 단위로 뒤가 이긴다 · `null` = SDK 기본을 명시로 고름(공통값도 안 건다) ·
  *    잘못된 값 = 그 층 무시 + 경고 한 번.
  *  - 적은 키는 풀 표기 그대로 — 다른 모델·`[1m]` 표기엔 그 값이 번지지 않는다(그 표기가 1M 이면 기본만 걸린다).
  *  - «빠름»(`fastMode`)과 한 객체로 합친다 · `settingSources` 는 넘기지 않는다 · `maxInputChars` 로더는 이 필드를 안 본다.
@@ -29,7 +31,7 @@ export const check: RegressionCheck = {
   run: async (): Promise<Assertion[]> => {
     const out: Assertion[] = [];
     const { getPaths } = await import("../../core/paths.js");
-    const { loadModelAutoCompactWindows, loadModelInputLimits } = await import("../../core/settings.js");
+    const { appDefaultSettingsPath, loadAutoCompactWindowCommon, loadModelAutoCompactWindows, loadModelInputLimits } = await import("../../core/settings.js");
     const { runClaude, withFakeClaudeQuery } = await import("../../core/llm-runtime/adapters/claude-agent-sdk.js");
     const { initStore, saveSession } = await import("../../store/sessions.js");
     initStore();
@@ -46,6 +48,14 @@ export const check: RegressionCheck = {
         return;
       }
       writeFileSync(file, JSON.stringify({ models: { limits } }));
+    };
+    /** settings.json 의 `models` 를 통째로 쓴다(공통값 `autoCompactWindow` 와 `limits` 를 함께). undefined = 파일 삭제. */
+    const writeModels = (file: string, models: Record<string, unknown> | undefined): void => {
+      if (models === undefined) {
+        if (existsSync(file)) unlinkSync(file);
+        return;
+      }
+      writeFileSync(file, JSON.stringify({ models }));
     };
 
     // 가짜 SDK — 받은 옵션을 모으고, `resume` 이 있고 failResume 이면 «세션 없음» 으로 죽는다(resume 폴백 경로).
@@ -97,12 +107,12 @@ export const check: RegressionCheck = {
       turnLogs = logs.slice(logFrom).filter((l) => l.includes("autoCompactWindow="));
       const sent = (seen[from]?.settings as { autoCompactWindow?: number } | undefined)?.autoCompactWindow;
       const key = `${String(input.provider ?? "anthropic")}:${String(input.model)}`;
-      // 줄 전체 일치(다른 스레드 키 접미 차단). 출처는 둘 중 하나 — 적은 값이면 키, 기본이면 «default» 와 400,000 만.
+      // 줄 전체 일치(다른 스레드 키 접미 차단). 출처는 둘 중 하나 — 적은 값이면 키, 공통값이면 «models.autoCompactWindow».
       const ok = sent === undefined
         ? turnLogs.length === 0
         : turnLogs.length === 1 && (
           turnLogs[0] === `[claude] autoCompactWindow=${sent} (models.limits.${key}) thread=${tk}` ||
-          (sent === 400_000 && turnLogs[0] === `[claude] autoCompactWindow=400000 (default; models.limits.${key} unset) thread=${tk}`)
+          turnLogs[0] === `[claude] autoCompactWindow=${sent} (models.autoCompactWindow; models.limits.${key} unset) thread=${tk}`
         );
       turnsChecked += 1;
       if (!ok) logViolations.push(`${tk}: sent=${String(sent)} logs=${turnLogs.length}`);
@@ -118,15 +128,24 @@ export const check: RegressionCheck = {
         // ① 미지정 — 어떤 층에도 없으면 Anthropic 1M 모델만 기본 400,000 · 파일 설정 로딩은 계속 꺼져 있다.
         writeLimits(homeFile, undefined);
         writeLimits(projFile, undefined);
-        const isDefaultLog = (ls: string[], key: string): boolean =>
-          ls.length === 1 && ls[0]!.includes(`autoCompactWindow=400000 (default; models.limits.${key} unset)`);
+        const isDefaultLog = (ls: string[], key: string, v = 400_000): boolean =>
+          ls.length === 1 && ls[0]!.includes(`autoCompactWindow=${v} (models.autoCompactWindow; models.limits.${key} unset)`);
+        // ⓪ 정본 = 배포 기본 데이터 — 파일의 공통값이 400,000 이고, 사용자 층이 없을 때 로더가 그 값을 낸다.
+        let shipped: unknown;
+        try { shipped = (JSON.parse(readFileSync(appDefaultSettingsPath(), "utf8")) as { models?: { autoCompactWindow?: unknown } }).models?.autoCompactWindow; } catch (e) { shipped = String(e).slice(0, 120); }
+        const commonNoUser = loadAutoCompactWindowCommon(proj);
+        out.push(assert(
+          "★★공통 압축 창의 정본은 배포 기본 데이터(`defaults/settings.json` `models.autoCompactWindow` = 400000)이고, 사용자 설정이 없으면 로더가 그 값을 낸다",
+          shipped === 400_000 && commonNoUser === 400_000,
+          `데이터=${JSON.stringify(shipped)} 로더=${String(commonNoUser)}`,
+        ));
         const dflt = await turn({ model: "claude-opus-5-5" });
         const dfltLogs = turnLogs;
         const dfltFast = await turn({ model: "claude-opus-5-5", speed: "fast" });
         const dfltSonnet = await turn({ model: "claude-sonnet-5" });
         const dfltSonnetLogs = turnLogs;
         out.push(assert(
-          "★★미지정 Anthropic 1M 모델(Opus 5.5·Sonnet 5)은 기본 `settings.autoCompactWindow=400000` · «빠름» 과 한 객체 · `settingSources` 없음 · 로그는 출처 «default» 한 줄",
+          "★★미지정 Anthropic 1M 모델(Opus 5.5·Sonnet 5)은 기본 `settings.autoCompactWindow=400000` · «빠름» 과 한 객체 · `settingSources` 없음 · 로그는 출처 공통값 한 줄",
           JSON.stringify(dflt[0]?.settings) === JSON.stringify({ autoCompactWindow: 400_000 }) &&
             JSON.stringify(dfltFast[0]?.settings) === JSON.stringify({ fastMode: true, autoCompactWindow: 400_000 }) &&
             JSON.stringify(dfltSonnet[0]?.settings) === JSON.stringify({ autoCompactWindow: 400_000 }) &&
@@ -177,7 +196,7 @@ export const check: RegressionCheck = {
           JSON.stringify([...limits]),
         ));
 
-        // ③ 명시하지 않은 대상 — 적은 값(45만)이 다른 표기로 번지지 않는다. 1M 표기는 기본(40만, 출처 default)만 받는다.
+        // ③ 명시하지 않은 대상 — 적은 값(45만)이 다른 표기로 번지지 않는다. 1M 표기는 기본(40만, 출처 공통값)만 받는다.
         writeLimits(homeFile, { [OPUS]: { autoCompactWindow: 450_000, maxInputChars: 123_456 } });
         const other = await turn({ model: "claude-sonnet-5" });
         const otherLogs = turnLogs;
@@ -189,7 +208,7 @@ export const check: RegressionCheck = {
         const otherProv = await turn({ model: "claude-opus-5-5", provider: "my-claude" });
         unappliedLogs += turnLogs.length;
         out.push(assert(
-          "★★적은 키와 표기가 다르면 그 값이 안 걸린다 — 다른 모델·`[1m]` 은 기본 400,000(출처 default) · 모델 미지정·다른 provider 이름은 없음(별칭 정규화 없음)",
+          "★★적은 키와 표기가 다르면 그 값이 안 걸린다 — 다른 모델·`[1m]` 은 기본 400,000(출처 공통값) · 모델 미지정·다른 provider 이름은 없음(별칭 정규화 없음)",
           [other, oneM].every((c) => c.length === 1 && JSON.stringify(c[0]!.settings) === JSON.stringify({ autoCompactWindow: 400_000 })) &&
             isDefaultLog(otherLogs, "anthropic:claude-sonnet-5") && isDefaultLog(oneMLogs, "anthropic:claude-opus-5-5[1m]") &&
             [noModel, otherProv].every((c) => c.length === 1 && !("settings" in c[0]!)) && unappliedLogs === 0,
@@ -294,7 +313,7 @@ export const check: RegressionCheck = {
           `bad1=${settingsOf(bad1[0])} bad2=${settingsOf(bad2[0])} warns=${badWarns.length} 홈null+오입력=${settingsOf(badOverNull[0])}`,
         ));
 
-        // ⑥ 되돌리기 — 홈에서 필드를 지우면 다음 턴부터 기본(400,000, 출처 default)으로 돌아온다 · 홈에 `null` 이면 SDK 기본.
+        // ⑥ 되돌리기 — 홈에서 필드를 지우면 다음 턴부터 기본(400,000, 출처 공통값)으로 돌아온다 · 홈에 `null` 이면 SDK 기본.
         writeLimits(projFile, undefined);
         writeLimits(homeFile, { [OPUS]: { autoCompactWindow: 300_000, maxInputChars: 123_456 } });
         const set300 = await turn({ model: "claude-opus-5-5" });
@@ -305,7 +324,7 @@ export const check: RegressionCheck = {
         const sdkDefault = await turn({ model: "claude-opus-5-5" });
         const sdkDefaultLogs = turnLogs.length;
         out.push(assert(
-          "★★되돌리기: 적은 `autoCompactWindow` 를 지우면 다음 턴부터 기본 400,000(출처 default), 홈에 `null` 이면 SDK 기본(`settings` 없음) — 재시작 불필요",
+          "★★되돌리기: 적은 `autoCompactWindow` 를 지우면 다음 턴부터 기본 400,000(출처 공통값), 홈에 `null` 이면 SDK 기본(`settings` 없음) — 재시작 불필요",
           JSON.stringify(set300[0]?.settings) === JSON.stringify({ autoCompactWindow: 300_000 }) &&
             JSON.stringify(off[0]?.settings) === JSON.stringify({ autoCompactWindow: 400_000 }) && isDefaultLog(offLogs, OPUS) &&
             sdkDefault.length === 1 && !("settings" in sdkDefault[0]!) && sdkDefaultLogs === 0,
@@ -320,6 +339,92 @@ export const check: RegressionCheck = {
           JSON.stringify(full[0]?.settings) === JSON.stringify({ autoCompactWindow: 1_000_000 }) &&
             JSON.stringify(haikuSet[0]?.settings) === JSON.stringify({ autoCompactWindow: 150_000 }),
           `opus=${settingsOf(full[0])} haiku=${settingsOf(haikuSet[0])}`,
+        ));
+
+        // ⑨ 공통값(`models.autoCompactWindow`) — 사용자 settings.json 의 키 하나로 바뀐다 · 대상은 그대로 · 모델별 값이 이긴다.
+        writeLimits(projFile, undefined);
+        writeModels(homeFile, { autoCompactWindow: 320_000 });
+        const cOpus = await turn({ model: "claude-opus-5-5" });
+        const cOpusLogs = turnLogs;
+        const cSonnet = await turn({ model: "claude-sonnet-5" });
+        const cSonnetLogs = turnLogs;
+        const cOpusFast = await turn({ model: "claude-opus-5-5", speed: "fast" });
+        let cNoneLogs = 0;
+        const cHaiku = await turn({ model: "claude-haiku-4-5" });
+        cNoneLogs += turnLogs.length;
+        const cAlias = await turn({ model: "opus" });
+        cNoneLogs += turnLogs.length;
+        const cForeign = await turn({ model: "claude-opus-5-5", provider: "my-claude" });
+        cNoneLogs += turnLogs.length;
+        const cUnnamed = await turn({});
+        cNoneLogs += turnLogs.length;
+        out.push(assert(
+          "★★공통값만 바꾸면(홈 `models.autoCompactWindow: 320000`) 두 대상 모델(Opus 5.5·Sonnet 5)의 SDK 입력이 그 값으로 바뀐다 · «빠름» 병합 · 로그 출처 공통값",
+          JSON.stringify(cOpus[0]?.settings) === JSON.stringify({ autoCompactWindow: 320_000 }) &&
+            JSON.stringify(cSonnet[0]?.settings) === JSON.stringify({ autoCompactWindow: 320_000 }) &&
+            JSON.stringify(cOpusFast[0]?.settings) === JSON.stringify({ fastMode: true, autoCompactWindow: 320_000 }) &&
+            isDefaultLog(cOpusLogs, OPUS, 320_000) && isDefaultLog(cSonnetLogs, "anthropic:claude-sonnet-5", 320_000),
+          `opus=${settingsOf(cOpus[0])} sonnet=${settingsOf(cSonnet[0])} fast=${settingsOf(cOpusFast[0])} log=${cOpusLogs[0] ?? "<없음>"}`,
+        ));
+        out.push(assert(
+          "★★공통값을 바꿔도 비대상은 그대로 — haiku(200K)·창 모르는 별칭·다른 provider·모델 미지정은 `settings` 없음·로그 없음",
+          [cHaiku, cAlias, cForeign, cUnnamed].every((c) => c.length === 1 && !("settings" in c[0]!)) && cNoneLogs === 0,
+          `haiku=${settingsOf(cHaiku[0])} opus별칭=${settingsOf(cAlias[0])} my-claude=${settingsOf(cForeign[0])} 미지정=${settingsOf(cUnnamed[0])} logs=${cNoneLogs}`,
+        ));
+        // 대상 판정은 값과 별개다 — 공통값을 1,000,000(대상 창과 같음)으로 올려도 1M 모델이 빠지지 않고, 100,000 으로 내려도 200K 모델이 끼지 않는다.
+        writeModels(homeFile, { autoCompactWindow: 1_000_000 });
+        const hiOpus = await turn({ model: "claude-opus-5-5" });
+        const hiSonnet = await turn({ model: "claude-sonnet-5" });
+        writeModels(homeFile, { autoCompactWindow: 100_000 });
+        const loOpus = await turn({ model: "claude-opus-5-5" });
+        const loHaiku = await turn({ model: "claude-haiku-4-5" });
+        out.push(assert(
+          "★★대상 판정은 공통값과 별개 — 공통값 1,000,000 이어도 Opus·Sonnet 이 받고, 100,000 이어도 haiku(200K) 는 안 받는다",
+          JSON.stringify(hiOpus[0]?.settings) === JSON.stringify({ autoCompactWindow: 1_000_000 }) &&
+            JSON.stringify(hiSonnet[0]?.settings) === JSON.stringify({ autoCompactWindow: 1_000_000 }) &&
+            JSON.stringify(loOpus[0]?.settings) === JSON.stringify({ autoCompactWindow: 100_000 }) &&
+            loHaiku.length === 1 && !("settings" in loHaiku[0]!),
+          `100만: opus=${settingsOf(hiOpus[0])} sonnet=${settingsOf(hiSonnet[0])} · 10만: opus=${settingsOf(loOpus[0])} haiku=${settingsOf(loHaiku[0])}`,
+        ));
+        // 모델별 예외가 이긴다 — 숫자는 그 값, `null` 은 SDK 기본. 적지 않은 대상은 공통값을 물려받는다.
+        writeModels(homeFile, { autoCompactWindow: 320_000, limits: { [OPUS]: { autoCompactWindow: 500_000 }, "anthropic:claude-sonnet-5": { autoCompactWindow: null } } });
+        const exOpus = await turn({ model: "claude-opus-5-5" });
+        const exSonnet = await turn({ model: "claude-sonnet-5" });
+        const exOneM = await turn({ model: "claude-opus-5-5[1m]" });
+        out.push(assert(
+          "★★모델별 예외 우선 — Opus 에 적은 500,000·Sonnet 에 적은 `null`(SDK 기본)이 공통값을 이기고, 안 적은 `[1m]` 표기는 공통값 320,000 을 물려받는다",
+          JSON.stringify(exOpus[0]?.settings) === JSON.stringify({ autoCompactWindow: 500_000 }) &&
+            exSonnet.length === 1 && !("settings" in exSonnet[0]!) &&
+            JSON.stringify(exOneM[0]?.settings) === JSON.stringify({ autoCompactWindow: 320_000 }),
+          `opus=${settingsOf(exOpus[0])} sonnet=${settingsOf(exSonnet[0])} [1m]=${settingsOf(exOneM[0])}`,
+        ));
+        // 층 — 프로젝트가 공통값을 덮고, `null` 이면 공통값 없음, 잘못된 값이면 앞 층(홈 320,000) 유지 + 경고 한 번.
+        //  홈만 잘못 적었으면 배포 기본(400,000)이 남는다(해제도 아니고 다른 숫자도 아니다).
+        writeModels(homeFile, { autoCompactWindow: 320_000 });
+        writeModels(projFile, { autoCompactWindow: 280_000 });
+        const pOver = await turn({ model: "claude-opus-5-5" });
+        writeModels(projFile, { autoCompactWindow: null });
+        const pNull = await turn({ model: "claude-opus-5-5" });
+        writeModels(projFile, { autoCompactWindow: 50_000 });
+        warns.length = 0;
+        const pBad1 = await turn({ model: "claude-opus-5-5" });
+        const pBad2 = await turn({ model: "claude-opus-5-5" });
+        const pBadWarns = warns.filter((w) => w.includes("models.autoCompactWindow=50000"));
+        writeModels(projFile, undefined);
+        writeModels(homeFile, { autoCompactWindow: "400000" });
+        const hBad = await turn({ model: "claude-opus-5-5" });
+        const hBadLogs = turnLogs;
+        writeModels(homeFile, {});
+        const back = await turn({ model: "claude-opus-5-5" });
+        out.push(assert(
+          "★★공통값 층 — 프로젝트 280,000 이 이기고 · 프로젝트 `null` 은 공통값 없음(`settings` 없음) · 프로젝트 오입력은 홈 320,000 유지·경고 한 번 · 홈 오입력은 배포 기본 400,000 유지 · 키를 지우면 400,000",
+          JSON.stringify(pOver[0]?.settings) === JSON.stringify({ autoCompactWindow: 280_000 }) &&
+            pNull.length === 1 && !("settings" in pNull[0]!) &&
+            JSON.stringify(pBad1[0]?.settings) === JSON.stringify({ autoCompactWindow: 320_000 }) &&
+            JSON.stringify(pBad2[0]?.settings) === JSON.stringify({ autoCompactWindow: 320_000 }) && pBadWarns.length === 1 &&
+            JSON.stringify(hBad[0]?.settings) === JSON.stringify({ autoCompactWindow: 400_000 }) && isDefaultLog(hBadLogs, OPUS) &&
+            JSON.stringify(back[0]?.settings) === JSON.stringify({ autoCompactWindow: 400_000 }),
+          `프로젝트=${settingsOf(pOver[0])} null=${settingsOf(pNull[0])} 오입력=${settingsOf(pBad1[0])}/${settingsOf(pBad2[0])} warns=${pBadWarns.length} 홈오입력=${settingsOf(hBad[0])} 지움=${settingsOf(back[0])}`,
         ));
       });
     } catch (e) {
@@ -375,6 +480,37 @@ export const check: RegressionCheck = {
         routeErr === "" && firsts[0] === "claude-opus-5-5" && firsts[1] === "claude-sonnet-5",
         routeErr || `창만=${firsts[0]} 상한=${firsts[1]}`,
       ));
+    }
+
+    // ⑩ 공통값 로더 — 기본 데이터 파일이 값을 정한다(코드 숫자 아님) · 파일이 없거나 값이 틀리면 공통값 없음 + 경고 한 번.
+    {
+      const dd = mkdtempSync(path.join(tmpdir(), "tiguclaw-acw-defaults-"));
+      const warned: string[] = [];
+      try {
+        console.warn = (...a: unknown[]) => { warned.push(a.map(String).join(" ")); };
+        if (existsSync(homeFile)) unlinkSync(homeFile);
+        const dataFile = path.join(dd, "settings.json");
+        writeFileSync(dataFile, JSON.stringify({ models: { autoCompactWindow: 333_333 } }));
+        const fromData = loadAutoCompactWindowCommon(proj, dataFile);
+        writeFileSync(homeFile, JSON.stringify({ models: { autoCompactWindow: 250_000 } }));
+        const homeWins = loadAutoCompactWindowCommon(proj, dataFile);
+        unlinkSync(homeFile);
+        const missing = path.join(dd, "absent.json");
+        const gone1 = loadAutoCompactWindowCommon(proj, missing);
+        const gone2 = loadAutoCompactWindowCommon(proj, missing);
+        const goneWarns = warned.filter((w) => w.includes(missing));
+        writeFileSync(dataFile, JSON.stringify({ models: { autoCompactWindow: 50_000 } }));
+        const badData = loadAutoCompactWindowCommon(proj, dataFile);
+        out.push(assert(
+          "★★공통값 로더: 기본 데이터 333,333 이면 그 값 · 사용자 홈 250,000 이 덮음 · 데이터 파일 없음이면 공통값 없음(숨은 대체 숫자 없음)·경고 한 번 · 데이터 오입력이면 없음",
+          fromData === 333_333 && homeWins === 250_000 && gone1 === undefined && gone2 === undefined && goneWarns.length === 1 && badData === undefined,
+          `데이터=${String(fromData)} 홈=${String(homeWins)} 없음=${String(gone1)}/${String(gone2)} warns=${goneWarns.length} 오입력=${String(badData)}`,
+        ));
+      } finally {
+        console.warn = prevWarn;
+        rmSync(dd, { recursive: true, force: true });
+        if (homeBefore === undefined) { if (existsSync(homeFile)) unlinkSync(homeFile); } else writeFileSync(homeFile, homeBefore);
+      }
     }
 
     // ⑦ 로더 경계값 — 정수 100,000~1,000,000 만 · 그 밖은 무시(경계 포함/제외를 한 번에 본다).

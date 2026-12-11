@@ -261,6 +261,9 @@ const main = async () => {
   //  dist 에 실재해야 배포본에서 프리셋 목록이 보인다. 빠지면 고른 테마가 조용히 무시된다
   //  (`readTheme` 이 "설치 안 된 이름" 으로 보고 빈 문자열을 준다).
   await copyTree("themes", { prune: true });
+  // ★배포 기본 설정 데이터 (2026-12-11) — `appDefaultSettingsPath()` 가 appRoot()-상대로 읽는다. 빠지면 built 에서
+  //  공통값(예: `models.autoCompactWindow`)이 경고 한 줄과 함께 조용히 사라진다.
+  await copyTree("defaults", { prune: true });
 
   // 2) 플러그인 트리의 비-.ts 자산 → dist/plugins (특히 로더 발견의 근거인 package.json).
   //    .ts 는 tsc 가 dist/plugins/**/*.js 로 이미 emit — 여기선 제외하고 나머지만 미러.

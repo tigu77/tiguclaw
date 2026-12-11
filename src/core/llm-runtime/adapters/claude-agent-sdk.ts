@@ -188,18 +188,23 @@ import type {
   RegionASdkOutput,
 } from "../types.js";
 import { claudeFlagSettings } from "../types.js";
-import { loadModelAutoCompactWindows } from "../../settings.js";
+import { loadAutoCompactWindowCommon, loadModelAutoCompactWindows } from "../../settings.js";
 import { lookupContextWindow } from "../context-windows.js";
 
-/** 사용자가 압축 창을 안 적은 Anthropic 1M 모델에 싣는 기본 창(토큰) — 2026-12-11 정태님 «기본 40만으로». SDK 는 «창 − 33,000» 에서 접는다. */
-export const DEFAULT_CLAUDE_AUTO_COMPACT_WINDOW = 400_000;
+/**
+ * 공통 압축 창을 **받는 대상**의 기준 — 알려진 창이 이 이상인 Anthropic 모델(1M 세대: Opus·Sonnet 5 등).
+ * ★공통 창 **값**(설정 데이터 `models.autoCompactWindow`)과 별개인 고정 판정이다 — 값을 바꿔도 대상은 바뀌지 않는다
+ *  (값과 대상을 한 숫자로 묶으면 공통값을 올릴 때 대상이 조용히 줄어든다).
+ */
+const COMMON_COMPACT_TARGET_MIN_WINDOW = 1_000_000;
 
 /**
  * 이 턴에 SDK `settings.autoCompactWindow` 로 실을 창과 그 출처 — **한 곳에서** 정한다.
  *
  * ①모델 미지정 → 없음(어느 모델인지 몰라 창도 모른다). ②`models.limits.<provider:model>` 에 적은 선택이 있으면
  *  그대로 — 숫자면 그 창, `null` 이면 «SDK 기본» 을 고른 것이라 없음. ③안 적었으면 provider 가 `anthropic` 이고
- *  알려진 창이 기본보다 큰 모델(1M 세대)에만 기본 400,000. 작은 창 모델·창을 모르는 표기(별칭 등)·다른 provider 는 없음.
+ *  알려진 창이 1M 이상인 모델에만 공통값(`models.autoCompactWindow` — 정본은 배포 기본 데이터 `defaults/settings.json`,
+ *  사용자 settings.json 이 덮는다. 공통값이 `null`·없음이면 없음). 작은 창 모델·창을 모르는 표기(별칭 등)·다른 provider 는 없음.
  * ★실측(2026-12-11, SDK 0.3.341 격리 `getContextUsage`): 무설정이면 Opus·Sonnet 5 가 창 1,000,000(기준 967,000)이다 —
  *  SDK 의 «auto» 창은 계정별 서버 값이라 조건마다 다를 수 있어 우리가 명시한다. 설계 docs/decisions/2026-11-28-claude-compaction-window-design.md §7.
  */
@@ -217,9 +222,9 @@ export const resolveClaudeAutoCompactWindow = (
   }
   if (provider !== "anthropic") return undefined;
   const ctx = lookupContextWindow(model);
-  return ctx !== undefined && ctx > DEFAULT_CLAUDE_AUTO_COMPACT_WINDOW
-    ? { window: DEFAULT_CLAUDE_AUTO_COMPACT_WINDOW, source: "default", key }
-    : undefined;
+  if (ctx === undefined || ctx < COMMON_COMPACT_TARGET_MIN_WINDOW) return undefined;
+  const common = loadAutoCompactWindowCommon(cwd);
+  return typeof common === "number" ? { window: common, source: "default", key } : undefined;
 };
 
 // payload 사이즈 가드 — tool_use input · result text 등이 큰 경우 truncate.
@@ -663,7 +668,7 @@ export const runClaude = async (
   // 화면·기록에 싣는 값 — 안 보냈으면 «실행기 기본» 을 **명시**한다(없는 것은 «모름» 이라 화면이 아무것도 안 붙인다).
   const shownEffort = claudeEffort ?? REASONING_NOT_SENT;
   // 자동 압축 창(토큰) — `models.limits.<provider:model>.autoCompactWindow` 에 적은 값, 안 적은 Anthropic 1M 모델은
-  //  기본 400,000(`resolveClaudeAutoCompactWindow`). 없으면 넘기지 않는다 = SDK 기본 압축(끄는 것이 아니다).
+  //  공통값 `models.autoCompactWindow`(배포 기본 데이터 400,000 — `resolveClaudeAutoCompactWindow`). 없으면 넘기지 않는다 = SDK 기본 압축(끄는 것이 아니다).
   //  키는 풀 표기 그대로(정규화 없음). 매 턴 읽는다 — 새 세션·resume·resume 실패 뒤 새 세션 모두 이 턴의 `options` 를 쓴다. 설계 §4·§7.
   const compact = resolveClaudeAutoCompactWindow(input.provider ?? "anthropic", input.model, cwd);
   const autoCompactWindow = compact?.window;
@@ -1367,7 +1372,7 @@ export const runClaude = async (
   // 압축 창을 **실제로 실은 때만** 한 줄 — 옵션에서 읽는다(계산값을 찍으면 싣지 못한 턴도 «적용» 으로 남는다).
   const sentCompactWindow = (options.settings as { autoCompactWindow?: unknown } | undefined)?.autoCompactWindow;
   if (sentCompactWindow !== undefined) {
-    const origin = compact?.source === "default" ? `default; models.limits.${compact.key} unset` : `models.limits.${compact?.key ?? "?"}`;
+    const origin = compact?.source === "default" ? `models.autoCompactWindow; models.limits.${compact.key} unset` : `models.limits.${compact?.key ?? "?"}`;
     console.log(`[claude] autoCompactWindow=${String(sentCompactWindow)} (${origin}) thread=${input.threadKey}`);
   }
 

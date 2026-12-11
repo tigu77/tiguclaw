@@ -23,7 +23,7 @@ import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "n
 import path from "node:path";
 import { readSettingsRootForWrite, writeSettingsRootAtomic } from "./settings-file.js";
 import { getEventBus } from "./eventbus.js";
-import { getPaths, projectScope, projectScopeLegacy } from "./paths.js";
+import { appRoot, getPaths, projectScope, projectScopeLegacy } from "./paths.js";
 
 /**
  * 풀 원소 — `provider:model` + **그 프로파일에서만** 쓸 오버라이드 (2026-08-24).
@@ -846,10 +846,11 @@ const warnedAutoCompact = new Set<string>();
  *  «SDK 가 이 창 크기 기준(− 3.3만)에서 스스로 접는다»(압축 시점). 그래서 로더를 따로 두고 모델 선별은
  *  이 값을 읽지 않는다. 읽는 쪽은 Claude 어댑터뿐이다.
  * ★이 로더는 **사용자가 적은 선택만** 돌려준다 — 숫자 = 그 창, `null` = «SDK 기본» 을 명시로 고름. 맵에 없는
- *  모델의 기본(1M 모델 400,000, 2026-12-11)은 읽는 쪽(Claude 어댑터 `resolveClaudeAutoCompactWindow`)이 정한다.
+ *  모델은 공통값(`loadAutoCompactWindowCommon` — 배포 기본 데이터 `defaults/settings.json`, 2026-12-11)을 받을 수
+ *  있고, 받는 대상은 읽는 쪽(Claude 어댑터 `resolveClaudeAutoCompactWindow`)이 정한다.
  *  Claude 자동 압축을 끄는 손잡이가 아니다.
  * ★층 순서는 `loadSettingsLayers` 그대로, 뒤 층이 **이 필드 단위로** 이긴다. `null` = 앞 층 값을 지우고 SDK
- *  기본을 고른다(어댑터 기본 400,000 도 안 건다). 정수 100,000~1,000,000 밖은 그 층만 무시하고 경고 한 번 —
+ *  기본을 고른다(공통값도 안 건다). 정수 100,000~1,000,000 밖은 그 층만 무시하고 경고 한 번 —
  *  오타로 조용히 기본이 되지도, 앞 층 값이 조용히 사라지지도 않게.
  * ★키는 `provider:model` 풀 표기 그대로(`maxInputChars`·`models.reasoning` 과 같은 규칙). 별칭·`[1m]` 을
  *  정규화하지 않는다 — 명시한 대상에만 걸린다. 설계: docs/decisions/2026-11-28-claude-compaction-window-design.md §4.
@@ -881,6 +882,56 @@ export const loadModelAutoCompactWindows = (
               `정수 ${AUTO_COMPACT_WINDOW_MIN}~${AUTO_COMPACT_WINDOW_MAX} 또는 null(해제)만 받는다.`,
           );
         }
+      }
+    }
+  }
+  return out;
+};
+
+/** 앱이 싣고 나가는 **기본 설정 데이터** — 사용자 층(홈 → 프로젝트) 아래 맨 앞 층이다. built 는 `dist/defaults/`(copy-dist-assets). */
+export const appDefaultSettingsPath = (): string => path.join(appRoot(), "defaults", "settings.json");
+
+/**
+ * **공통 Claude 자동 압축 창**(토큰) — settings.json `models.autoCompactWindow`.
+ *
+ * ```json
+ * { "models": { "autoCompactWindow": 300000 } }
+ * ```
+ *
+ * ★정본은 코드가 아니라 **배포 기본 데이터** `defaults/settings.json` 이다(2026-12-11 정태님 «공통 압축값도 데이터로
+ *  빼두자»). 그 위에 홈 → 프로젝트 층을 `loadSettingsLayers` 순서로 얹고 **이 필드 단위로** 뒤 층이 이긴다 — 사용자는
+ *  자기 settings.json 에 이 키 하나만 적으면 된다. `null` = 공통값 없음(SDK 기본). 숫자 범위·경고는 모델별 값과 같다
+ *  (잘못된 층만 무시, 앞 층 유지). 기본 데이터를 못 읽으면 경고 한 번 뒤 공통값 없음(코드에 숨은 대체 숫자 없음).
+ * ★이 값은 **창 크기**일 뿐이다 — 어느 모델이 받는지(대상)는 Claude 어댑터가 따로 정하고, 모델별 값(`models.limits`)이 이긴다.
+ */
+export const loadAutoCompactWindowCommon = (
+  cwd: string = process.cwd(),
+  defaultsPath: string = appDefaultSettingsPath(),
+): number | null | undefined => {
+  const base = readOne(defaultsPath);
+  if (base === undefined && !warnedAutoCompact.has(`defaults\u0000${defaultsPath}`)) {
+    warnedAutoCompact.add(`defaults\u0000${defaultsPath}`);
+    console.warn(`[settings] 배포 기본 설정 데이터를 읽지 못해 그 층을 건너뛴다(${defaultsPath}) — 공통 models.autoCompactWindow 는 사용자 설정에 적은 값만 쓴다.`);
+  }
+  const layers = [...(base === undefined ? [] : [{ path: defaultsPath, settings: base }]), ...loadSettingsLayersWithSource(cwd)];
+  let out: number | null | undefined;
+  for (const { path, settings } of layers) {
+    const models = settings.models;
+    if (models === null || typeof models !== "object" || Array.isArray(models)) continue;
+    if (!Object.prototype.hasOwnProperty.call(models, "autoCompactWindow")) continue;
+    const n = (models as Record<string, unknown>).autoCompactWindow;
+    if (n === null) {
+      out = null;
+    } else if (typeof n === "number" && Number.isInteger(n) && n >= AUTO_COMPACT_WINDOW_MIN && n <= AUTO_COMPACT_WINDOW_MAX) {
+      out = n;
+    } else {
+      const sig = `${path}\u0000models\u0000${JSON.stringify(n)}`;
+      if (!warnedAutoCompact.has(sig)) {
+        warnedAutoCompact.add(sig);
+        console.warn(
+          `[settings] models.autoCompactWindow=${JSON.stringify(n)} 무시(${path}) — ` +
+            `정수 ${AUTO_COMPACT_WINDOW_MIN}~${AUTO_COMPACT_WINDOW_MAX} 또는 null(해제)만 받는다.`,
+        );
       }
     }
   }

@@ -38,7 +38,7 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.
 const SCRIPT = path.join(REPO, "bin/copy-dist-assets.mjs");
 
 /** 목록의 정본이 **파일**인 트리 — 지운 것이 안 지워지면 그 구조가 거짓말이 된다. */
-const PRUNED_TREES = ["locales", "themes"] as const;
+const PRUNED_TREES = ["locales", "themes", "defaults"] as const;
 
 export const check: RegressionCheck = {
   name: "dist-assets-actually-copied",
@@ -64,6 +64,8 @@ export const check: RegressionCheck = {
         mkdirSync(path.join(outDir, tree), { recursive: true });
         writeFileSync(path.join(outDir, tree, "zzz-stale-probe.json"), "{}\n", "utf8");
       }
+      // ★기존 빌드본의 **같은 이름·옛 내용**도 미리 심는다 — 기본 설정 데이터는 값이 곧 동작이라 이름만 맞고 내용이 낡으면 조용히 옛 값으로 돈다.
+      writeFileSync(path.join(outDir, "defaults", "settings.json"), '{"models":{"autoCompactWindow":123456}}\n', "utf8");
 
       // ★대상 dist 는 `argv[2]` 로 지정한다 — self-update 의 스테이징 빌드가 쓰는 규약
       //  그대로다(ADR 2026-07-14 D3). 검사가 자기 전용 인자를 새로 만들면 그건 검사만
@@ -178,6 +180,13 @@ export const check: RegressionCheck = {
             existsSync(path.join(outDir, rel)) ? "있음" : "★없다 — 부팅이 헌법 없이 뜬다",
           ),
         );
+      }
+      // ④ 배포 기본 설정 데이터는 **내용까지** 원본과 같다 — 기존 빌드본에 옛 값이 남으면 공통 압축 창 같은 기본값이 조용히 낡는다(2026-12-11).
+      {
+        const src = path.join(REPO, "defaults", "settings.json");
+        const dst = path.join(outDir, "defaults", "settings.json");
+        const same = existsSync(src) && existsSync(dst) && readFileSync(src, "utf8") === readFileSync(dst, "utf8");
+        out.push(assert("★★배포 기본 설정 데이터(defaults/settings.json)가 dist 에서 원본과 내용까지 같다 — 기존 빌드본의 옛 값을 덮는다", same, same ? "내용 일치" : "★옛 내용이 남았거나 파일이 없다"));
       }
     } finally {
       rmSync(tmp, { recursive: true, force: true });

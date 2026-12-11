@@ -1892,6 +1892,13 @@
       /* 아웃바운드 첨부 카드(send_file, #2) — 칩 세로 셀(썸네일/아이콘 + 캡션 + 텍스트 프리뷰). */
       .att-cell { display:flex; flex-direction:column; gap:3px; }
       .att-chip.att-img[data-zoom] { cursor:zoom-in; }
+      /* 전송 전 사진 크게 보기(chat-send.js) — 썸네일을 감싼 단추 + 겉은 파일 보기(.fv-back)와 같은 겹침 창. */
+      .att-open { display:block; width:100%; height:100%; padding:0; margin:0; border:0; background:none; border-radius:9px; cursor:zoom-in; }
+      .att-open:focus-visible { outline:2px solid var(--accent-2); outline-offset:2px; }
+      .att-view { background:rgb(var(--shadow-rgb) / .85); overscroll-behavior:contain; cursor:zoom-out; }
+      /* 화면에 맞춘다 — 큰 사진은 줄이고 작은 사진은 늘린다(비율 유지). */
+      .att-view-img { width:100%; height:100%; object-fit:contain; display:block; }
+      .att-view-close { position:absolute; top:12px; right:12px; background:var(--bg); color:var(--text); font-size:0.875rem; padding:5px 10px; }
       /* 받기(다운로드) 버튼 — 칩 우하단 오버레이(제거 ✕ 와 대칭 위치). download 속성으로 파일 저장. */
       .att-dl { position:absolute; bottom:-7px; right:-7px; width:17px; height:17px; border-radius:50%; background:rgb(var(--bg-soft-rgb) / .96); border:1px solid var(--border-strong); color:var(--text); font-size:0.5625rem; line-height:1; display:flex; align-items:center; justify-content:center; cursor:pointer; text-decoration:none; z-index:2; }
       .att-dl:hover { color:var(--accent-2); border-color:var(--accent-2); }

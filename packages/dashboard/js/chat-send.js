@@ -44,6 +44,65 @@
       const repaintComposer = () => { if (typeof window.refreshComposerButton === "function") window.refreshComposerButton(); };
       input.addEventListener("input", repaintComposer);
 
+      /**
+       * **전송 전 사진 크게 보기** (2026-12-11 정태님 «전송 전에도 크게 볼 수 있게 해줘»).
+       *
+       * ★페이지 안 겹침 창이다 — 보낸 사진의 «새 탭 열기»(history-render.js) 를 쓰지 않는다. 대기 첨부는
+       *  **메모리에만** 있어(아래 draft 주석: base64 는 영속 안 함) 새 탭으로 나간 사이 모바일이 이 페이지를
+       *  버리면 첨부가 사라진다. 겉모양은 파일 보기(file-view.js)의 `fv-back`, 닫기는 ✕ · 아무 데나 누름 · Esc.
+       *  사진은 화면에 맞춰 늘리거나 줄인다(작은 사진도 썸네일보다 크게) — 그래서 사진이 창을 거의 다 덮어
+       *  «바깥만» 누르게 하면 닫을 자리가 없다. 보기 전용이라 잘못 닫혀도 잃는 것이 없다.
+       * ★열려 있는 동안 키는 이 창의 것이다 — 뒤 화면 단축키(검색·메뉴·슬래시 등)로 번지지 않고, Tab 은 ✕ 에 머문다.
+       *  브라우저 기본 동작은 막지 않는다(✕ 의 Enter/Space 가 그대로 누름이 된다).
+       *  **창(window) 캡처**에서 받는다 — 문서 캡처는 먼저 열린 파일 보기(file-view.js)도 듣고 있어, 같은 자리면
+       *  Esc 한 번에 둘 다 닫힌다(전파 중단은 같은 노드의 다른 처리기를 못 막는다 — GPT R2).
+       * ★이미 가진 base64 를 그대로 그린다 — 요청·업로드·모델 호출 0. 입력창·첨부 큐는 건드리지 않는다.
+       */
+      let attViewRoot = null;
+      let attViewItem = null;
+      const attViewOnKey = (e) => {
+        e.stopPropagation();
+        if (e.key === "Escape") { e.preventDefault(); closeAttachPreview(); }
+        else if (e.key === "Tab") { e.preventDefault(); if (attViewRoot) attViewRoot.querySelector(".att-view-close").focus(); }
+      };
+      const closeAttachPreview = () => {
+        if (attViewRoot === null) return;
+        attViewRoot.remove();
+        attViewRoot = null;
+        window.removeEventListener("keydown", attViewOnKey, true);
+        // 포커스는 **지금 그 사진의 단추**로 — 열어 둔 사이 칩이 다시 그려졌을 수 있다(전송 실패 복원·탭 전환).
+        //  단추는 큐 순서대로 그려지므로 큐에서 위치를 찾는다. 사진이 큐에 없으면 첨부 단추(📎)로.
+        const k = pendingAttachments.indexOf(attViewItem);
+        attViewItem = null;
+        const chip = k >= 0 ? attachEl.children[k] : null;
+        const back = (chip && chip.querySelector(".att-open")) || attachBtn;
+        if (back) back.focus();
+      };
+      const openAttachPreview = (a) => {
+        closeAttachPreview();
+        const root = document.createElement("div");
+        root.className = "fv-back att-view";
+        root.setAttribute("role", "dialog");
+        root.setAttribute("aria-modal", "true");
+        root.setAttribute("aria-label", a.filename);
+        root.addEventListener("click", closeAttachPreview); // ✕ 누름도 여기로 올라온다.
+        const img = document.createElement("img");
+        img.className = "att-view-img";
+        img.src = "data:" + a.mimeType + ";base64," + a.dataBase64;
+        img.alt = a.filename;
+        const close = document.createElement("button");
+        close.type = "button";
+        close.className = "fv-close att-view-close";
+        close.textContent = "✕";
+        close.setAttribute("aria-label", i18n("common.close"));
+        root.append(img, close);
+        document.body.appendChild(root);
+        attViewRoot = root;
+        attViewItem = a;
+        window.addEventListener("keydown", attViewOnKey, true);
+        close.focus();
+      };
+
       const renderAttachChips = () => {
         attachEl.innerHTML = "";
         pendingAttachments.forEach((a, i) => {
@@ -52,12 +111,19 @@
           chip.className = "att-chip" + (isImg ? " att-img" : " att-file");
           chip.title = a.filename + " · " + fmtBytes(a.bytes);
           if (isImg) {
-            // 이미지 = 실제 썸네일 미리보기(base64 data URI).
+            // 이미지 = 실제 썸네일 미리보기(base64 data URI). 누르면(클릭·탭·Enter/Space) 크게 본다 — 썸네일을 단추로 감싼다.
+            //  ✕ 는 이 단추의 **형제**라 제거 누름이 크게 보기로 번지지 않는다. type="button" — 폼 제출이 아니다.
+            const open = document.createElement("button");
+            open.type = "button";
+            open.className = "att-open";
+            open.setAttribute("aria-label", i18n("chat.attach.view", { name: a.filename }));
             const img = document.createElement("img");
             img.className = "att-thumb";
             img.src = "data:" + a.mimeType + ";base64," + a.dataBase64;
             img.alt = a.filename;
-            chip.appendChild(img);
+            open.appendChild(img);
+            open.addEventListener("click", () => openAttachPreview(a));
+            chip.appendChild(open);
           } else {
             // 그 외 = 확장자 라벨 + 파일명 카드.
             const ic = document.createElement("div"); ic.className = "att-fileicon";

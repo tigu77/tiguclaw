@@ -2,11 +2,14 @@
  * 회귀: **Claude 자동 압축 창은 적은 모델에만, 같은 `settings` 객체로 넘어간다** (2026-11-28 정태님 «설정으로 빼서
  *  기본값은 꺼두고 테스트 가능하게»).
  *
- * 계약(설계 docs/decisions/2026-11-28-claude-compaction-window-design.md §4):
- *  - `models.limits.<provider:model>.autoCompactWindow`(정수 100,000~1,000,000) 가 있을 때만 SDK
- *    `options.settings.autoCompactWindow` 로 싣는다. 없으면 `settings` 에 키가 없다(현행 옵션 그대로 — 압축을 끄는 게 아니다).
- *  - 층: 홈 → 프로젝트 `.tiguclaw` → 레거시, 필드 단위로 뒤가 이긴다 · `null` = 해제 · 잘못된 값 = 그 층 무시 + 경고 한 번.
- *  - 키는 풀 표기 그대로 — 다른 모델·`[1m]` 표기·모델 미지정엔 안 걸린다.
+ * 계약(설계 docs/decisions/2026-11-28-claude-compaction-window-design.md §4·§7):
+ *  - `models.limits.<provider:model>.autoCompactWindow`(정수 100,000~1,000,000) 를 적었으면 그 값을 SDK
+ *    `options.settings.autoCompactWindow` 로 싣는다.
+ *  - 안 적었으면(2026-12-11 정태님 «기본 40만으로») provider `anthropic` 이고 알려진 창이 40만보다 큰 모델(1M 세대)에만
+ *    기본 400,000 — 작은 창(haiku 200K)·창 모르는 표기·다른 provider·모델 미지정은 `settings` 키 없음(압축을 끄는 게 아니다).
+ *  - 층: 홈 → 프로젝트 `.tiguclaw` → 레거시, 필드 단위로 뒤가 이긴다 · `null` = SDK 기본을 명시로 고름(기본 400,000 도 안 건다) ·
+ *    잘못된 값 = 그 층 무시 + 경고 한 번.
+ *  - 적은 키는 풀 표기 그대로 — 다른 모델·`[1m]` 표기엔 그 값이 번지지 않는다(그 표기가 1M 이면 기본만 걸린다).
  *  - «빠름»(`fastMode`)과 한 객체로 합친다 · `settingSources` 는 넘기지 않는다 · `maxInputChars` 로더는 이 필드를 안 본다.
  *  - 새 세션·resume·resume 실패 뒤 새 세션 모두 같은 값.
  * 등급: **실행** — 실제 설정 파일(임시 홈·임시 프로젝트) → 실제 로더 → 실제 `runClaude` → 가짜 SDK 가 받은 옵션. 모델 호출 0.
@@ -94,9 +97,13 @@ export const check: RegressionCheck = {
       turnLogs = logs.slice(logFrom).filter((l) => l.includes("autoCompactWindow="));
       const sent = (seen[from]?.settings as { autoCompactWindow?: number } | undefined)?.autoCompactWindow;
       const key = `${String(input.provider ?? "anthropic")}:${String(input.model)}`;
+      // 줄 전체 일치(다른 스레드 키 접미 차단). 출처는 둘 중 하나 — 적은 값이면 키, 기본이면 «default» 와 400,000 만.
       const ok = sent === undefined
         ? turnLogs.length === 0
-        : turnLogs.length === 1 && turnLogs[0] === `[claude] autoCompactWindow=${sent} (models.limits.${key}) thread=${tk}`; // 줄 전체 일치(다른 스레드 키 접미 차단)
+        : turnLogs.length === 1 && (
+          turnLogs[0] === `[claude] autoCompactWindow=${sent} (models.limits.${key}) thread=${tk}` ||
+          (sent === 400_000 && turnLogs[0] === `[claude] autoCompactWindow=400000 (default; models.limits.${key} unset) thread=${tk}`)
+        );
       turnsChecked += 1;
       if (!ok) logViolations.push(`${tk}: sent=${String(sent)} logs=${turnLogs.length}`);
       return seen.slice(from);
@@ -108,15 +115,39 @@ export const check: RegressionCheck = {
       console.warn = (...a: unknown[]) => { warns.push(a.map(String).join(" ")); };
       console.log = (...a: unknown[]) => { logs.push(a.map(String).join(" ")); };
       await withFakeClaudeQuery(fake, async () => {
-        // ① 미지정 — 어떤 층에도 없으면 `settings` 키 자체가 없다(현행 옵션) · 파일 설정 로딩은 계속 꺼져 있다.
+        // ① 미지정 — 어떤 층에도 없으면 Anthropic 1M 모델만 기본 400,000 · 파일 설정 로딩은 계속 꺼져 있다.
         writeLimits(homeFile, undefined);
         writeLimits(projFile, undefined);
-        const none = await turn({ model: "claude-opus-5-5" });
-        const noneLogged = turnLogs.length > 0;
+        const isDefaultLog = (ls: string[], key: string): boolean =>
+          ls.length === 1 && ls[0]!.includes(`autoCompactWindow=400000 (default; models.limits.${key} unset)`);
+        const dflt = await turn({ model: "claude-opus-5-5" });
+        const dfltLogs = turnLogs;
+        const dfltFast = await turn({ model: "claude-opus-5-5", speed: "fast" });
+        const dfltSonnet = await turn({ model: "claude-sonnet-5" });
+        const dfltSonnetLogs = turnLogs;
         out.push(assert(
-          "★미지정이면 SDK 옵션에 `settings` 가 없다(압축 창 override 0 = 기존 동작) · `settingSources` 도 없다 · 적용 로그 없음",
-          none.length === 1 && !("settings" in none[0]!) && !("settingSources" in none[0]!) && !noneLogged,
-          `calls=${none.length} settings=${settingsOf(none[0])} settingSources=${String(none[0] !== undefined && "settingSources" in none[0])} logged=${String(noneLogged)}`,
+          "★★미지정 Anthropic 1M 모델(Opus 5.5·Sonnet 5)은 기본 `settings.autoCompactWindow=400000` · «빠름» 과 한 객체 · `settingSources` 없음 · 로그는 출처 «default» 한 줄",
+          JSON.stringify(dflt[0]?.settings) === JSON.stringify({ autoCompactWindow: 400_000 }) &&
+            JSON.stringify(dfltFast[0]?.settings) === JSON.stringify({ fastMode: true, autoCompactWindow: 400_000 }) &&
+            JSON.stringify(dfltSonnet[0]?.settings) === JSON.stringify({ autoCompactWindow: 400_000 }) &&
+            !("settingSources" in (dflt[0] ?? {})) &&
+            isDefaultLog(dfltLogs, OPUS) && isDefaultLog(dfltSonnetLogs, "anthropic:claude-sonnet-5"),
+          `opus=${settingsOf(dflt[0])} fast=${settingsOf(dfltFast[0])} sonnet=${settingsOf(dfltSonnet[0])} log=${dfltLogs[0] ?? "<없음>"}`,
+        ));
+        // 기본이 걸리면 안 되는 곳 — 작은 창(haiku 200K) · 창을 모르는 별칭 · 다른 provider · 모델 미지정.
+        let noDefaultLogs = 0;
+        const haiku = await turn({ model: "claude-haiku-4-5" });
+        noDefaultLogs += turnLogs.length;
+        const alias = await turn({ model: "opus" });
+        noDefaultLogs += turnLogs.length;
+        const foreign = await turn({ model: "claude-opus-5-5", provider: "my-claude" });
+        noDefaultLogs += turnLogs.length;
+        const unnamed = await turn({});
+        noDefaultLogs += turnLogs.length;
+        out.push(assert(
+          "★★기본은 작은 창을 키우지 않고 다른 공급자에 번지지 않는다 — haiku(200K)·창 모르는 별칭·다른 provider·모델 미지정은 `settings` 없음·로그 없음",
+          [haiku, alias, foreign, unnamed].every((c) => c.length === 1 && !("settings" in c[0]!)) && noDefaultLogs === 0,
+          `haiku=${settingsOf(haiku[0])} opus별칭=${settingsOf(alias[0])} my-claude=${settingsOf(foreign[0])} 미지정=${settingsOf(unnamed[0])} logs=${noDefaultLogs}`,
         ));
 
         // ② 켜기 — 홈에 적은 모델에만 그 값. 같은 객체에 «빠름» 이 같이 실린다. 입력 상한 로더는 그대로.
@@ -146,20 +177,22 @@ export const check: RegressionCheck = {
           JSON.stringify([...limits]),
         ));
 
-        // ③ 명시하지 않은 대상 — 다른 모델 · `[1m]` 표기 · 모델 미지정 · 같은 모델 다른 provider 이름.
-        let unappliedLogs = 0;
+        // ③ 명시하지 않은 대상 — 적은 값(45만)이 다른 표기로 번지지 않는다. 1M 표기는 기본(40만, 출처 default)만 받는다.
+        writeLimits(homeFile, { [OPUS]: { autoCompactWindow: 450_000, maxInputChars: 123_456 } });
         const other = await turn({ model: "claude-sonnet-5" });
-        unappliedLogs += turnLogs.length;
+        const otherLogs = turnLogs;
         const oneM = await turn({ model: "claude-opus-5-5[1m]" });
-        unappliedLogs += turnLogs.length;
+        const oneMLogs = turnLogs;
+        let unappliedLogs = 0;
         const noModel = await turn({});
         unappliedLogs += turnLogs.length;
         const otherProv = await turn({ model: "claude-opus-5-5", provider: "my-claude" });
         unappliedLogs += turnLogs.length;
         out.push(assert(
-          "★★적은 키와 표기가 다르면 안 걸린다 — 다른 모델·`[1m]`·모델 미지정·다른 provider 이름(별칭 정규화 없음)",
-          [other, oneM, noModel, otherProv].every((c) => c.length === 1 && !("settings" in c[0]!)) &&
-            unappliedLogs === 0,
+          "★★적은 키와 표기가 다르면 그 값이 안 걸린다 — 다른 모델·`[1m]` 은 기본 400,000(출처 default) · 모델 미지정·다른 provider 이름은 없음(별칭 정규화 없음)",
+          [other, oneM].every((c) => c.length === 1 && JSON.stringify(c[0]!.settings) === JSON.stringify({ autoCompactWindow: 400_000 })) &&
+            isDefaultLog(otherLogs, "anthropic:claude-sonnet-5") && isDefaultLog(oneMLogs, "anthropic:claude-opus-5-5[1m]") &&
+            [noModel, otherProv].every((c) => c.length === 1 && !("settings" in c[0]!)) && unappliedLogs === 0,
           `sonnet=${settingsOf(other[0])} [1m]=${settingsOf(oneM[0])} 미지정=${settingsOf(noModel[0])} my-claude=${settingsOf(otherProv[0])}`,
         ));
         // ③-b 반대 방향 — 그 표기를 **정확히** 적으면 걸린다: 다른 provider 에만 · `[1m]` 표기 · 별칭 표기. provider 까지 비교한다.
@@ -175,10 +208,10 @@ export const check: RegressionCheck = {
         const oneMExact = await turn({ model: "claude-opus-5-5[1m]" });
         const aliasExact = await turn({ model: "opus" });
         out.push(assert(
-          "★★정확히 적은 표기에만 걸린다 — 다른 provider 이름에만 적으면 그 provider 만 · `[1m]`·별칭도 그 표기 그대로 적으면 적용",
+          "★★정확히 적은 표기에만 걸린다 — 다른 provider 이름에만 적으면 그 provider 만(anthropic 쪽은 기본 400,000) · `[1m]`·별칭도 그 표기 그대로 적으면 적용",
           JSON.stringify(provOnly[0]?.settings) === JSON.stringify({ autoCompactWindow: 500_000 }) &&
-            provBase.length === 1 && !("settings" in provBase[0]!) &&
-            oneLine(provOnlyLogs, 500_000, "my-claude:claude-opus-5-5") && provBaseLogs.length === 0 &&
+            JSON.stringify(provBase[0]?.settings) === JSON.stringify({ autoCompactWindow: 400_000 }) &&
+            oneLine(provOnlyLogs, 500_000, "my-claude:claude-opus-5-5") && isDefaultLog(provBaseLogs, OPUS) &&
             JSON.stringify(oneMExact[0]?.settings) === JSON.stringify({ autoCompactWindow: 600_000 }) &&
             JSON.stringify(aliasExact[0]?.settings) === JSON.stringify({ autoCompactWindow: 700_000 }),
           `my-claude=${settingsOf(provOnly[0])} anthropic=${settingsOf(provBase[0])} [1m]=${settingsOf(oneMExact[0])} opus=${settingsOf(aliasExact[0])}`,
@@ -218,6 +251,8 @@ export const check: RegressionCheck = {
         ));
 
         // ⑤ 프로젝트 층 — 필드 없으면 상속 · 값이면 덮음 · null 이면 해제 · 잘못된 값이면 앞 층 유지 + 경고 한 번.
+        //  ★홈 값은 기본(400,000)과 **다른 숫자**(350,000)로 둔다 — 같으면 상속을 잃고 기본으로 떨어져도 숫자가 같아 통과한다.
+        writeLimits(homeFile, { [OPUS]: { autoCompactWindow: 350_000, maxInputChars: 123_456 } });
         writeLimits(projFile, { [OPUS]: { maxInputChars: 5 } });
         const inherit = await turn({ model: "claude-opus-5-5" });
         writeLimits(projFile, { [OPUS]: { autoCompactWindow: 300_000 } });
@@ -234,34 +269,57 @@ export const check: RegressionCheck = {
         const bad1 = await turn({ model: "claude-opus-5-5" });
         const bad2 = await turn({ model: "claude-opus-5-5" });
         const badWarns = warns.filter((w) => w.includes("autoCompactWindow=50000"));
+        // 대조 — 홈이 `null`(SDK 기본 선택)이면 프로젝트 오입력 뒤에도 그 선택이 남는다(기본 400,000 으로 떨어지지 않는다).
+        writeLimits(homeFile, { [OPUS]: { autoCompactWindow: null, maxInputChars: 123_456 } });
+        const badOverNull = await turn({ model: "claude-opus-5-5" });
+        const badOverNullLogs = turnLogs.length;
+        writeLimits(homeFile, { [OPUS]: { autoCompactWindow: 350_000, maxInputChars: 123_456 } });
         out.push(assert(
-          "★프로젝트 층: 필드가 없으면 홈 값을 물려받고, 값을 적으면 그 값이 이긴다 · 세 층(홈 4십만·프로젝트 3십만·레거시 2십만)이면 레거시",
-          JSON.stringify(inherit[0]?.settings) === JSON.stringify({ autoCompactWindow: 400_000 }) &&
+          "★프로젝트 층: 필드가 없으면 홈 값을 물려받고, 값을 적으면 그 값이 이긴다 · 세 층(홈 35만·프로젝트 3십만·레거시 2십만)이면 레거시",
+          JSON.stringify(inherit[0]?.settings) === JSON.stringify({ autoCompactWindow: 350_000 }) &&
             JSON.stringify(override[0]?.settings) === JSON.stringify({ autoCompactWindow: 300_000 }) &&
             JSON.stringify(legacyWins[0]?.settings) === JSON.stringify({ autoCompactWindow: 200_000 }),
           `상속=${settingsOf(inherit[0])} 덮음=${settingsOf(override[0])} 세층=${settingsOf(legacyWins[0])}`,
         ));
         out.push(assert(
-          "★★`null` = 해제 — 홈에 켜 둔 값을 그 프로젝트에서 지워 `settings` 가 없다(SDK 기본)",
+          "★★`null` = SDK 기본을 명시로 고름 — 홈에 켜 둔 값을 그 프로젝트에서 지우고, 1M 모델이어도 기본 400,000 을 싣지 않는다(`settings` 없음)",
           cleared.length === 1 && !("settings" in cleared[0]!) && clearedLogs === 0,
           `해제=${settingsOf(cleared[0])} logs=${clearedLogs}`,
         ));
         out.push(assert(
-          "★★잘못된 값은 해제가 아니다 — 앞 층(홈) 값이 남고 경고는 같은 값에 한 번만(매 턴 소음 금지)",
-          JSON.stringify(bad1[0]?.settings) === JSON.stringify({ autoCompactWindow: 400_000 }) &&
-            JSON.stringify(bad2[0]?.settings) === JSON.stringify({ autoCompactWindow: 400_000 }) && badWarns.length === 1,
-          `bad1=${settingsOf(bad1[0])} bad2=${settingsOf(bad2[0])} warns=${badWarns.length}`,
+          "★★잘못된 값은 해제도 기본도 아니다 — 앞 층(홈 350,000) 값이 남고, 홈이 `null` 이면 SDK 기본(`settings` 없음)이 남는다 · 경고는 같은 값에 한 번만(매 턴 소음 금지)",
+          JSON.stringify(bad1[0]?.settings) === JSON.stringify({ autoCompactWindow: 350_000 }) &&
+            JSON.stringify(bad2[0]?.settings) === JSON.stringify({ autoCompactWindow: 350_000 }) && badWarns.length === 1 &&
+            badOverNull.length === 1 && !("settings" in badOverNull[0]!) && badOverNullLogs === 0,
+          `bad1=${settingsOf(bad1[0])} bad2=${settingsOf(bad2[0])} warns=${badWarns.length} 홈null+오입력=${settingsOf(badOverNull[0])}`,
         ));
 
-        // ⑥ 끄기(되돌리기) — 홈에서 키를 지우면 다음 턴부터 `settings` 가 없다.
+        // ⑥ 되돌리기 — 홈에서 필드를 지우면 다음 턴부터 기본(400,000, 출처 default)으로 돌아온다 · 홈에 `null` 이면 SDK 기본.
         writeLimits(projFile, undefined);
+        writeLimits(homeFile, { [OPUS]: { autoCompactWindow: 300_000, maxInputChars: 123_456 } });
+        const set300 = await turn({ model: "claude-opus-5-5" });
         writeLimits(homeFile, { [OPUS]: { maxInputChars: 123_456 } });
         const off = await turn({ model: "claude-opus-5-5" });
-        const offLogs = turnLogs.length;
+        const offLogs = turnLogs;
+        writeLimits(homeFile, { [OPUS]: { autoCompactWindow: null } });
+        const sdkDefault = await turn({ model: "claude-opus-5-5" });
+        const sdkDefaultLogs = turnLogs.length;
         out.push(assert(
-          "★★되돌리기: 설정에서 `autoCompactWindow` 를 지우면 다음 턴부터 SDK 옵션에 `settings` 가 없다(재시작 불필요)",
-          off.length === 1 && !("settings" in off[0]!) && offLogs === 0,
-          `off=${settingsOf(off[0])} logs=${offLogs}`,
+          "★★되돌리기: 적은 `autoCompactWindow` 를 지우면 다음 턴부터 기본 400,000(출처 default), 홈에 `null` 이면 SDK 기본(`settings` 없음) — 재시작 불필요",
+          JSON.stringify(set300[0]?.settings) === JSON.stringify({ autoCompactWindow: 300_000 }) &&
+            JSON.stringify(off[0]?.settings) === JSON.stringify({ autoCompactWindow: 400_000 }) && isDefaultLog(offLogs, OPUS) &&
+            sdkDefault.length === 1 && !("settings" in sdkDefault[0]!) && sdkDefaultLogs === 0,
+          `300k=${settingsOf(set300[0])} 지움=${settingsOf(off[0])} null=${settingsOf(sdkDefault[0])} logs=${sdkDefaultLogs}`,
+        ));
+        // ⑥-b 사용자 명시값은 기본에 안 밀린다 — 1,000,000(=SDK 창 그대로)·작은 창 모델에 적은 값도 그대로 싣는다.
+        writeLimits(homeFile, { [OPUS]: { autoCompactWindow: 1_000_000 }, "anthropic:claude-haiku-4-5": { autoCompactWindow: 150_000 } });
+        const full = await turn({ model: "claude-opus-5-5" });
+        const haikuSet = await turn({ model: "claude-haiku-4-5" });
+        out.push(assert(
+          "★★사용자 명시값 보존 — 1M 모델에 적은 1,000,000·haiku 에 적은 150,000 은 기본으로 바뀌지 않고 그 값 그대로",
+          JSON.stringify(full[0]?.settings) === JSON.stringify({ autoCompactWindow: 1_000_000 }) &&
+            JSON.stringify(haikuSet[0]?.settings) === JSON.stringify({ autoCompactWindow: 150_000 }),
+          `opus=${settingsOf(full[0])} haiku=${settingsOf(haikuSet[0])}`,
         ));
       });
     } catch (e) {
@@ -330,12 +388,13 @@ export const check: RegressionCheck = {
         "a:string": { autoCompactWindow: "400000" },
         "a:auto": { autoCompactWindow: "auto" },
         "a:bool": { autoCompactWindow: true },
+        "a:null": { autoCompactWindow: null },
       });
       console.warn = () => {};
       const m = loadModelAutoCompactWindows(proj);
       out.push(assert(
-        "★유효값은 정수 100,000~1,000,000 만 — 바로 밖·소수·문자열·\"auto\"·불리언은 싣지 않는다(SDK 는 이런 값을 조용히 기본으로 돌린다)",
-        m.get("a:min") === 100_000 && m.get("a:max") === 1_000_000 && m.size === 2,
+        "★유효값은 정수 100,000~1,000,000 만 — 바로 밖·소수·문자열·\"auto\"·불리언은 싣지 않는다(SDK 는 이런 값을 조용히 기본으로 돌린다) · `null` 은 «SDK 기본» 선택으로 남는다",
+        m.get("a:min") === 100_000 && m.get("a:max") === 1_000_000 && m.has("a:null") && m.get("a:null") === null && m.size === 3,
         JSON.stringify([...m]),
       ));
     } finally {

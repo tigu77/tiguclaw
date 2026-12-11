@@ -164,6 +164,7 @@
   "chat.attach.readFailed": "'{name}' 읽기 실패",
   "chat.attach.tooBig": "'{name}' 이(가) {limit} 초과 — 제외",
   "chat.attach.totalTooBig": "첨부 총합 {limit} 초과 — '{name}' 제외",
+  "chat.attach.view": "{name} 크게 보기",
   "chat.desc": "tiguclaw와 대화합니다. 진행 단계는 대화에 바로, 백그라운드 작업은 옆 패널에서 확인합니다.",
   "chat.descWith": "{name}와 대화합니다. 진행 단계는 대화에 바로, 백그라운드 작업은 옆 패널에서 확인합니다.",
   "chat.egress.also": "📤 함께:",

@@ -164,6 +164,7 @@
   "chat.attach.readFailed": "Couldn't read '{name}'",
   "chat.attach.tooBig": "'{name}' is over {limit} — skipped",
   "chat.attach.totalTooBig": "Attachments total over {limit} — '{name}' skipped",
+  "chat.attach.view": "View {name} larger",
   "chat.desc": "Chat with tiguclaw. Progress shows up inline; background jobs are in the side panel.",
   "chat.descWith": "Chat with {name}. Progress shows up inline; background jobs are in the side panel.",
   "chat.egress.also": "📤 Also to:",

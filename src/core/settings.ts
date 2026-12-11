@@ -845,17 +845,19 @@ const warnedAutoCompact = new Set<string>();
  * ★`maxInputChars` 와 **다른 계약**이다 — 저건 «이만큼 넘으면 이 모델을 건너뛴다»(입력 상한), 이건
  *  «SDK 가 이 창 크기 기준(− 3.3만)에서 스스로 접는다»(압축 시점). 그래서 로더를 따로 두고 모델 선별은
  *  이 값을 읽지 않는다. 읽는 쪽은 Claude 어댑터뿐이다.
- * ★기본은 **넘기지 않음**(맵에 없음) = SDK 기본 압축 그대로. Claude 자동 압축을 끄는 손잡이가 아니다.
- * ★층 순서는 `loadSettingsLayers` 그대로, 뒤 층이 **이 필드 단위로** 이긴다. `null` = 해제(앞 층 값을
- *  지우고 SDK 기본). 정수 100,000~1,000,000 밖은 그 층만 무시하고 경고 한 번 — 오타로 조용히 기본이
- *  되지도, 앞 층 값이 조용히 사라지지도 않게.
+ * ★이 로더는 **사용자가 적은 선택만** 돌려준다 — 숫자 = 그 창, `null` = «SDK 기본» 을 명시로 고름. 맵에 없는
+ *  모델의 기본(1M 모델 400,000, 2026-12-11)은 읽는 쪽(Claude 어댑터 `resolveClaudeAutoCompactWindow`)이 정한다.
+ *  Claude 자동 압축을 끄는 손잡이가 아니다.
+ * ★층 순서는 `loadSettingsLayers` 그대로, 뒤 층이 **이 필드 단위로** 이긴다. `null` = 앞 층 값을 지우고 SDK
+ *  기본을 고른다(어댑터 기본 400,000 도 안 건다). 정수 100,000~1,000,000 밖은 그 층만 무시하고 경고 한 번 —
+ *  오타로 조용히 기본이 되지도, 앞 층 값이 조용히 사라지지도 않게.
  * ★키는 `provider:model` 풀 표기 그대로(`maxInputChars`·`models.reasoning` 과 같은 규칙). 별칭·`[1m]` 을
  *  정규화하지 않는다 — 명시한 대상에만 걸린다. 설계: docs/decisions/2026-11-28-claude-compaction-window-design.md §4.
  */
 export const loadModelAutoCompactWindows = (
   cwd: string = process.cwd(),
-): Map<string, number> => {
-  const out = new Map<string, number>();
+): Map<string, number | null> => {
+  const out = new Map<string, number | null>();
   for (const { path, settings } of loadSettingsLayersWithSource(cwd)) {
     const limits = settings.models?.limits;
     if (limits === null || typeof limits !== "object" || Array.isArray(limits)) continue;
@@ -864,7 +866,7 @@ export const loadModelAutoCompactWindows = (
       if (!Object.prototype.hasOwnProperty.call(val, "autoCompactWindow")) continue;
       const n = (val as Record<string, unknown>).autoCompactWindow;
       if (n === null) {
-        out.delete(key);
+        out.set(key, null);
       } else if (
         typeof n === "number" && Number.isInteger(n) &&
         n >= AUTO_COMPACT_WINDOW_MIN && n <= AUTO_COMPACT_WINDOW_MAX

@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.91.0] - 2026-12-12
+
+### Added
+- In the dashboard composer, you can now open a photo waiting to be sent in a larger view that fits the screen before sending it: click or tap its thumbnail, or press Enter or Space on it. Close it with ✕, a click anywhere, or Esc. Nothing is sent while it is open, and your draft text and attachments stay as they were.
+
+### Changed
+- Attachments sent from the dashboard can now be up to 2 GiB per file and 4 GiB per message (previously 20 MiB per file and 50 MiB in total). Files are uploaded when you send, not when you pick them, and the message shows the upload's progress and a cancel button while it runs. If the server doesn't accept the message or you cancel, your text and attachments return to the composer of the conversation you sent them from, and if it can't be confirmed whether the message was sent, they return with a warning. Limits for Telegram and for attachments embedded in an HTTP API message request are unchanged.
+- When models from Codex, OpenAI, and OpenAI-compatible providers read a large plain-text file, the whole file is no longer loaded into memory and only the requested range is returned. When the result is cut off, it says where to continue reading.
+- Anthropic Claude models with a known 1M-token context window now compact automatically as if the window were 400,000 tokens when no per-model `models.limits.<provider:model>.autoCompactWindow` is set, so long conversations are compacted earlier than before (previously the SDK's default compaction applied). You can change this shared value with `models.autoCompactWindow` in `settings.json`; set it to `null` to return to the SDK's default compaction. A per-model value takes precedence. Its effect on cost and answer quality has not been measured.
+- Updated the Claude Agent SDK from `0.3.322` to `0.3.341`. Verified on macOS; not tested on Windows.
+
+### Fixed
+- When a model from OpenAI or an OpenAI-compatible provider rejected a request because it doesn't support tools, the answer it gave when asked again without tools was shown with no notice. That answer now carries a one-time notice that it was made without tools.
+- When such a model rejected tools after it had already run a read-only tool or started writing, the original request was asked again without tools, and the new answer, which left out the tool results or text produced so far, was shown as a normal answer. The request is no longer run again, and the run ends as a failure. In conversations, you're told why and any text already written is kept; for scheduled runs and file watches that run in their own session, and for HTTP endpoints, the failure result contains only the model's original error.
+
 ## [0.90.1] - 2026-12-09
 
 ### Fixed
@@ -1434,7 +1449,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries before 0.40.0 are available in Korean only — see [CHANGELOG.ko.md](CHANGELOG.ko.md).
 
-[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.90.1...HEAD
+[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.91.0...HEAD
+[0.91.0]: https://github.com/tigu77/tiguclaw/compare/v0.90.1...v0.91.0
 [0.90.1]: https://github.com/tigu77/tiguclaw/compare/v0.90.0...v0.90.1
 [0.90.0]: https://github.com/tigu77/tiguclaw/compare/v0.89.0...v0.90.0
 [0.89.0]: https://github.com/tigu77/tiguclaw/compare/v0.88.1...v0.89.0

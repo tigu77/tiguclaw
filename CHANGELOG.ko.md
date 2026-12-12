@@ -8,6 +8,21 @@
 
 ## [Unreleased]
 
+## [0.91.0] - 2026-12-12
+
+### 추가
+- 대시보드 입력창에서 전송 대기 중인 사진의 썸네일을 누르거나 Enter·Space 키를 누르면, 보내기 전에 그 사진을 페이지 안에서 화면에 맞춰 크게 볼 수 있습니다. ✕·아무 곳 누르기·Esc 로 닫으며, 보는 동안 아무것도 전송되지 않고 입력 중인 글과 첨부도 그대로 유지됩니다.
+
+### 변경
+- 대시보드에서 보내는 첨부의 한도가 파일 하나 20MiB·메시지 합계 50MiB 에서 파일 하나 2GiB·메시지 합계 4GiB 로 늘었습니다. 첨부는 고를 때가 아니라 전송할 때 올라가며, 올리는 동안 메시지에 진행 상황과 취소 단추가 보입니다. 서버가 메시지를 받지 않았거나 업로드를 취소하면 쓴 글과 첨부가 보낸 대화의 입력창으로 돌아오고, 보냈는지 확인하지 못했을 때는 경고와 함께 돌아옵니다. 텔레그램과, HTTP API 메시지 요청에 직접 담아 보내는 첨부의 한도는 그대로입니다.
+- Codex·OpenAI·OpenAI 호환 provider 의 모델이 큰 일반 텍스트 파일을 읽을 때 파일 전체를 메모리에 올리지 않고 요청한 범위만 돌려줍니다. 결과가 잘리면 이어 읽을 위치를 함께 알려 줍니다.
+- 알려진 컨텍스트 창이 1M 토큰인 Anthropic Claude 모델은 이제 모델별 `models.limits.<provider:model>.autoCompactWindow` 가 없으면 창을 400,000 토큰으로 보고 자동 압축합니다. 그래서 긴 대화가 이전보다 일찍 압축됩니다(이전에는 SDK 기본 압축). 이 공통 값은 `settings.json` 의 `models.autoCompactWindow` 로 바꿀 수 있고 `null` 로 적으면 SDK 기본 압축으로 돌아가며, 모델별 값이 있으면 그 값이 우선합니다. 비용·답변 품질에 주는 효과는 측정하지 않았습니다.
+- Claude Agent SDK 를 `0.3.322` 에서 `0.3.341` 로 올렸습니다. macOS 에서 확인했으며 Windows 에서는 시험하지 않았습니다.
+
+### 수정
+- OpenAI 또는 OpenAI 호환 provider 의 모델이 도구를 지원하지 않아 요청을 거부하면, 도구 없이 다시 물어 받은 답을 아무 안내 없이 내던 문제를 수정했습니다. 이제 그 답에 도구 없이 만든 답이라는 안내가 한 번 붙습니다.
+- 같은 모델이 읽기 전용 도구를 실행했거나 글을 쓰기 시작한 뒤 도구를 거부하면, 원래 요청을 도구 없이 다시 물어 그때까지의 도구 결과나 글을 반영하지 않은 새 답을 정상 답처럼 내던 문제를 수정했습니다. 이제 같은 요청을 다시 실행하지 않고 실패로 끝냅니다. 대화에서는 그 이유를 알리고 이미 나온 글을 남기며, 전용 세션에서 도는 스케줄·파일 감시와 HTTP 엔드포인트의 실패 결과에는 모델의 원래 오류만 담깁니다.
+
 ## [0.90.1] - 2026-12-09
 
 ### 수정
@@ -2984,7 +2999,8 @@ First public release.
 - **HTTP bridge** — call the assistant from other local apps; data-driven custom endpoints and commands.
 - **Bilingual README** (English + 한국어) with step-by-step key/token guides and an uninstall guide.
 
-[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.90.1...HEAD
+[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.91.0...HEAD
+[0.91.0]: https://github.com/tigu77/tiguclaw/compare/v0.90.1...v0.91.0
 [0.90.1]: https://github.com/tigu77/tiguclaw/compare/v0.90.0...v0.90.1
 [0.90.0]: https://github.com/tigu77/tiguclaw/compare/v0.89.0...v0.90.0
 [0.89.0]: https://github.com/tigu77/tiguclaw/compare/v0.88.1...v0.89.0

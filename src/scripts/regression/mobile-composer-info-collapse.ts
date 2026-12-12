@@ -81,6 +81,7 @@ const boot = (store: Store, width = 390) => {
   /** 서버가 주는 «이 대화에 연결된 프로젝트» — 검사가 도중에 바꾼다(③ 접힌 채 연결이 늘 때). */
   /** 서버 쪽 손잡이 — ⑩ 이 전송 거절(413)·첨부 상한을 시험한다. 상한은 실제 /api/health 모양으로 준다. */
   const server = { messagesStatus: 200 };
+  const upSizes = new Map<string, number>(); // 업로드 id → 선언 크기(조각 응답이 «다 받음» 을 말할 수 있게).
   const linked: Array<Record<string, unknown>> = [{ name: "alpha", path: "/p/alpha", exists: true, registered: true, commands: [] }];
   /** 관측 대상별 ResizeObserver 콜백 — ⑦ 은 `#chat` 을 보는 것만 울린다(가상화의 `#stream` 관측이 대신 잡아 주면 그물이 거짓이 된다). */
   const roCbs: Array<{ cb: (entries: unknown[]) => void; targets: unknown[] }> = [];
@@ -96,22 +97,21 @@ const boot = (store: Store, width = 390) => {
       if (url.startsWith("/api/session-projects"))
         return jsonResponse({ linked: linked.slice(), available: [] });
       if (url === "/api/messages") return server.messagesStatus === 200 ? jsonResponse({ ok: true }) : jsonResponse({ error: "rejected" }, server.messagesStatus);
-      if (url === "/api/health") return jsonResponse({ ok: true, limits: { attachment_count: 10, attachment_bytes: 100, attachment_total_bytes: 150 } });
+      // 대시보드 큐의 미리 거절은 조각 업로드 상한(staged)으로 판정한다(2026-12-12) — 이 검사의 상한은 그 두 값이다.
+      if (url === "/api/health") return jsonResponse({ ok: true, limits: { attachment_count: 10, attachment_bytes: 100, attachment_total_bytes: 150, staged_file_bytes: 100, staged_message_bytes: 150 } });
+      // 전송 때 조각 업로드(2026-12-12) — 생성은 파일 이름으로 정해지는 id(같은 첨부면 같은 본문), 조각은 다 받았다고 답한다.
+      if (url === "/api/uploads") {
+        const b = JSON.parse(String(init?.body ?? "{}")) as { filename?: string; bytes?: number };
+        upSizes.set("up-" + String(b.filename), Number(b.bytes));
+        return jsonResponse({ uploadId: "up-" + String(b.filename), chunkBytes: 8, bootId: "boot-1" });
+      }
+      if (url.startsWith("/api/uploads/") && init?.method === "PUT") return jsonResponse({ size: upSizes.get(decodeURIComponent(url.slice("/api/uploads/".length).split("?")[0] ?? "")) ?? 0 });
       return jsonResponse({}, 404);
     },
     extra: {
       localStorage: store,
-      // 첨부 추가(chat-send.js `addFiles`)가 쓰는 파일 읽기 대역(⑩) — 이름이 «unreadable» 로 시작하면 읽기 실패.
-      FileReader: class {
-        result: string | null = null; error: Error | null = null;
-        onload: (() => void) | null = null; onerror: (() => void) | null = null;
-        readAsDataURL(f: { name?: string }) {
-          void Promise.resolve().then(() => {
-            if (String(f.name ?? "").startsWith("unreadable")) { this.error = new Error("read failed"); this.onerror?.(); return; }
-            this.result = "data:text/plain;base64,QQ=="; this.onload?.();
-          });
-        }
-      },
+      // 전송 때 업로드의 로컬 취소 손잡이(reply.js) — 미니 DOM 에 없는 브라우저 API 대역.
+      AbortController,
       ResizeObserver: class {
         r: { cb: (entries: unknown[]) => void; targets: unknown[] };
         constructor(cb: (entries: unknown[]) => void) { this.r = { cb, targets: [] }; roCbs.push(this.r); }
@@ -132,6 +132,8 @@ const boot = (store: Store, width = 390) => {
   for (const f of ["session-projects.js", "chat-send.js", "mobile-nav.js"]) dash.run(dashSource(f), f);
   // 태그 칩 삽입(view-projects.js insertContextTag)이 쓰는 것 — 미니 DOM 에 없는 두 가지만 대역.
   dash.run("globalThis.Event = CustomEvent;");
+  // 파일 참조 대역(2026-12-12 — 큐 항목은 파일 참조다) — 조각 업로드가 `slice` 만 부른다.
+  dash.run('globalThis.__file = (n) => ({ size: n, slice: (a, b) => "x".repeat(Math.max(0, b - a)) });');
   (dash.document.getElementById("chat-input") as MElement).setSelectionRange = () => {};
   return { dash, clock, requests, roCbs, linked, server };
 };
@@ -163,7 +165,7 @@ export const check: RegressionCheck = {
 
     // 상태를 채운다 — 진짜 모듈 경로로.
     dash.run('startReply("원문 앞부분", "예시", "row-7")');
-    dash.run('pendingAttachments.push({filename:"a.pdf",mimeType:"application/pdf",dataBase64:"QQ==",bytes:1},{filename:"b.txt",mimeType:"text/plain",dataBase64:"Qg==",bytes:1}); renderAttachChips();');
+    dash.run('pendingAttachments.push({file:__file(1),filename:"a.pdf",mimeType:"application/pdf",bytes:1},{file:__file(1),filename:"b.txt",mimeType:"text/plain",bytes:1}); renderAttachChips();');
     $("chat-input").value = "초안 #code-review 그대로";
     dash.run("renderContextTags(); updateActiveChips();");
     await clock.advance(5);
@@ -416,11 +418,11 @@ export const check: RegressionCheck = {
     };
     const d = await added(1280);
     const dBoot = d.st();
-    d.b.dash.run('chatDrafts.set("regr-tab", { text: "", attachments: [{ filename: "d.txt", mimeType: "text/plain", dataBase64: "QQ==", bytes: 1 }] }); window.restoreChatDraft("regr-tab");');
+    d.b.dash.run('chatDrafts.set("regr-tab", { text: "", attachments: [{ file: __file(1), filename: "d.txt", mimeType: "text/plain", bytes: 1 }] }); window.restoreChatDraft("regr-tab");');
     await d.b.clock.advance(5);
     const dRestore = d.st();
     (d.b.dash.document.querySelector("#chat-attach .att-x") as MElement).click();
-    await d.addFile("unreadable.txt"); // 읽기 실패 = 새로 붙은 것 0
+    await d.addFile("unreadable.txt", 200); // 붙지 못함(파일당 상한 초과 — 2026-12-12 부터 고를 때 읽지 않아 «읽기 실패» 갈래가 없다) = 새로 붙은 것 0
     const dNoAdd = d.st();
     d.b.dash.run('startReply("원문", "예시", "row-9")');
     await d.b.clock.advance(5);
@@ -454,7 +456,7 @@ export const check: RegressionCheck = {
     d.t.click(); // 사용자가 다시 접는다
     await d.b.clock.advance(5);
     const fill = (n: number, bytes: number) =>
-      d.b.dash.run(`pendingAttachments.length = 0; for (let i = 0; i < ${n}; i += 1) pendingAttachments.push({ filename: "q" + i + ".txt", mimeType: "text/plain", dataBase64: "QQ==", bytes: ${bytes} }); renderAttachChips();`);
+      d.b.dash.run(`pendingAttachments.length = 0; for (let i = 0; i < ${n}; i += 1) pendingAttachments.push({ file: __file(${bytes}), filename: "q" + i + ".txt", mimeType: "text/plain", bytes: ${bytes} }); renderAttachChips();`);
     fill(10, 1);
     await d.addFile("count.txt"); // 개수 상한 10
     const dCount = { ...d.st(), n: d.b.dash.run("pendingAttachments.length") as number };

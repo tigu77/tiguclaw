@@ -85,6 +85,8 @@ export const check: RegressionCheck = {
       ATTACH_MAX_FILE_BYTES: number;
       ATTACH_MAX_TOTAL_BYTES: number;
       ATTACH_MAX_COUNT: number;
+      STAGED_FILE_MAX: number;
+      STAGED_MESSAGE_MAX: number;
     }>("../../../plugins/http-bridge/attachments.js");
     const ops = await loadPluginModule<{
       handleHealth: (ctx: unknown) => Promise<void>;
@@ -144,7 +146,8 @@ export const check: RegressionCheck = {
         grabFn(util, "restoreAttachments"),
         grabFn(util, "sendRejectionAction"),
         grabFn(util, "arrivalOutcome"),
-        "this.__read = attachLimitsFrom; this.__judge = attachRejection; this.__restore = restoreAttachments; this.__reject = sendRejectionAction; this.__arrival = arrivalOutcome;",
+        grabFn(util, "queueAttachLimits"),
+        "this.__read = attachLimitsFrom; this.__judge = attachRejection; this.__restore = restoreAttachments; this.__reject = sendRejectionAction; this.__arrival = arrivalOutcome; this.__queue = queueAttachLimits;",
       ].join("\n"),
       ctx,
     );
@@ -176,7 +179,10 @@ export const check: RegressionCheck = {
       count: number;
       fileBytes: number;
       totalBytes: number;
+      stagedFileBytes: number;
+      stagedMessageBytes: number;
     } | null;
+    const queueLimits = ctx.__queue as (limits: unknown) => unknown;
     const judge = ctx.__judge as (
       count: number,
       queuedBytes: number,
@@ -203,6 +209,34 @@ export const check: RegressionCheck = {
           readLimits(null) === null &&
           readLimits({ limits: { attachment_bytes: 20, attachment_count: 3 } }) === null,
         `빈 응답 → ${JSON.stringify(readLimits({}))} · 일부만 → ${JSON.stringify(readLimits({ limits: { attachment_bytes: 20, attachment_count: 3 } }))}`,
+      ),
+    );
+
+    // ── ②′ 조각 업로드 상한(staged) — 대시보드 큐의 미리 거절은 이 값으로 한다 (2026-12-12 대용량 첨부 설계 §2-4) ──
+    //  ★이 사고의 형상이 그대로 돌아올 자리다: 서버는 대시보드에서 2GiB 를 받는데 화면이 inline 20MB 로 미리 막으면
+    //   «서버는 받을 수 있는데 손잡이가 닫힌» 상태다. 기존 세 키의 뜻은 그대로(inline 경로)이고, staged 둘이 **더해진다**.
+    const qLim = queueLimits(asClient) as { count: number; fileBytes: number; totalBytes: number } | null;
+    const three = { limits: { attachment_count: 3, attachment_bytes: 20, attachment_total_bytes: 50 } };
+    out.push(
+      assert(
+        "★/health 가 staged 두 키를 집행 상수 그대로 싣고, 화면이 같은 수로 읽는다(뒤바꿔 읽으면 빨개진다)",
+        limits["staged_file_bytes"] === caps.STAGED_FILE_MAX && limits["staged_message_bytes"] === caps.STAGED_MESSAGE_MAX &&
+          asClient !== null && asClient.stagedFileBytes === caps.STAGED_FILE_MAX && asClient.stagedMessageBytes === caps.STAGED_MESSAGE_MAX &&
+          caps.STAGED_FILE_MAX !== caps.STAGED_MESSAGE_MAX,
+        `실린 값 ${JSON.stringify(limits)} · 화면 ${JSON.stringify(asClient)} · 집행 ${caps.STAGED_FILE_MAX}/${caps.STAGED_MESSAGE_MAX}`,
+      ),
+      assert(
+        "★다섯 중 staged 가 빠지면 통째 «모른다»(옛 서버 — 반쯤 아는 상태로 막지 않는다)",
+        readLimits(three) === null && queueLimits(null) === null,
+        `세 키만 → ${JSON.stringify(readLimits(three))}`,
+      ),
+      assert(
+        "★큐 미리 거절은 staged 값으로 — inline 상한(20MB)을 넘는 1GiB 파일을 미리 막지 않고, staged 상한을 정확히 넘으면 막는다 · 합계는 메시지 상한",
+        qLim !== null && qLim.count === caps.ATTACH_MAX_COUNT &&
+          judge(0, 0, 1024 * MiB, qLim) === null && judge(0, 0, caps.STAGED_FILE_MAX, qLim) === null &&
+          judge(0, 0, caps.STAGED_FILE_MAX + 1, qLim) === "size" &&
+          judge(2, caps.STAGED_MESSAGE_MAX - 10, 10, qLim) === null && judge(2, caps.STAGED_MESSAGE_MAX, 1, qLim) === "total",
+        `큐 상한 ${JSON.stringify(qLim)} · 1GiB → ${String(judge(0, 0, 1024 * MiB, qLim))} · +1 → ${String(judge(0, 0, caps.STAGED_FILE_MAX + 1, qLim))}`,
       ),
     );
 
@@ -257,6 +291,13 @@ export const check: RegressionCheck = {
         "★화면은 상한을 **모른 채 시작한다** — 자기 수를 들고 시작하면 서버에서 올려도 안 따라온다(이번 사고)",
         initMatch !== null && (initValue === null || initValue === undefined),
         `시작값 = ${JSON.stringify(initValue) ?? String(initValue)}`,
+      ),
+      assert(
+        "★화면 큐의 미리 거절이 staged 상한을 쓴다(`attachRejection(…, queueAttachLimits(attachLimits) 의 값)`) — inline 상한을 넘기지 않는다",
+        /const lim = queueAttachLimits\(attachLimits\);/.test(sendCode) &&
+          /attachRejection\(pendingAttachments\.length, queuedBytes, f\.size, lim\)/.test(sendCode) &&
+          !/attachRejection\([^)]*attachLimits\)/.test(sendCode),
+        `staged 배선 ${/const lim = queueAttachLimits\(attachLimits\);/.test(sendCode)} · inline 직접 사용 ${/attachRejection\([^)]*attachLimits\)/.test(sendCode)}`,
       ),
       assert(
         "그 시작값이 실제로 서버 응답으로 채워진다(배선이 있다)",
@@ -317,8 +358,9 @@ export const check: RegressionCheck = {
         "★상한을 모르면 **다시 묻는다** — 부팅 한 번 실패로 안내가 영영 죽지 않는다(중복 요청은 안 만든다)",
         /const ensureAttachLimits = \(\)/.test(sendCode) &&
           /attachLimitsInFlight/.test(sendCode) &&
-          /await ensureAttachLimits\(\)/.test(sendCode),
-        `재조회 함수 ${/const ensureAttachLimits = \(\)/.test(sendCode)} · 중복방지 ${/attachLimitsInFlight/.test(sendCode)} · 첨부 시점 재시도 ${/await ensureAttachLimits\(\)/.test(sendCode)}`,
+          // 전송 시작 때 다시 묻는다(2026-12-12 — 고를 때는 요청 0). 기다리지는 않는다(기다리면 그 사이 탭 전환이 보낼 방을 바꾼다 — GPT R1 결함 1).
+          /if \(atts\.length > 0\) void ensureAttachLimits\(\)/.test(sendCode),
+        `재조회 함수 ${/const ensureAttachLimits = \(\)/.test(sendCode)} · 중복방지 ${/attachLimitsInFlight/.test(sendCode)} · 전송 시작 때 재조회 ${/if \(atts\.length > 0\) void ensureAttachLimits\(\)/.test(sendCode)}`,
       ),
       assert(
         // ★경과 시간이 «수락 여부» 를 뒤집으면 안 된다 (회사 아스트라 P2). 느린 업로드 뒤

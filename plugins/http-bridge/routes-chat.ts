@@ -41,10 +41,12 @@ export const resolveReplyToRef = (replyToText: string, raw: unknown, threadKey: 
 };
 import { ingestAttachments, publishOutboundAttachment } from "./attachments.js";
 import { historyActivities } from "./history-activities.js";
-import { BODY_LIMIT_ATTACHMENTS, readJsonBody, bodyErrorStatus } from "./http-body.js";
+import { BODY_LIMIT_ATTACHMENTS, readJsonBody, bodyErrorStatus, writeInternalError } from "./http-body.js";
+import { uploadsShapeVerdict } from "./upload-verdicts.js";
+import { writeUploadRejection } from "./uploads.js";
 import type { RouteCtx } from "./route-ctx.js";
 import { translate } from "../../src/core/i18n.js";
-import { claimPromptAnswer, promptReplySession } from "../../src/core/prompt-answer-claims.js";
+import { claimPromptAnswer, promptReplySession, reopenPromptAnswer } from "../../src/core/prompt-answer-claims.js";
 
 export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
   // ★받은 시각은 **처리기 첫 줄에서** 잡는다(2026-11-24) — 본문 읽기·첨부 저장을 기다린 뒤에 찍으면 도착보다 늦다.
@@ -65,6 +67,13 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
   }
   const text =
     typeof body.text === "string" ? body.text.trim() : "";
+  // 조각 업로드 id(대시보드 대용량 첨부, 설계 2026-12-11 §2-2) — 여기서는 **모양만**(부작용 0). 확정은 핸들러 직전.
+  const uploadShape = uploadsShapeVerdict(body.uploads, body.attachments);
+  if (!uploadShape.ok) {
+    writeJson(res, 400, { error: `invalid uploads: ${uploadShape.code}`, code: uploadShape.code });
+    return;
+  }
+  const uploadIds = uploadShape.ids;
   // 첨부(#2) — 붙여넣은 파일을 홈에 저장해 Attachment[] 구성. 캡 위반·저장 실패 = 400.
   let attachments: Attachment[] = [];
   try {
@@ -79,7 +88,7 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
     return;
   }
   // 파일만 보내는 경우(캡션 없는 첨부)도 허용 — text 또는 attachments 중 하나면 진행.
-  if (text === "" && attachments.length === 0) {
+  if (text === "" && attachments.length === 0 && uploadIds.length === 0) {
     writeJson(res, 400, { error: translate("srv.chat.empty") });
     return;
   }
@@ -185,6 +194,30 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
       filePath,
       ...(opts?.caption !== undefined ? { caption: opts.caption } : {}),
     });
+  // ★업로드 확정 — **기존 판정을 전부 지난 뒤, 핸들러 직전**(설계 §2-2). 핸들러를 부르지 못하고 빠지는 길은
+  //  업로드를 되돌리고(이동 실패 → 원위치) 소비한 선택지 답도 다시 연다 — 확정 실패가 «답할 권리» 를 먹지 않게.
+  const promptAnswerId = typeof body.promptId === "string" && body.promptId !== "" ? body.promptId : undefined;
+  let committed: { consume: () => void } | undefined;
+  if (uploadIds.length > 0) {
+    const uploads = ctx.uploads ?? null;
+    const claim = uploads === null ? ({ ok: false, status: 409, code: "upload-missing" } as const) : uploads.claim(uploadIds, threadKey);
+    if (!claim.ok) {
+      if (promptAnswerId !== undefined) reopenPromptAnswer(promptAnswerId);
+      writeUploadRejection(res, claim);
+      return;
+    }
+    const moved = await uploads!.move(claim.entries).catch((e: unknown) => {
+      console.error(`http-bridge: upload commit failed (${e instanceof Error ? e.name : "unknown"})`);
+      return { ok: false as const };
+    });
+    if (!moved.ok) {
+      if (promptAnswerId !== undefined) reopenPromptAnswer(promptAnswerId);
+      writeInternalError(res, "/messages upload commit", new Error("upload move failed"));
+      return;
+    }
+    attachments = moved.attachments; // `uploads` 배열 순서 그대로.
+    committed = { consume: () => uploads!.consume(claim.entries) };
+  }
   const msg: IncomingMessage = {
     channel: ctx.channelName,
     channelUserId,
@@ -222,6 +255,8 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
   //  안 만드는 편이 낫다: 매 요청마다 타이머 하나와 영원히 pending 인 Promise 를 덜 만든다.
   let timeoutHandle: NodeJS.Timeout | undefined;
   const bounded = Number.isFinite(HANDLER_TIMEOUT_MS);
+  // 넘김 — 묘비(`consumed`)와 핸들러 호출이 **같은 동기 구간**이다(기다리는 것은 그 뒤).
+  committed?.consume();
   const racers: Promise<unknown>[] = [ctx.channelHandler(msg)];
   if (bounded) {
     racers.push(

@@ -37,8 +37,16 @@ export const ATTACH_MAX_FILE_BYTES = 20 * 1024 * 1024;
  *  169MiB 인 기계에서 한 요청 67.7MiB 는 감당되지만, 더 키울 땐 그 대가를 먼저 세라.
  */
 export const ATTACH_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
+/**
+ * **조각 업로드(대시보드) 상한** — 파일당 2GiB · 메시지당 합계 4GiB (2026-12-12 정태님 수락,
+ *  설계 `docs/decisions/2026-12-11-dashboard-large-attachments-design.md` §3).
+ * ★위 inline(JSON base64) 상한과 **다른 경로**의 값이다 — 본문을 메모리에 모으지 않고 디스크로 흘리므로
+ *  HTTP 본문 상한(`http-body.ts`)의 뿌리가 아니다. `/health.limits` 가 화면에 같이 싣는다.
+ */
+export const STAGED_FILE_MAX = 2 * 1024 * 1024 * 1024;
+export const STAGED_MESSAGE_MAX = 4 * 1024 * 1024 * 1024;
 export class AttachmentError extends Error {}
-const attachmentKindOf = (mime: string): AttachmentKind =>
+export const attachmentKindOf = (mime: string): AttachmentKind =>
   mime.startsWith("image/")
     ? "image"
     : mime.startsWith("audio/")
@@ -118,6 +126,19 @@ const extForAttachment = (filename: string, mime: string): string => {
 };
 const yyyymmddUtc = (): string =>
   new Date().toISOString().slice(0, 10).replace(/-/g, "");
+/**
+ * 인바운드 첨부의 **저장 자리·이름 규칙 한 곳** — `<attachmentsDir>/<channel>/<yyyymmdd>/<rand>.<ext>`.
+ *  inline(`ingestAttachments`)과 조각 업로드 확정(`uploads.ts`)이 같은 함수를 쓴다(규칙이 두 벌이면 갈린다).
+ */
+export const inboundAttachmentTarget = (
+  channel: string,
+  filename: string,
+  mimeType: string,
+): { dir: string; abs: string } => {
+  const dir = path.join(getPaths().attachmentsDir, channel, yyyymmddUtc());
+  const id = crypto.randomBytes(8).toString("hex");
+  return { dir, abs: path.join(dir, `${id}.${extForAttachment(filename, mimeType)}`) };
+};
 // body.attachments([{filename?, mimeType?, dataBase64}]) → Attachment[] (홈 저장). 캡 위반 throw.
 export const ingestAttachments = async (
   raw: unknown,
@@ -127,7 +148,6 @@ export const ingestAttachments = async (
   if (raw.length > ATTACH_MAX_COUNT) {
     throw new AttachmentError(translate("srv.attach.tooMany", { n: ATTACH_MAX_COUNT }));
   }
-  const dir = path.join(getPaths().attachmentsDir, channel, yyyymmddUtc());
   const out: Attachment[] = [];
   let total = 0;
   for (const a of raw) {
@@ -153,9 +173,8 @@ export const ingestAttachments = async (
         translate("srv.attach.totalTooBig", { mb: ATTACH_MAX_TOTAL_BYTES / 1024 / 1024 }),
       );
     }
+    const { dir, abs } = inboundAttachmentTarget(channel, filename, mimeType);
     await fs.mkdir(dir, { recursive: true });
-    const id = crypto.randomBytes(8).toString("hex");
-    const abs = path.join(dir, `${id}.${extForAttachment(filename, mimeType)}`);
     await fs.writeFile(abs, buf);
     out.push({
       kind: attachmentKindOf(mimeType),

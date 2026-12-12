@@ -37,6 +37,9 @@
  *  - GET  /api/projects/capability → bridge GET /projects/capability (JSON pass, 프로젝트 전용 스킬·에이전트 본문)
  *  - GET  /api/events    → bridge GET  /events          (SSE pipe)
  *  - POST /api/messages  → bridge POST /messages        (body forward)
+ *  - POST /api/uploads   → bridge POST /uploads         (write, 대용량 첨부 생성 — 64KiB 상한 본문)
+ *  - PUT  /api/uploads/<id>?offset= → bridge PUT /uploads/<id> (write, 조각 — 순수 파이프·단절 전파)
+ *  - POST /api/uploads/release → bridge POST /uploads/release (write, 회수·관측 — 64KiB 상한 본문)
  *  - POST /api/session-name → bridge POST /session-name (write, 세션 커스텀 이름 설정)
  *  - POST /api/restart   → bridge POST /restart         (admin, 데몬 재시작)
  *  - POST /api/cancel-queued → bridge POST /cancel-queued (admin, 대기 중 메시지 취소)
@@ -51,6 +54,9 @@
  * 외부 의존 0 — node 표준 http/fs/path/url 만. Channel/Observer import 0 (외부 client).
  */
 import http from "node:http";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { requestBridgeMessage } from "./bridge-message-request.js";
 import { createHash } from "node:crypto";
@@ -198,8 +204,9 @@ const proxyJson = async (
   }
 };
 
-// 바이너리 프록시(첨부 파일) — 토큰 server-side 주입, bridge 의 content-type 보존. 첨부는
-// 작아(이미지 수십KB~수MB) arrayBuffer 버퍼링으로 충분(스트리밍 불요).
+// 바이너리 프록시(첨부 파일·플러그인 데이터·아이콘) — 토큰 server-side 주입, bridge 의 content-type 보존.
+// ★응답 본문은 **파이프**로 흘린다(2026-12-12 대용량 첨부 — 종전엔 `arrayBuffer` 로 통째 모아 파일 크기만큼 메모리를 썼다).
+//  상태·헤더 전달 규칙은 그대로다(공유 소비자 — 플러그인 데이터·아이콘도 같은 함수).
 /**
  * 브리지가 붙인 **실행 차단 헤더** — 바이트 프록시가 그대로 옮긴다 (2026-10-09 적대 검토).
  *
@@ -223,7 +230,6 @@ const proxyRaw = async (
     const r = await fetch(bridgeUrl(bridgePath), {
       headers: { Authorization: `Bearer ${TOKEN}` },
     });
-    const buf = Buffer.from(await r.arrayBuffer());
     const headers: Record<string, string> = {
       "Content-Type": r.headers.get("content-type") ?? "application/octet-stream",
       "Cache-Control": r.headers.get("cache-control") ?? "private, max-age=86400",
@@ -233,8 +239,18 @@ const proxyRaw = async (
       if (v !== null) headers[h] = v;
     }
     res.writeHead(r.status, headers);
-    res.end(buf);
+    if (r.body === null) {
+      res.end();
+      return;
+    }
+    // 브라우저가 떠나면 파이프가 끊기고 상류 읽기도 멈춘다(아래 catch — 헤더가 나갔으면 응답만 닫는다).
+    await pipeline(Readable.fromWeb(r.body as unknown as WebReadableStream<Uint8Array>), res);
   } catch (e) {
+    // 본문을 흘리는 중에 끊겼다(브라우저 이탈·브리지 중단) — 응답을 고칠 수 없으니 닫기만 한다.
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
     // ★**로그에 «왜» 를 남긴다** — 종전엔 `fetch failed` 라는 껍데기만 응답에 있고
     //  로그엔 아무것도 없어, 사고 뒤에 원인을 확정할 수 없었다.
     console.warn(bridgeFailureLog(`${BRIDGE_HOST}:${String(BRIDGE_PORT)}`, bridgePath, e));
@@ -323,6 +339,100 @@ const readBody = async (req: http.IncomingMessage): Promise<string> => {
   for await (const c of req) chunks.push(c as Buffer);
   return Buffer.concat(chunks).toString("utf8");
 };
+
+/**
+ * **상한 있는 본문 읽기** — 업로드 생성·회수 두 POST 전용 (2026-12-12 대용량 첨부 설계 §2-3). 넘으면 `null`(호출부가 413).
+ * ★위 `readBody`(무상한)를 쓰지 않는다. 브리지 `readBodyBounded` 와 같은 관례: 선언 길이가 크면 한 바이트도 안 받고,
+ *  세다가 넘으면 **읽기를 멈춘다**(초과분을 쌓지도 끝까지 흘려보내지도 않는다 — 소켓은 살려 413 을 쓰고 `Connection: close` 로 닫는다).
+ */
+const UPLOAD_JSON_BODY_MAX = 64 * 1024;
+const readBodyCapped = (req: http.IncomingMessage, limit: number): Promise<string | null> =>
+  new Promise((resolve, reject) => {
+    const declared = Number(req.headers["content-length"] ?? NaN);
+    if (Number.isFinite(declared) && declared > limit) {
+      req.pause();
+      resolve(null);
+      return;
+    }
+    const chunks: Buffer[] = [];
+    let seen = 0;
+    const onData = (b: Buffer): void => {
+      seen += b.length;
+      if (seen > limit) {
+        req.off("data", onData);
+        req.off("end", onEnd);
+        req.pause();
+        resolve(null);
+        return;
+      }
+      chunks.push(b);
+    };
+    const onEnd = (): void => resolve(Buffer.concat(chunks).toString("utf8"));
+    req.on("data", onData);
+    req.once("end", onEnd);
+    req.once("error", reject);
+  });
+
+/**
+ * **조각 PUT — 순수 파이프** (2026-12-12 대용량 첨부 설계 §2-3). 본문을 모으지 않는다(요청·응답 둘 다 파이프).
+ * ★크기·길이 판정은 **브리지 한 곳**이다 — 여기엔 같은 숫자를 두지 않는다. 토큰은 여기서 붙인다(브라우저 노출 0).
+ * ★브라우저 쪽 단절 → 상류 요청을 파기한다(`/messages` 의 `requestBridgeMessage` 와 같은 규칙) — 브리지 PUT 이 중단·롤백·쓰기 소유 해제.
+ * ★원요청을 다 보내기 전에 브리지가 답하면(413·409·429 …) 그 답을 전달하고 `Connection: close` · 남은 원요청 읽기를 멈춘다.
+ */
+const proxyUploadChunk = (
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  bridgePath: string,
+): Promise<void> =>
+  new Promise((resolve) => {
+    let settled = false;
+    const done = (): void => {
+      if (!settled) {
+        settled = true;
+        resolve();
+      }
+    };
+    const headers: Record<string, string> = { Authorization: `Bearer ${TOKEN}` };
+    const ct = req.headers["content-type"];
+    if (typeof ct === "string") headers["Content-Type"] = ct;
+    const cl = req.headers["content-length"];
+    if (typeof cl === "string") headers["Content-Length"] = cl;
+    const upstream = http.request(bridgeUrl(bridgePath), { method: "PUT", agent: false, headers }, (incoming) => {
+      const early = !req.complete;
+      if (early) {
+        req.unpipe(upstream);
+        req.pause();
+      }
+      res.writeHead(incoming.statusCode ?? 502, {
+        "Content-Type": incoming.headers["content-type"] ?? "application/json; charset=utf-8",
+        ...(early ? { Connection: "close" } : {}),
+      });
+      incoming.pipe(res);
+      incoming.on("end", () => {
+        if (early) upstream.destroy(); // 다 보내지 않은 상류 요청을 남겨 두지 않는다.
+        done();
+      });
+      incoming.on("error", () => {
+        res.destroy();
+        done();
+      });
+    });
+    upstream.on("error", (e) => {
+      if (!res.headersSent && !res.destroyed) {
+        console.warn(bridgeFailureLog(`${BRIDGE_HOST}:${String(BRIDGE_PORT)}`, "/uploads/<id>", e));
+        res.writeHead(502, { "Content-Type": "application/json; charset=utf-8", Connection: "close" });
+        res.end(JSON.stringify({ error: `bridge unreachable: ${describeFetchFailure(e)}` }));
+      } else if (!res.writableFinished) {
+        res.destroy();
+      }
+      done();
+    });
+    res.on("close", () => {
+      if (!res.writableFinished) upstream.destroy();
+      done();
+    });
+    req.pipe(upstream);
+  });
 
 const server = http.createServer((req, res) => {
   const lang = req.headers["accept-language"];
@@ -1156,6 +1266,26 @@ const server = http.createServer((req, res) => {
     }
     if (pathname === "/api/events" && method === "GET") {
       await proxySse(req, res);
+      return;
+    }
+    // 대용량 첨부(2026-12-12 설계 §2-3) — 생성·회수는 작은 JSON(64KiB 상한, 무상한 readBody 를 쓰지 않는다) → 브리지 그대로.
+    if ((pathname === "/api/uploads" || pathname === "/api/uploads/release") && method === "POST") {
+      const body = await readBodyCapped(req, UPLOAD_JSON_BODY_MAX);
+      if (body === null) {
+        res.writeHead(413, { "Content-Type": "application/json; charset=utf-8", Connection: "close" });
+        res.end(JSON.stringify({ error: "request body too large" }));
+        return;
+      }
+      await proxyJson(res, pathname.slice("/api".length), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body,
+      });
+      return;
+    }
+    // 조각 PUT — 순수 파이프(쿼리 `?offset=` 그대로). CSRF·Host 가드는 위에서 비-GET 전부에 이미 걸렸다.
+    if (pathname.startsWith("/api/uploads/") && method === "PUT") {
+      await proxyUploadChunk(req, res, "/uploads/" + pathname.slice("/api/uploads/".length) + url.search);
       return;
     }
     if (pathname === "/api/messages" && method === "POST") {

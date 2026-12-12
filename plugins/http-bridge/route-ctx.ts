@@ -17,6 +17,7 @@
 import type http from "node:http";
 import type { EventBus } from "../../src/core/eventbus.js";
 import type { MessageHandler } from "../../src/channels/types.js";
+import type { UploadInstance } from "./uploads.js";
 
 export interface RouteCtx {
   readonly req: http.IncomingMessage;
@@ -41,6 +42,8 @@ export interface RouteCtx {
   readonly sseClients: Set<http.ServerResponse>;
   /** 인입 메시지를 비서에게 넘기는 통로 — `/messages` 가 쓴다. */
   readonly channelHandler: MessageHandler | null;
+  /** 이번 서버 수명의 조각 업로드(대시보드 대용량 첨부) — `/uploads*`·`/messages` 확정이 쓴다. 서버가 열리기 전·닫힌 뒤엔 null. */
+  readonly uploads?: UploadInstance | null;
 }
 
 /**

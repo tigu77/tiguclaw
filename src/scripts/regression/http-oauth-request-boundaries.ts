@@ -64,6 +64,7 @@ export const check: RegressionCheck = {
       console: { log() {}, warn() {}, error: (s: string) => logs.push(s) },
       ...host, writeJson: json, translate: (key: string) => key, withViewerLanguage: (lang: unknown, fn: () => unknown) => { viewerScopes.push(lang); return fn(); },
       verifyToken: tokenStore.verifyToken,
+      startUploads: () => ({ stop() {}, bootId: "synthetic" }),
       respondToRequestFailure: body.respondToRequestFailure, portListenFailure: () => undefined,
       MCP_OAUTH_CALLBACK_PATH: "/mcp/callback", serveMcpOAuthCallback: async ({}, res: http.ServerResponse) => json(res, 200, { callback: true }),
       handleAuthUsage: auth.handleAuthUsage, handleHealth: async (ctx: any) => {
@@ -439,6 +440,7 @@ export const check: RegressionCheck = {
       resolveHome: () => "/synthetic/home", sourceRoot: () => "/synthetic/repo", process: { env: { TIGUCLAW_RUNTIME: "source" }, uptime: () => 2 },
       getInflightTurns: () => ({ count: 1, keys: ["thread"] }), listProjectRuns: () => ["run"],
       ATTACH_MAX_FILE_BYTES: 1, ATTACH_MAX_TOTAL_BYTES: 2, ATTACH_MAX_COUNT: 3,
+      STAGED_FILE_MAX: 4, STAGED_MESSAGE_MAX: 5,
     });
     for (const state of [true, false]) {
       pending = state; health = undefined;

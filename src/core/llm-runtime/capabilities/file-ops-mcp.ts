@@ -58,6 +58,7 @@ import { promises as fs } from "node:fs";
 import { findRipgrep, forgetRipgrep, rgBinName } from "../../ripgrep.js";
 import path from "node:path";
 import { withFileMutation } from "./_file-mutation.js";
+import { readTextRange } from "./read-text-range.js";
 import { promisify } from "node:util";
 import { z } from "zod";
 import {
@@ -142,6 +143,8 @@ const errText = (
 // ─── 공용 상수 ───────────────────────────────────────────────────────────
 const DEFAULT_READ_LIMIT = 2000;
 const READ_BODY_HARD_CAP = 1_000_000; // 1MB — payload 폭주 방어.
+/** `.ipynb` 는 JSON 전체 파싱이 필요해 통째로 올린다 — 이보다 크면 올리지 않고 말한다. */
+const MAX_NOTEBOOK_BYTES = 64 * 1024 * 1024;
 /** 비전 채널로 인라인할 이미지 최대 크기. 넘으면 읽지 않고 사실을 말한다. */
 const MAX_INLINE_IMAGE_BYTES = 5 * 1024 * 1024;
 /**
@@ -1219,11 +1222,13 @@ const makeFileOpsTools = (
   });
   const readTool = tool(
     "Read",
-    "파일 본문을 읽어 반환합니다. 상대경로는 현재 작업폴더(프로젝트/홈) 기준, 절대경로면 밖도 허용. limit 미지정 시 2000 라인. offset 은 1-based.",
+    "파일 본문을 읽어 반환합니다. 상대경로는 현재 작업폴더(프로젝트/홈) 기준, 절대경로면 밖도 허용. limit 미지정 시 2000 라인. offset 은 1-based. " +
+      "본문이 반환 상한에 걸려 잘리면 이어 읽을 byteOffset 을 알려 줍니다 — 그 값을 offset 대신 주면 그 바이트 위치(긴 줄의 중간 포함)부터 이어 읽습니다.",
     {
       path: z.string().min(1),
       offset: z.number().int().min(1).optional(),
       limit: z.number().int().min(1).max(50_000).optional(),
+      byteOffset: z.number().int().min(0).optional(),
     },
     async (args) => {
       try {
@@ -1231,6 +1236,9 @@ const makeFileOpsTools = (
         // ★허용 목록이 있으면 그 밖은 열지 않는다 — **stat 도 하기 전에**(존재 여부도 새면 안 된다).
         if (readAllow !== undefined && !readAllow.has(path.resolve(abs))) {
           return errText(`이 턴에서는 첨부된 파일만 읽을 수 있습니다: ${args.path}`);
+        }
+        if (args.offset !== undefined && args.byteOffset !== undefined) {
+          return errText("offset 과 byteOffset 은 함께 줄 수 없습니다 — 이어 읽기는 byteOffset 만 주세요.");
         }
         const stat = await fs.stat(abs);
         if (!stat.isFile()) {
@@ -1245,7 +1253,8 @@ const makeFileOpsTools = (
         //   파일이 바뀌었으면 정상적으로 다시 읽는다(오래된 내용을 쥐여주지 않는다).
         //  ★탈출구: 같은 키에 스텁을 2회까지만 준다. 그 이상 물으면 앞선 결과가 실제로
         //   컨텍스트에서 사라진 것으로 보고 본문을 다시 준다(스텁 무한루프 방지).
-        const ck = `${abs}\u0000${args.offset ?? 1}\u0000${args.limit ?? DEFAULT_READ_LIMIT}`;
+        const ck = `${abs}\u0000${args.offset ?? 1}\u0000${args.limit ?? DEFAULT_READ_LIMIT}` +
+          (args.byteOffset !== undefined ? `\u0000b${args.byteOffset}` : "");
         const sig = `${stat.mtimeMs}:${stat.size}`;
         const hit = turnReadCache.get(ck);
         if (
@@ -1257,7 +1266,7 @@ const makeFileOpsTools = (
           hit.stubs += 1;
           return readText(
             `(이 턴에서 이미 읽은 파일입니다 — 파일이 그대로라 본문을 다시 싣지 않습니다.)\n` +
-              `path=${abs}${args.offset !== undefined ? `, offset=${args.offset}` : ""} · ${hit.lines}줄\n` +
+              `path=${abs}${args.offset !== undefined ? `, offset=${args.offset}` : ""}${args.byteOffset !== undefined ? `, byteOffset=${args.byteOffset}` : ""} · ${hit.lines}줄\n` +
               `앞서 이 턴에서 반환한 내용을 그대로 사용하세요. 다시 확인이 꼭 필요하면 한 번 더 호출하면 본문을 줍니다.`,
             { kind: "notice" },
           );
@@ -1313,38 +1322,46 @@ const makeFileOpsTools = (
             { kind: "non-text" },
           );
         }
-        const raw = await fs.readFile(abs, "utf8");
+        const limit = args.limit ?? DEFAULT_READ_LIMIT;
+        if (!abs.endsWith(".ipynb")) {
+          // ★텍스트는 **요청 구간만 스트림으로** 읽는다(2026-12-12) — 메모리는 파일 크기가 아니라
+          //  반환 상한에 비례한다. 상한 이하 구간의 본문·관측은 종전 전체 적재와 같다(read-text-range.ts).
+          const r = await readTextRange(abs, {
+            ...(args.byteOffset !== undefined ? { byteOffset: args.byteOffset } : { line: args.offset ?? 1 }),
+            limit,
+            maxChars: READ_BODY_HARD_CAP,
+          });
+          // 캐시 적재(턴 스코프). 상한을 둬 긴 턴에서도 Map 이 무한 증가하지 않는다.
+          if (turnReadCache.size >= READ_CACHE_MAX_ENTRIES) turnReadCache.clear();
+          turnReadCache.set(ck, { sig, lines: r.cacheLines, bytes: r.cacheBytes, stubs: 0 });
+          return readText(r.text, r.read);
+        }
         // ★노트북(.ipynb)은 **셀 단위로 편다** (2026-08-09). 원본 JSON 은 base64 이미지·
         //  실행 메타로 부풀어 있어 그대로 읽으면 컨텍스트만 태우고 코드가 안 보인다.
         //  claude 빌트인 Read 가 하던 일이라, 우리 도구로 일원화하려면 여기 있어야 한다
         //  (없으면 원칙 1 "슈퍼셋 — 누락은 버그" 위반).
-        const lines = abs.endsWith(".ipynb")
-          ? flattenNotebook(raw).split("\n")
-          : raw.split("\n");
+        //  ★JSON 전체 파싱이 필요해 통째로 올린다 — 그래서 크기 상한을 넘으면 올리지 않고 말한다.
+        if (args.byteOffset !== undefined) {
+          return errText(`byteOffset 은 .ipynb 에 쓸 수 없습니다(셀 단위로 편 결과는 파일 바이트와 대응하지 않습니다) — offset/limit 을 쓰세요. path=${abs}`);
+        }
+        if (stat.size > MAX_NOTEBOOK_BYTES) {
+          return errText(
+            `노트북이 너무 커서 셀 단위로 펴지 않았습니다(${humanBytes(stat.size)} > ${humanBytes(MAX_NOTEBOOK_BYTES)}) — ` +
+              `전체를 메모리에 올려야 해서입니다. Bash 로 필요한 부분만 보세요(예: \`jq '.cells[0:5]'\`). path=${abs}`,
+          );
+        }
+        const raw = await fs.readFile(abs, "utf8");
+        const lines = flattenNotebook(raw).split("\n");
         const start = (args.offset ?? 1) - 1;
-        const limit = args.limit ?? DEFAULT_READ_LIMIT;
         const slice = lines.slice(start, start + limit);
         let body = slice.join("\n");
-        const sourceTruncated = body.length > READ_BODY_HARD_CAP;
         if (body.length > READ_BODY_HARD_CAP) {
           body = `${body.slice(0, READ_BODY_HARD_CAP - 1)}…`;
         }
         // 캐시 적재(턴 스코프). 상한을 둬 긴 턴에서도 Map 이 무한 증가하지 않는다.
         if (turnReadCache.size >= READ_CACHE_MAX_ENTRIES) turnReadCache.clear();
         turnReadCache.set(ck, { sig, lines: slice.length, bytes: body.length, stubs: 0 });
-        // raw.split's final empty sentinel is not a file row. A selected *real* blank row is.
-        const logicalCount = raw === "" ? 0 : lines.length - (raw.endsWith("\n") ? 1 : 0);
-        const selectedCount = Math.max(0, Math.min(slice.length, logicalCount - start));
-        // The hard-cap ellipsis is an explanation, not a byte returned from the next file row.
-        const retainedBody = sourceTruncated ? body.slice(0, -1) : body;
-        const retainedCount = retainedBody.split("\n").length - (retainedBody.endsWith("\n") ? 1 : 0);
-        const read: ActivityRead = abs.endsWith(".ipynb") ? { kind: "unknown" }
-          : raw === "" ? { kind: "empty" }
-          : selectedCount === 0 ? { kind: "eof" }
-          : { kind: "text", startLine: start + 1,
-              returnedLineCount: sourceTruncated ? Math.min(selectedCount, retainedCount) : selectedCount,
-              ...(sourceTruncated ? { sourceTruncated: true, ...(!retainedBody.endsWith("\n") ? { partialLastLine: true } : {}) } : {}) };
-        return readText(body, read);
+        return readText(body, { kind: "unknown" });
       } catch (e) {
         return errText(e instanceof Error ? e.message : String(e));
       }

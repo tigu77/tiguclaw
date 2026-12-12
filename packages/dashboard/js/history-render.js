@@ -95,7 +95,7 @@
       // 보낸 메시지 버블 안 첨부 미리보기(읽기전용 썸네일/파일칩). 전송 시 클라이언트가 가진 base64 로
       // 즉시 렌더 — 첨부칩과 동일 비주얼, ✕ 제거버튼만 없음. (관측 이벤트·chat_log 엔 첨부가 안 실리므로
       // 새로고침 후 과거 이력엔 안 남는 건 알려진 한계 — 라이브 세션 동안엔 보인다.)
-      // 첨부 미리보기 — 두 소스 지원: (1) 전송 직후 낙관적 버블 = 클라 base64(dataBase64/mimeType/
+      // 첨부 미리보기 — 두 소스 지원: (1) 전송 직후 낙관적 버블 = 파일의 object URL(previewUrl/mimeType/ — 2026-12-12, 종전 base64
       // filename), (2) 이력/타클라이언트 = 영속 메타(rel/mime/name/kind → /api/attachments/<rel> 서빙).
       // opts.download(아웃바운드=send_file 카드) 이면 칩에 ⬇받기 버튼 + (텍스트류) 인라인 프리뷰 +
       // caption 을 붙인다. 인바운드(유저 업로드)는 opts 없음 = 기존 그대로(무회귀). 이미지는 클릭 확대
@@ -125,13 +125,17 @@
           }
           const mime = a.mime || a.mimeType || "";
           const name = a.name || a.filename || "file";
-          const isImg = mime.startsWith("image/") || a.kind === "image";
-          const src = a.dataBase64
-            ? "data:" + mime + ";base64," + a.dataBase64
+          // ★큰 사진은 썸네일 없이 파일 카드로(2026-12-12 대용량 첨부) — 이력 렌더마다 브라우저가 거대 사진을 디코드하지 않게.
+          //  기준은 서버가 준 inline 상한(`/health`)이고, 모르면 종전대로 그린다. 판정은 util.js(순수).
+          const previewMax = typeof window.attachInlinePreviewMax === "function" ? window.attachInlinePreviewMax() : null;
+          const isImg = (mime.startsWith("image/") || a.kind === "image") && inlinePreviewAllowed(a.bytes, previewMax);
+          // 표시 주소 — 낙관적 버블은 파일 참조의 object URL(내용을 JS 로 읽지 않는다), 이력·타클라이언트는 서빙 rel.
+          const src = typeof a.previewUrl === "string" && a.previewUrl !== ""
+            ? a.previewUrl
             : a.rel
               ? "/api/attachments/" + a.rel
               : null;
-          // 받기 대상 — 서빙 rel 우선(파일 저장), 없으면 data URI(낙관적 버블).
+          // 받기 대상 — 서빙 rel 우선(파일 저장), 없으면 object URL(낙관적 버블).
           const dlHref = a.rel ? "/api/attachments/" + a.rel : src;
           // ★**여는 주소는 표시 주소와 다르다** (2026-08-11 사용자 신고: 방금 보낸 파일을
           //  누르면 빈 화면). `src` 는 *표시*용이라 낙관적 버블에선 `data:` URI 인데,
@@ -142,15 +146,8 @@
             const t = attachmentOpenTarget(a); // 판정은 util.js(순수) — 여기선 수행만.
             // 원래 이름을 싣는다 — 새 탭에서 «다른 이름으로 저장» 해도 해시가 아니라 이 이름이 제안된다.
             if (t.kind === "served") return t.url + "?name=" + encodeURIComponent(name);
-            if (t.kind === "none") return null;
-            try {
-              const bin = atob(a.dataBase64);
-              const buf = new Uint8Array(bin.length);
-              for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
-              return URL.createObjectURL(new Blob([buf], { type: mime || "application/octet-stream" }));
-            } catch {
-              return null; // 손상된 base64 — 조용히 열기만 포기(표시는 그대로).
-            }
+            if (t.kind === "local") return t.url; // 낙관적 버블 — 파일 참조의 object URL(소유는 큐 항목/보낸 뒤엔 상관 id 표).
+            return null;
           };
           const cell = document.createElement("div");
           cell.className = "att-cell";
@@ -171,11 +168,14 @@
           }
           // 열기 — 이미지든 문서든 **열 주소가 있으면** 연다. 종전엔 이미지에만 붙어 있어
           //  파일 칩은 눌러도 아무 일이 없었고, 이미지는 위 이유로 빈 화면이었다.
+          // ★여는 주소는 칩의 `data-open` 에 둔다 — 인바운드 echo 가 낙관 버블을 승격할 때 서버 주소로 **바꿀 자리**다
+          //  (`retargetAttachmentCard` — object URL 을 폐기한 뒤에도 새로고침 없이 열린다, 2026-12-12).
           {
             const href = openHref();
             if (href) {
               chip.dataset.zoom = "1";
-              chip.addEventListener("click", () => window.open(href, "_blank", "noopener"));
+              chip.dataset.open = href;
+              chip.addEventListener("click", () => { if (chip.dataset.open) window.open(chip.dataset.open, "_blank", "noopener"); });
             }
           }
           // 받기 버튼(다운로드) — 아웃바운드 카드에서만(인바운드 무회귀). download 속성으로 저장.
@@ -221,6 +221,29 @@
           wrap.appendChild(cell);
         });
         return wrap;
+      };
+
+      /**
+       * **낙관 버블의 첨부 카드를 서버 주소로 바꾼다** — 인바운드 echo 가 승격할 때(2026-12-12 대용량 첨부 §2-4 ②).
+       * ★echo 의 `attachments` 는 업로드 순서 = 큐 순서 = 카드 순서다. 썸네일 `src` 와 여는 주소(`data-open`)를 `/api/attachments/<rel>` 로
+       *  옮긴 **뒤에** 호출부가 object URL 을 폐기한다 — 그래야 새로고침 없이도 카드가 열린다.
+       */
+      const retargetAttachmentCard = (root, metas) => {
+        if (!root || !root.querySelectorAll || !Array.isArray(metas) || metas.length === 0) return 0;
+        const cells = root.querySelectorAll(".chat-atts > .att-cell");
+        let n = 0;
+        cells.forEach((cell, i) => {
+          const m = metas[i];
+          if (!m || typeof m.rel !== "string" || m.rel === "") return;
+          const url = "/api/attachments/" + m.rel;
+          const chip = cell.querySelector(".att-chip");
+          if (!chip) return;
+          const img = chip.querySelector("img.att-thumb");
+          if (img) img.src = url;
+          chip.dataset.open = url + "?name=" + encodeURIComponent(String(m.name || m.filename || "file"));
+          n += 1;
+        });
+        return n;
       };
 
       /**

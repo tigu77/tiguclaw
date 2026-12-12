@@ -30,6 +30,8 @@ import {
   ATTACH_MAX_COUNT,
   ATTACH_MAX_FILE_BYTES,
   ATTACH_MAX_TOTAL_BYTES,
+  STAGED_FILE_MAX,
+  STAGED_MESSAGE_MAX,
 } from "./attachments.js";
 import type { RouteCtx } from "./route-ctx.js";
 
@@ -72,6 +74,9 @@ export const handleHealth = async (ctx: RouteCtx): Promise<void> => {
       attachment_bytes: ATTACH_MAX_FILE_BYTES,
       attachment_total_bytes: ATTACH_MAX_TOTAL_BYTES,
       attachment_count: ATTACH_MAX_COUNT,
+      // 대시보드 조각 업로드 경로(2026-12-11 설계 §3) — 위 셋(inline base64 경로)의 의미는 그대로다.
+      staged_file_bytes: STAGED_FILE_MAX,
+      staged_message_bytes: STAGED_MESSAGE_MAX,
     },
   });
   return;

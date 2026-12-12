@@ -48,16 +48,136 @@
        * ★셋 중 하나라도 수가 아니면 **통째로 «모른다»** 로 답한다(`null`). 반쯤 아는 상태로
        *  막으면 그게 이번 사고의 형상이다 — 서버는 받는데 화면이 거절하는 것.
        */
+      // ★대용량 첨부(2026-12-12) — 조각 업로드 경로의 두 상한(`staged_file_bytes`·`staged_message_bytes`)도 **같이** 읽는다.
+      //  다섯 중 하나라도 수가 아니면 통째로 «모른다»(위 규칙 그대로). 기존 세 키의 뜻은 그대로다(inline 경로·썸네일 기준).
       const attachLimitsFrom = (health) => {
         const l = health && health.limits;
         if (!l) return null;
         const count = l.attachment_count,
           fileBytes = l.attachment_bytes,
-          totalBytes = l.attachment_total_bytes;
-        for (const n of [count, fileBytes, totalBytes]) {
+          totalBytes = l.attachment_total_bytes,
+          stagedFileBytes = l.staged_file_bytes,
+          stagedMessageBytes = l.staged_message_bytes;
+        for (const n of [count, fileBytes, totalBytes, stagedFileBytes, stagedMessageBytes]) {
           if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) return null;
         }
-        return { count, fileBytes, totalBytes };
+        return { count, fileBytes, totalBytes, stagedFileBytes, stagedMessageBytes };
+      };
+
+      /**
+       * **대시보드 첨부 큐가 미리 거절할 때 쓰는 상한** — 대시보드는 조각 업로드로 보내므로 staged 값이다 (2026-12-12).
+       * ★판정 함수(`attachRejection`)는 그대로 두고 넘기는 값만 바꾼다 — 판정이 두 벌이 되지 않게. 모르면 `null`(막지 않는다).
+       */
+      const queueAttachLimits = (limits) => {
+        if (!limits) return null;
+        return { count: limits.count, fileBytes: limits.stagedFileBytes, totalBytes: limits.stagedMessageBytes };
+      };
+
+      /**
+       * **사진을 썸네일로 그려도 되나** — 크기가 inline 상한(`/health` 의 `attachment_bytes`)을 넘으면 파일 카드로 (2026-12-12).
+       * ★브라우저가 큰 사진을 디코드하느라 메모리를 쓰지 않게. 상한을 모르면 종전대로 그린다(모르면 막지 않는다).
+       */
+      const inlinePreviewAllowed = (bytes, max) => {
+        const m = Number(max);
+        if (!(typeof max === "number" && Number.isFinite(m) && m > 0)) return true;
+        return !(Number(bytes) > m);
+      };
+
+      /**
+       * **조각 PUT 응답을 무엇으로 읽나** — 순수 (2026-12-12 대용량 첨부 설계 §2-4).
+       *
+       * ★`status` 0 = 네트워크 오류(응답 없음). `attempt` = 이 조각을 **이미 다시 보낸 횟수**.
+       *  - 200 `{size}` → `ok`(서버가 센 크기에서 잇는다)
+       *  - 409 `{size, busy:true}` → 같은 조각 재시도 · 409 `{size}` → `resume`(그 위치부터 — 실패가 아니다. `size == bytes` 면 완료)
+       *  - ★404 → `gone` — **재시도하지 않는다**(서버에 그 업로드가 없다 — 재시작·만료·회수). 곧바로 «끝내 실패» 다.
+       *  - 429 · 네트워크 오류 · `accepted` 없는 5xx(507 제외) → 1s·2s·4s(429 는 `retryAfterMs`) 뒤 최대 3회 → 넘으면 `fail`
+       *  - 그 밖(400·411·413·507 …) → `fail`(서버가 «안 받는다» 고 말했다)
+       */
+      const uploadChunkAction = (status, body, attempt) => {
+        const s = Number(status) || 0;
+        const b = body && typeof body === "object" ? body : {};
+        const n = Number(attempt) || 0;
+        const isSize = (v) => typeof v === "number" && Number.isInteger(v) && v >= 0;
+        const retry = (waitMs) => (n >= 3 ? { kind: "fail", status: s } : { kind: "retry", waitMs });
+        const backoff = 1000 * Math.pow(2, n);
+        if (s === 200) return isSize(b.size) ? { kind: "ok", size: b.size } : { kind: "fail", status: s };
+        if (s === 404) return { kind: "gone", status: s };
+        if (s === 409) {
+          if (b.busy === true) return retry(backoff);
+          return isSize(b.size) ? { kind: "resume", size: b.size } : { kind: "fail", status: s };
+        }
+        if (s === 429) {
+          const ra = Number(b.retryAfterMs);
+          return retry(Number.isFinite(ra) && ra > 0 ? ra : backoff);
+        }
+        // 507(디스크 부족·볼륨)은 서버가 «못 받는다» 고 말한 것이다 — 재시도 대상이 아니다(설계 §5: 문구 + 복원).
+        if (s === 0 || (s >= 500 && s !== 507 && b.accepted !== true)) return retry(backoff);
+        return { kind: "fail", status: s };
+      };
+
+      /**
+       * **업로드가 끝내 실패한 이유 → 화면 문구 키** — 순수. 생성(`POST /uploads`)·조각 응답 둘 다 이 한 곳에서 가른다.
+       */
+      const uploadFailureKey = (status, cancelled, code) => {
+        if (cancelled === true) return "chat.upload.cancelled";
+        const s = Number(status) || 0;
+        // 507 안에서도 «공간 부족» 과 «저장 공간을 확인할 수 없음/쓸 수 없는 위치» 는 다르다(R1 결함 7) — 서버 원인 코드로 가른다.
+        //  ★원인 코드를 못 읽었으면(본문 유실) 공간 부족이라 단정하지 않는다 — 일반 실패 문구(GPT R2).
+        if (s === 507 && (code === "disk-full" || code === "staging-quota")) return "chat.upload.disk";
+        if (s === 507 && (code === "disk-unknown" || code === "staging-cross-volume")) return "chat.upload.storageUnavailable";
+        if (s === 507) return "chat.upload.failed";
+        if (s === 413) return "chat.upload.tooBig";
+        if (s === 429) return "chat.upload.busy";
+        if (s === 404) return "chat.upload.gone";
+        return "chat.upload.failed";
+      };
+
+      /**
+       * **업로드 메시지의 응답이 유실됐을 때 — release 관측을 결론으로 바꾸는 유일한 자리** (2026-12-12 설계 §2-4·§2-5).
+       *
+       * ★서버는 id 별 **관측만** 준다(`{boot, results:{id: released|consumed|busy|broken|unknown}}`). 결론은 여기 하나다.
+       * ★**긍정 기록만 믿는다** — 부재(`unknown`)·재시작(`boot: changed`)은 «확인 못 함» 이지 «넘김» 이 아니다.
+       * 판정 순서(위에서 처음 맞는 것 — 이 순서가 정본):
+       *  0. release 요청 자체가 실패(`resp` 없음 — 네트워크·502/503 재시작 창) → `checking`(확인 중)
+       *  1. `boot: changed`(또는 모양이 다름) → `unknown`(확인 못 함)
+       *  2. 하나라도 `busy`(확정 중) → `checking` — 다른 관측이 섞여 있어도 확정 중인 항목이 끝나야 결론이 난다
+       *  3. 전부 `consumed` → `passed`(넘김)
+       *  4. 전부 `released` → `notPassed`(안 넘김 — 이제 못 넘어간다)
+       *  5. 그 밖(`unknown`·`broken`·섞임) → `unknown`
+       */
+      const uploadArrival = (resp, ids) => {
+        if (!resp || typeof resp !== "object") return "checking";
+        const results = resp.results && typeof resp.results === "object" ? resp.results : null;
+        if (resp.boot !== "same" || results === null) return "unknown";
+        const obs = (Array.isArray(ids) ? ids : []).map((id) => results[id]);
+        if (obs.length === 0) return "unknown";
+        if (obs.some((o) => o === "busy")) return "checking";
+        if (obs.every((o) => o === "consumed")) return "passed";
+        if (obs.every((o) => o === "released")) return "notPassed";
+        return "unknown";
+      };
+
+      /**
+       * **보낸 첨부의 미리보기 주소(object URL) 소유 표** — 상관 id → url[] (2026-12-12 설계 §2-4).
+       *
+       * ★소유자는 둘뿐이다: 컴포저에 있는 동안은 큐 항목, 보낸 뒤에는 이 표. DOM 은 소유하지 않는다
+       *  (탭 전환이 낙관 버블 DOM 과 `pendingQueued` 를 비워도 이 표는 남는다).
+       * ★정리는 그 전송의 결과가 정해지는 자리(전송 결과 처리 · 큐 취소 확정 · 그 상관 id 의 인바운드 echo)에서 이 함수 하나로 한다.
+       *  두 번째 호출은 표에 항목이 없어 아무것도 안 한다(멱등). `restore:true` = 되돌려 큐 항목이 다시 소유 → 폐기하지 않는다.
+       */
+      const sentObjectUrls = new Map();
+      const registerSentObjectUrls = (cid, atts) => {
+        if (!cid || !Array.isArray(atts)) return;
+        const urls = atts.map((a) => (a && typeof a.previewUrl === "string" ? a.previewUrl : "")).filter((u) => u !== "");
+        if (urls.length > 0) sentObjectUrls.set(cid, urls);
+      };
+      const releaseSentObjectUrls = (cid, opts) => {
+        const urls = cid ? sentObjectUrls.get(cid) : undefined;
+        if (!urls) return 0;
+        sentObjectUrls.delete(cid);
+        if (opts && opts.restore === true) return 0; // 소유가 큐 항목으로 돌아간다 — 폐기하지 않는다.
+        for (const u of urls) { try { URL.revokeObjectURL(u); } catch { /* 이미 폐기됐거나 지원 안 함 */ } }
+        return urls.length;
       };
 
       /**
@@ -882,13 +1002,15 @@
        *
        * @returns {{kind:"served",url:string}|{kind:"blob"}|{kind:"none"}}
        */
+      // ★2026-12-12 대용량 첨부 — 낙관 버블은 base64 를 더 이상 들고 있지 않다. 파일 참조의 **object URL**(`blob:`)을 연다
+      //  (최상위 이동 허용 · 내용을 JS 로 읽지 않는다). `data:` 는 여전히 열기 대상이 아니다.
       const attachmentOpenTarget = (a) => {
         if (!a || typeof a !== "object") return { kind: "none" };
         if (typeof a.rel === "string" && a.rel !== "") {
           return { kind: "served", url: "/api/attachments/" + a.rel };
         }
-        if (typeof a.dataBase64 === "string" && a.dataBase64 !== "") {
-          return { kind: "blob" }; // ★data: 그대로 열지 않는다 — 차단당해 빈 화면이 된다.
+        if (typeof a.previewUrl === "string" && a.previewUrl.startsWith("blob:")) {
+          return { kind: "local", url: a.previewUrl };
         }
         return { kind: "none" };
       };

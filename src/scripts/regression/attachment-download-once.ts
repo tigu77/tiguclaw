@@ -7,7 +7,7 @@
  * 이 검사가 지키는 것(제품 `buildAttachmentsPreview` 그대로 — 미니 DOM):
  *  ① 받기 클릭 → 칩 «열기» 0회 · 기본 동작이 살아 있다(`defaultPrevented` 아님) · 받기 주소·저장 이름 그대로(서빙 rel: `?download=1&name=`)
  *  ② 칩 본문 클릭 → «열기» 1회(서빙 rel 은 `?name=` 붙은 주소) — 열기 기능 보존
- *  ③ 낙관적 버블(base64)도 같다 · 인바운드(받기 버튼 없음)는 칩 열기만
+ *  ③ 낙관적 버블(파일의 object URL — 2026-12-12)도 같다 · 인바운드(받기 버튼 없음)는 칩 열기만
  * 등급: 동작(진짜 소스 · 클릭 버블링을 흉내 내는 미니 DOM). 실제 브라우저 다운로드 건수는 이 검사가 아니라 격리 실흐름이 잰다.
  */
 import { assert, i18nForContext, type Assertion, type RegressionCheck } from "./_framework.js";
@@ -24,8 +24,6 @@ export const check: RegressionCheck = {
     const show = (v: unknown): string => JSON.stringify(v).slice(0, 600);
     const dash = bootDashboard({ clock: makeClock(), i18n: i18nForContext, allIds: true, upTo: "axis1-options.js", fetch: async () => jsonResponse({}, 404) });
     dash.run(`globalThis.__opens = []; window.open = (...a) => { __opens.push(String(a[0])); return null; };`);
-    // 낙관적 버블(base64)의 열기 주소는 blob URL 이다 — 미니 DOM 에 없는 브라우저 API 만 대역(있으면 그대로).
-    dash.run(`if (typeof atob !== "function") globalThis.atob = () => "x"; if (typeof Blob !== "function") globalThis.Blob = class {}; if (typeof URL === "undefined") globalThis.URL = {}; if (typeof URL.createObjectURL !== "function") URL.createObjectURL = () => "blob:test";`);
     // 칩 하나를 그려 받기·본문을 누른다 — 클릭은 버블링하는 이벤트(브라우저와 같은 경로)로, 기본 동작 취소 여부를 돌려받는다.
     const probe = (att: R, download: boolean): R => dash.run(`(() => {
       __opens.length = 0;
@@ -57,12 +55,14 @@ export const check: RegressionCheck = {
       served.bodyOpens.length === 1 && served.bodyOpens[0] === "/api/attachments/http-bridge/20261102/abc123.zip?name=proof.zip",
       show(served.bodyOpens),
     ));
-    const optimistic = probe({ dataBase64: Buffer.from("synthetic").toString("base64"), name: "proof.zip", mime: "application/zip" }, true);
+    // 낙관적 버블 = 파일의 object URL(2026-12-12 대용량 첨부 — base64 를 들고 있지 않다).
+    const optimistic = probe({ previewUrl: "blob:http://dash.test/opt-zip", name: "proof.zip", mime: "application/zip" }, true);
     const inbound = probe({ rel: "http-bridge/20261102/def456.zip", name: "in.zip", mime: "application/zip", kind: "file" }, false);
     out.push(assert(
-      "③ 낙관적 버블(base64) 받기도 열기 0회·기본 동작 살아 있음 · 본문은 열기 1회 / 인바운드(받기 버튼 없음)는 칩 열기만 1회",
+      "③ 낙관적 버블(object URL) 받기도 열기 0회·기본 동작 살아 있음 · 본문은 열기 1회 / 인바운드(받기 버튼 없음)는 칩 열기만 1회",
       optimistic.hasDl && optimistic.dlOpens.length === 0 && optimistic.dlPrevented === false && optimistic.name === "proof.zip" &&
-        optimistic.bodyOpens.length === 1 && !inbound.hasDl && inbound.bodyOpens.length === 1,
+        optimistic.href === "blob:http://dash.test/opt-zip" &&
+        optimistic.bodyOpens.length === 1 && optimistic.bodyOpens[0] === "blob:http://dash.test/opt-zip" && !inbound.hasDl && inbound.bodyOpens.length === 1,
       show({ optimistic, inbound }),
     ));
     // ★파일명 보존 — 공백·`&`·`#`·한글이 든 이름이 받기 주소에서 원래 이름 그대로 되살아난다(인코딩이 빠지면 `&` 에서 잘리고 `#` 뒤가 조각이 된다 — 독립 변이 M25)

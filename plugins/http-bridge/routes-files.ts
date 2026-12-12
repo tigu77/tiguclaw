@@ -19,6 +19,7 @@ import { ATTACH_MAX_FILE_BYTES, AUDIO_EXT_BY_MIME, CONTENT_TYPE_BY_EXT, contentD
 import { BODY_LIMIT_AUDIO, readJsonBody, bodyErrorStatus, writeInternalError } from "./http-body.js";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
+import { pipeline } from "node:stream/promises";
 import nodePath from "node:path";
 import path from "node:path";
 import type { RouteCtx } from "./route-ctx.js";
@@ -140,8 +141,12 @@ export const handleAttachmentServe = async (ctx: RouteCtx): Promise<void> => {
       writeJson(res, 403, { error: "forbidden" });
       return;
     }
-    const buf = await fs.readFile(real).catch(() => null);
-    if (buf === null) {
+    // ★통째로 읽지 않는다(2026-12-12, 대용량 첨부 설계 §2-3) — 열린 핸들 하나로 크기를 재고 스트림으로 보낸다.
+    //  열기·크기 재기에 실패하거나 파일이 아니면 종전 `readFile` 실패와 같은 404.
+    const fh = await fs.open(real, "r").catch(() => null);
+    const st = fh === null ? null : await fh.stat().catch(() => null);
+    if (fh === null || st === null || !st.isFile()) {
+      await fh?.close().catch(() => {});
       writeJson(res, 404, { error: "not found" });
       return;
     }
@@ -159,15 +164,22 @@ export const handleAttachmentServe = async (ctx: RouteCtx): Promise<void> => {
       asDownload || wanted !== ""
         ? contentDispositionFor(asDownload ? "attachment" : "inline", wanted, path.basename(abs))
         : undefined;
-    res.writeHead(200, {
-      "Content-Type": ctype,
-      "X-Content-Type-Options": "nosniff",
-      "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:",
-      ...(disposition !== undefined ? { "Content-Disposition": disposition } : {}),
-      "Cache-Control": "private, max-age=86400",
-      "Content-Length": buf.length,
-    });
-    res.end(buf);
+    try {
+      res.writeHead(200, {
+        "Content-Type": ctype,
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:",
+        ...(disposition !== undefined ? { "Content-Disposition": disposition } : {}),
+        "Cache-Control": "private, max-age=86400",
+        "Content-Length": st.size,
+      });
+    } catch (e) {
+      await fh.close().catch(() => {});
+      throw e;
+    }
+    // 헤더가 나간 뒤의 읽기 실패·연결 끊김은 500 을 다시 쓸 수 없다 — `pipeline` 이 양쪽 스트림을 파기해 응답이 끊기고
+    //  핸들도 읽기 스트림이 닫는다. 여기서 더 할 일은 없다.
+    await pipeline(fh.createReadStream(), res).catch(() => {});
   } catch (e) {
     writeInternalError(res, "/attachments", e);
   }

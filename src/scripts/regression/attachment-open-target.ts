@@ -27,7 +27,7 @@ import type { Assertion, RegressionCheck } from "./_framework.js";
 
 const JS_DIR = new URL("../../../packages/dashboard/js/", import.meta.url);
 
-type Target = { kind: "served"; url: string } | { kind: "blob" } | { kind: "none" };
+type Target = { kind: "served"; url: string } | { kind: "local"; url: string } | { kind: "none" };
 
 /** util.js 에서 판정 함수만 떼어 **실행 가능한 형태**로 만든다(브라우저 없이). */
 const loadDecider = async (): Promise<((a: unknown) => Target) | null> => {
@@ -63,24 +63,26 @@ const run = async (): Promise<Assertion[]> => {
     });
   }
 
-  // ── ② ★rel 이 없으면 data: 가 아니라 blob 이다 — 이게 이 검사의 존재 이유 ─
+  // ── ② ★rel 이 없으면 data: 가 아니라 blob(object URL)이다 — 이게 이 검사의 존재 이유 ─
+  //  (2026-12-12 대용량 첨부: 낙관적 버블은 base64 를 들고 있지 않다 — 파일 참조의 object URL `blob:` 을 연다.)
   {
-    const t = decide({ dataBase64: "aGVsbG8=", mime: "image/png" });
+    const t = decide({ previewUrl: "blob:http://dash.test/6f1c", mime: "image/png" });
     out.push({
-      name: "★낙관적 버블(base64)은 blob 으로 연다(data: 는 브라우저가 막아 빈 화면)",
-      ok: t.kind === "blob",
-      got: `${JSON.stringify(t)} (기대 blob)`,
+      name: "★낙관적 버블은 파일의 object URL(blob:)로 연다(data: 는 브라우저가 막아 빈 화면)",
+      ok: t.kind === "local" && t.url === "blob:http://dash.test/6f1c",
+      got: `${JSON.stringify(t)} (기대 local blob:)`,
     });
+    const viaData = decide({ previewUrl: "data:image/png;base64,aGVsbG8=", mime: "image/png" });
     out.push({
-      name: "어떤 경우에도 data: URI 를 열기 대상으로 주지 않는다",
-      ok: !(t.kind === "served" && String(t.url).startsWith("data:")),
-      got: t.kind === "served" ? String(t.url).slice(0, 24) : "served 아님",
+      name: "어떤 경우에도 data: URI 를 열기 대상으로 주지 않는다(미리보기 주소가 data: 여도)",
+      ok: viaData.kind === "none" && !(t.kind !== "none" && String(t.url).startsWith("data:")),
+      got: JSON.stringify(viaData),
     });
   }
 
   // ── ③ rel 이 우선한다(둘 다 있으면 서빙본 — 용량·캐시 이득) ─────────────
   {
-    const t = decide({ rel: "a/b.png", dataBase64: "aGVsbG8=", mime: "image/png" });
+    const t = decide({ rel: "a/b.png", previewUrl: "blob:http://dash.test/x", mime: "image/png" });
     out.push({
       name: "둘 다 있으면 서빙 주소가 이긴다",
       ok: t.kind === "served" && t.url === "/api/attachments/a/b.png",
@@ -93,7 +95,9 @@ const run = async (): Promise<Assertion[]> => {
     const cases: Array<[string, unknown]> = [
       ["빈 객체", {}],
       ["rel 빈 문자열", { rel: "" }],
-      ["base64 빈 문자열", { dataBase64: "" }],
+      ["미리보기 주소 빈 문자열", { previewUrl: "" }],
+      // base64 는 더 이상 여는 원천이 아니다(2026-12-12) — 남아 있어도 열지 않는다.
+      ["옛 base64 만", { dataBase64: "aGVsbG8=" }],
       ["null", null],
     ];
     const bad = cases.filter(([, v]) => decide(v).kind !== "none").map(([n]) => n);

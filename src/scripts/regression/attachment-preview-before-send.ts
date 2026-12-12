@@ -2,7 +2,7 @@
  * 회귀: **전송 전 사진을 크게 본다 — 보기만 하고 아무것도 바꾸지 않는다** (2026-12-11 정태님 «전송 전에도 크게 볼 수 있게 해줘»).
  *
  * 이 검사가 지키는 것(제품 `chat-send.js` 그대로 — 미니 DOM):
- *  ① 대기 사진 썸네일은 단추(type="button" — 폼 제출 아님·키보드로 고를 수 있음)이고, 누르면 **그 사진만** 겹침 창에 크게(같은 data URI) 뜬다
+ *  ① 대기 사진 썸네일은 단추(type="button" — 폼 제출 아님·키보드로 고를 수 있음)이고, 누르면 **그 사진만** 겹침 창에 크게(같은 object URL — 2026-12-12) 뜬다
  *  ② 닫기 — ✕ · 아무 데나 누름 · Esc. 열린 동안 키는 뒤 화면 처리기에 안 닿고 Tab 은 ✕ 에 머문다. 닫으면 지금 그 사진의 단추로(없으면 📎)
  *     · 파일 보기(file-view.js) 위에서 열었으면 Esc 한 번은 사진만 닫는다(둘 다 닫히지 않는다)
  *  ③ 열고 닫는 동안 요청 0(업로드·전송·모델 호출 없음) · 입력 중 글·첨부 순서·내용 그대로 · 글 없이 첨부만이어도 같다
@@ -15,7 +15,8 @@ import { bootDashboard, dashSource, jsonResponse, makeClock, makeEvent, type MEl
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type R = Record<string, any>;
 
-const PNG = (tag: string): string => Buffer.from("png-" + tag).toString("base64");
+// 대기 첨부는 파일 참조 + 그 파일의 object URL 이다(2026-12-12 대용량 첨부 — base64 를 들고 있지 않다).
+const PNG = (tag: string): string => "blob:http://dash.test/png-" + tag;
 
 export const check: RegressionCheck = {
   name: "attachment-preview-before-send",
@@ -42,15 +43,15 @@ export const check: RegressionCheck = {
     await clock.advance(5);
     const doc = dash.document;
     const $ = (id: string): MElement => doc.getElementById(id) as MElement;
-    const snap = (): R => dash.run(`({ input: input.value, atts: pendingAttachments.map((a) => a.filename + ":" + a.dataBase64), draft: window.composerHasDraft() })`) as R;
+    const snap = (): R => dash.run(`({ input: input.value, atts: pendingAttachments.map((a) => a.filename + ":" + a.previewUrl), draft: window.composerHasDraft() })`) as R;
     const overlays = (): MElement[] => doc.body.querySelectorAll(".att-view");
 
     // 사진 셋 + 문서 하나, 입력 중 글.
     const atts = [
-      { filename: "a.png", mimeType: "image/png", dataBase64: PNG("a"), bytes: 5 },
-      { filename: "note.txt", mimeType: "text/plain", dataBase64: "QQ==", bytes: 1 },
-      { filename: "b.png", mimeType: "image/png", dataBase64: PNG("b"), bytes: 5 },
-      { filename: "c.jpg", mimeType: "image/jpeg", dataBase64: PNG("c"), bytes: 5 },
+      { filename: "a.png", mimeType: "image/png", previewUrl: PNG("a"), bytes: 5 },
+      { filename: "note.txt", mimeType: "text/plain", previewUrl: "blob:http://dash.test/note", bytes: 1 },
+      { filename: "b.png", mimeType: "image/png", previewUrl: PNG("b"), bytes: 5 },
+      { filename: "c.jpg", mimeType: "image/jpeg", previewUrl: PNG("c"), bytes: 5 },
     ];
     dash.run(`input.value = "쓰던 글"; pendingAttachments = ${JSON.stringify(atts)}; renderAttachChips();`);
     const before = snap();
@@ -65,10 +66,10 @@ export const check: RegressionCheck = {
     const img = ov[0] ? (ov[0].querySelector(".att-view-img") as MElement | null) : null;
     const closeBtn = ov[0] ? (ov[0].querySelector(".att-view-close") as MElement | null) : null;
     out.push(assert(
-      "★① 사진 칩 3개만 단추(type=button·이름표 있음) · 문서 칩엔 없음 · b.png 를 누르면 겹침 창 1개에 **그 사진**(같은 data URI)이 뜬다 · 포커스는 ✕",
+      "★① 사진 칩 3개만 단추(type=button·이름표 있음) · 문서 칩엔 없음 · b.png 를 누르면 겹침 창 1개에 **그 사진**(같은 object URL)이 뜬다 · 포커스는 ✕",
       chips.length === 4 && opens.length === 3 && opens.every((o) => o.tagName.toLowerCase() === "button" && (o as R).type === "button" && !!o.getAttribute("aria-label")) &&
         !(chips[1] as MElement).querySelector(".att-open") &&
-        ov.length === 1 && !!img && (img as R).src === "data:image/png;base64," + PNG("b") && doc.activeElement === closeBtn,
+        ov.length === 1 && !!img && (img as R).src === PNG("b") && doc.activeElement === closeBtn,
       show({ chips: chips.length, opens: opens.length, ov: ov.length, src: img ? (img as R).src : null, focus: doc.activeElement?.className }),
     ));
 
@@ -175,7 +176,7 @@ export const check: RegressionCheck = {
     textChip.click();
     out.push(assert(
       "★④ 사진 칩 ✕ = 그 사진만 제거(겹침 창 안 뜸·나머지 순서 그대로·글 그대로) · 문서 칩 누름은 아무것도 안 띄움",
-      overlays().length === 0 && JSON.stringify(removed.atts) === JSON.stringify([atts[0], atts[1], atts[3]].map((a) => a.filename + ":" + a.dataBase64)) &&
+      overlays().length === 0 && JSON.stringify(removed.atts) === JSON.stringify([atts[0], atts[1], atts[3]].map((a) => a.filename + ":" + a.previewUrl)) &&
         removed.input === "쓰던 글" && requests.length === reqBefore,
       show({ removed, ov: overlays().length }),
     ));

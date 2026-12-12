@@ -32,7 +32,14 @@
         return attachLimitsInFlight;
       };
       void ensureAttachLimits();
-      let pendingAttachments = []; // [{filename, mimeType, dataBase64, bytes}]
+      // ★대용량 첨부(2026-12-12) — 큐 항목은 **파일 참조**다: [{file, filename, mimeType, bytes, previewUrl}].
+      //  내용을 JS 로 읽지 않는다(고르는 순간 base64 로 읽던 것이 파일 크기의 1.33배 메모리였다). 바이트는 전송 때 조각으로 올린다(reply.js).
+      //  `previewUrl` = 그 파일의 object URL(칩 썸네일·크게 보기·낙관 버블·열기 공용). 소유: 큐에 있는 동안 이 항목 → 보낸 뒤 상관 id 표(util.js).
+      let pendingAttachments = [];
+      // 썸네일 기준 — 서버가 준 inline 상한(`/health` 의 `attachment_bytes`). 이력 렌더(history-render.js, 먼저 로드)도 이걸 읽는다.
+      window.attachInlinePreviewMax = () => (attachLimits ? attachLimits.fileBytes : null);
+      const objectUrlOf = (f) => { try { return URL.createObjectURL(f); } catch { return null; } };
+      const dropPreviewUrl = (a) => { if (a && a.previewUrl) { try { URL.revokeObjectURL(a.previewUrl); } catch { /* 이미 폐기 */ } } };
       const attachEl = document.getElementById("chat-attach");
       const fileInput = document.getElementById("chat-file");
       const attachBtn = document.getElementById("chat-attach-btn");
@@ -56,7 +63,8 @@
        *  브라우저 기본 동작은 막지 않는다(✕ 의 Enter/Space 가 그대로 누름이 된다).
        *  **창(window) 캡처**에서 받는다 — 문서 캡처는 먼저 열린 파일 보기(file-view.js)도 듣고 있어, 같은 자리면
        *  Esc 한 번에 둘 다 닫힌다(전파 중단은 같은 노드의 다른 처리기를 못 막는다 — GPT R2).
-       * ★이미 가진 base64 를 그대로 그린다 — 요청·업로드·모델 호출 0. 입력창·첨부 큐는 건드리지 않는다.
+       * ★큐 항목의 object URL 을 그대로 그린다(2026-12-12 — base64 를 더 이상 들고 있지 않다) — 요청·업로드·모델 호출 0.
+       *  입력창·첨부 큐는 건드리지 않는다.
        */
       let attViewRoot = null;
       let attViewItem = null;
@@ -88,7 +96,7 @@
         root.addEventListener("click", closeAttachPreview); // ✕ 누름도 여기로 올라온다.
         const img = document.createElement("img");
         img.className = "att-view-img";
-        img.src = "data:" + a.mimeType + ";base64," + a.dataBase64;
+        img.src = a.previewUrl;
         img.alt = a.filename;
         const close = document.createElement("button");
         close.type = "button";
@@ -106,12 +114,13 @@
       const renderAttachChips = () => {
         attachEl.innerHTML = "";
         pendingAttachments.forEach((a, i) => {
-          const isImg = (a.mimeType || "").startsWith("image/");
+          // 썸네일·크게 보기는 미리보기 주소가 있고 inline 상한 안인 사진만 — 큰 사진은 파일 카드(브라우저 디코드 메모리 보호).
+          const isImg = (a.mimeType || "").startsWith("image/") && !!a.previewUrl && inlinePreviewAllowed(a.bytes, window.attachInlinePreviewMax());
           const chip = document.createElement("div");
           chip.className = "att-chip" + (isImg ? " att-img" : " att-file");
           chip.title = a.filename + " · " + fmtBytes(a.bytes);
           if (isImg) {
-            // 이미지 = 실제 썸네일 미리보기(base64 data URI). 누르면(클릭·탭·Enter/Space) 크게 본다 — 썸네일을 단추로 감싼다.
+            // 이미지 = 실제 썸네일 미리보기(파일의 object URL). 누르면(클릭·탭·Enter/Space) 크게 본다 — 썸네일을 단추로 감싼다.
             //  ✕ 는 이 단추의 **형제**라 제거 누름이 크게 보기로 번지지 않는다. type="button" — 폼 제출이 아니다.
             const open = document.createElement("button");
             open.type = "button";
@@ -119,7 +128,7 @@
             open.setAttribute("aria-label", i18n("chat.attach.view", { name: a.filename }));
             const img = document.createElement("img");
             img.className = "att-thumb";
-            img.src = "data:" + a.mimeType + ";base64," + a.dataBase64;
+            img.src = a.previewUrl;
             img.alt = a.filename;
             open.appendChild(img);
             open.addEventListener("click", () => openAttachPreview(a));
@@ -133,32 +142,30 @@
           }
           const x = document.createElement("button");
           x.type = "button"; x.className = "att-x"; x.textContent = "✕"; x.title = i18n("common.remove");
-          x.addEventListener("click", () => { pendingAttachments.splice(i, 1); renderAttachChips(); });
+          // 칩 ✕ = 컴포저 단계 폐기 — 그 항목의 미리보기 주소도 버린다(요청 0).
+          x.addEventListener("click", () => { const [gone] = pendingAttachments.splice(i, 1); dropPreviewUrl(gone); renderAttachChips(); });
           chip.appendChild(x);
           attachEl.appendChild(chip);
         });
         repaintComposer(); // 첨부만 있어도 «칠 말이 있다» — 그럼 이 버튼은 전송이다.
       };
-      const readAsBase64 = (file) => new Promise((resolve, reject) => {
-        const r = new FileReader();
-        r.onload = () => { const s = String(r.result); const c = s.indexOf(","); resolve(c >= 0 ? s.slice(c + 1) : s); };
-        r.onerror = () => reject(r.error || new Error("read failed"));
-        r.readAsDataURL(file);
-      });
-      const addFiles = async (files) => {
-        await ensureAttachLimits(); // 모르면 여기서 한 번 더 묻는다(부팅 때 못 받았을 수 있다).
+      /**
+       * 선택·드롭·붙여넣기 세 입구가 지나는 한 자리 — **요청 0** (2026-12-12 대용량 첨부 설계 §2-4).
+       * ★한도는 캐시만 읽는다(모르면 미리 막지 않는다 — 서버가 판정한다). 다시 묻는 것은 부팅 때와 **전송 시작 때**다(아래 submit).
+       * ★미리 거절은 조각 업로드 상한(staged)으로 — 판정 함수는 그대로(`attachRejection`), 넘기는 값만 `queueAttachLimits`.
+       */
+      const addFiles = (files) => {
+        const lim = queueAttachLimits(attachLimits);
         let added = 0;
         for (const f of files) {
           const queuedBytes = pendingAttachments.reduce((n, a) => n + (a.bytes || 0), 0);
-          const why = attachRejection(pendingAttachments.length, queuedBytes, f.size, attachLimits);
-          if (why === "count") { showToast(i18n("chat.attach.max", { n: attachLimits.count }), "warn"); break; }
-          if (why === "size") { showToast(i18n("chat.attach.tooBig", { name: f.name, limit: fmtBytes(attachLimits.fileBytes) }), "warn"); continue; }
-          if (why === "total") { showToast(i18n("chat.attach.totalTooBig", { name: f.name, limit: fmtBytes(attachLimits.totalBytes) }), "warn"); continue; }
-          try {
-            const dataBase64 = await readAsBase64(f);
-            pendingAttachments.push({ filename: f.name || "file", mimeType: f.type || "application/octet-stream", dataBase64, bytes: f.size });
-            added += 1;
-          } catch { showToast(i18n("chat.attach.readFailed", { name: f.name }), "bad"); }
+          const why = attachRejection(pendingAttachments.length, queuedBytes, f.size, lim);
+          if (why === "count") { showToast(i18n("chat.attach.max", { n: lim.count }), "warn"); break; }
+          if (why === "size") { showToast(i18n("chat.attach.tooBig", { name: f.name, limit: fmtBytes(lim.fileBytes) }), "warn"); continue; }
+          if (why === "total") { showToast(i18n("chat.attach.totalTooBig", { name: f.name, limit: fmtBytes(lim.totalBytes) }), "warn"); continue; }
+          const previewUrl = objectUrlOf(f);
+          pendingAttachments.push({ file: f, filename: f.name || "file", mimeType: f.type || "application/octet-stream", bytes: f.size, ...(previewUrl ? { previewUrl } : {}) });
+          added += 1;
         }
         renderAttachChips();
         // 새로 붙은 것이 있을 때만 알린다(전부 거절·읽기 실패면 안내 토스트뿐) — 펼칠지는 접기 쪽(mobile-nav.js)이 정한다.
@@ -239,7 +246,15 @@
         // 공용 전송 — "작업 중…" 표시 + 긴 턴 가짜 timeout 방지(답은 SSE). 비차단: 매니저
         // 발사 등을 기다리며 입력을 막지 않는다(전송 버튼 상시 활성 — 이어서 말 걸 수 있게).
         repaintComposer(); // 입력창을 비웠다 — 턴이 돌기 시작하면 이 버튼이 정지가 된다.
-        const sent = await sendChatMessage(text, atts, reply);
+        // ★한도를 모르면 **전송 시작 때** 다시 묻는다(2026-12-12 — 고르는 때는 요청 0). 모를 때 다시 묻는 2026-09-15 목적은 여기서 지킨다.
+        //  ★기다리지 않는다(R1 결함 1) — 여기서 `await` 하면 그 사이 탭을 옮겼을 때 `sendChatMessage` 가 **옮긴 방**을
+        //   보낼 방으로 읽는다(복원만 `sentFrom`). 한도는 이 전송에 필요 없다(판정은 서버, 미리 거절은 고를 때 끝났다).
+        if (atts.length > 0) void ensureAttachLimits();
+        // ★보낸 첨부의 미리보기 주소는 이제 **상관 id 표**가 소유한다(util.js) — 큐 항목·DOM 이 아니라.
+        let sentCid = "";
+        const sent = await sendChatMessage(text, atts, reply, undefined, atts.length > 0 ? { onCorrelation: (c) => { sentCid = c; registerSentObjectUrls(c, atts); } } : undefined);
+        // 이 전송의 결과가 정해졌다 — 되돌리면 소유를 큐 항목으로 옮기고(폐기 안 함), 아니면 폐기한다(낙관 버블 DOM 유무와 무관, 멱등).
+        if (sentCid) releaseSentObjectUrls(sentCid, { restore: !!(sent && sent.restore === true) });
         // ★**못 보냈으면 첨부를 되돌린다** (2026-09-15 아스트라 지적). 큐를 전송 전에 비우는
         //  건 «전송 중에도 새 첨부를 받으려고» 다(다음 메시지로). 그런데 서버가 거절하면
         //  붙인 파일이 **그냥 사라졌다** — 사용자는 다시 끌어다 놔야 하는 줄도 모른다.
@@ -289,10 +304,10 @@
       // ── 세션 탭별 draft(입력 대기 텍스트 + 첨부) 보존 ──────────────────────────
       // 탭 전환 시 떠나는 탭 threadKey 로 현재 입력+첨부를 저장, 들어오는 탭 것을 복원(tabs.js 가
       //   switchToThread/newTab/closeTab 에서 window.* 호출). 텍스트는 localStorage 영속(몇 KB, 새로고침·
-      //   재접속 생존), 첨부(base64)는 메모리 Map 만 — 용량이 커 localStorage 쿼터를 깨므로 영속 안 함
+      //   재접속 생존), 첨부(파일 참조 — 2026-12-12)는 메모리 Map 만 — 직렬화할 수 없으므로 영속 안 함
       //   (세션 동안만·새로고침 소실). 서버가 준 개수·용량 캡이 이미 바운드.
       const DRAFTS_LS = "tc:drafts";
-      const chatDrafts = new Map(); // threadKey -> { text, attachments:[{filename,mimeType,dataBase64,bytes}] }
+      const chatDrafts = new Map(); // threadKey -> { text, attachments:[{file,filename,mimeType,bytes,previewUrl}] }
       try { // 부팅 시 텍스트 draft 복원(첨부는 영속 대상 아님).
         const raw = JSON.parse(localStorage.getItem(DRAFTS_LS) || "{}");
         for (const tk in raw) {
@@ -350,6 +365,18 @@
         if (!tk) return;
         chatDrafts.delete(tk);
         persistDraftText();
+      };
+      /**
+       * **탭이 닫힌다 — 그 탭의 대기 첨부를 버린다** (2026-12-12). `clearChatDraft` 와 다른 점은 미리보기 주소(object URL)도 폐기한다는 것.
+       * ★`clearChatDraft` 는 전송 때도 불린다 — 그때 항목들은 막 보낸 첨부라 주소를 버리면 안 된다. 그래서 닫힘만 이 함수를 쓴다.
+       *  닫는 탭이 지금 탭이면 입력창에 있던 첨부도 함께 버려진다(곧 다음 탭의 draft 가 덮는다 — 종전 동작).
+       */
+      window.discardChatDraft = (tk) => {
+        if (!tk) return;
+        const d = chatDrafts.get(tk);
+        if (d) d.attachments.forEach(dropPreviewUrl);
+        if (typeof activeThreadKey !== "undefined" && tk === activeThreadKey) pendingAttachments.forEach(dropPreviewUrl);
+        window.clearChatDraft(tk);
       };
       /**
        * **떠날 때 «지금 입력창» 을 저장한다** (2026-09-17 정태님 신고: *"지우고 새로고침하면

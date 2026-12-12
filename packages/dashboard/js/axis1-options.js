@@ -268,6 +268,7 @@
         if (b) { b.textContent = i18n("axis.cancelled"); b.classList.add("cancelled-badge"); }
         const x = el.querySelector(".queued-cancel");
         if (x) x.remove();
+        for (const s of [".upload-badge", ".upload-cancel"]) { const u = el.querySelector(s); if (u) u.remove(); } // 업로드 단계에서 접힌 버블(2026-12-12).
         const idx = pendingQueued.indexOf(entry);
         if (idx !== -1) pendingQueued.splice(idx, 1); // echo 승격 대상에서 제외.
       };
@@ -291,6 +292,9 @@
           const result = r.ok ? data.result : null;
           if (result === "cancelled") {
             foldQueuedEntry(entry);
+            // ★취소 확정 = 이 전송의 결과가 정해진 자리 — 그 상관 id 의 미리보기 주소를 정리한다(원 POST 응답이 유실돼 전송 결과 처리가
+            //  이미 «넘김» 으로 끝났으면 다른 자리가 다시 오지 않는다 — 대용량 첨부 설계 §2-4 ①′). 멱등.
+            if (typeof releaseSentObjectUrls === "function") releaseSentObjectUrls(entry.cid);
             // 서버가 «시작 전 취소» 를 확정했다 — 그 답의 질문은 서버에서 다시 열렸다. 카드도 다시 고를 수 있게(2026-10-28 A2).
             if (typeof reopenPromptCard === "function") reopenPromptCard(entry.cid);
           } else {
@@ -317,7 +321,8 @@
           (msg || div).appendChild(buildAttachmentsPreview(o.attachments));
         }
         // queueKey — 답이 줄 서는 스레드가 표시 탭과 다를 때만(선택지 카드의 `answerThreadKey`, 2026-10-28 B4). ✕·승격이 그 큐를 본다.
-        const entry = { text, el: div, cid, ...(o.queueKey ? { queueKey: o.queueKey } : {}) };
+        // hasAtt — 첨부가 있는 버블은 echo 가 **상관 id 로만** 승격한다(글 폴백 금지 — 첨부만 있는 두 전송은 글이 둘 다 비어 남의 카드를 승격한다, 2026-12-12).
+        const entry = { text, el: div, cid, ...(o.queueKey ? { queueKey: o.queueKey } : {}), ...(o.attachments && o.attachments.length ? { hasAtt: true } : {}) };
         if (o.queued) {
           div.classList.add("queued");
           const badge = document.createElement("span");
@@ -329,8 +334,22 @@
             x.type = "button"; x.className = "queued-cancel"; x.textContent = "✕";
             x.title = i18n("axis.cancelWait");
             x.addEventListener("click", (ev) => { ev.stopPropagation(); void cancelQueuedBubble(entry, x); });
+            // 업로드 중에는 아직 서버 큐에 없다 — 큐 취소 대신 아래 로컬 ✕ 가 같은 자리에 선다(두 단계 취소).
+            if (typeof o.onUploadCancel === "function") x.hidden = true;
             (div.firstChild || div).appendChild(x);
           }
+        }
+        // ★업로드 단계(2026-12-12 대용량 첨부 §2-4) — «올리는 중 k/N · p%» 와 **로컬 ✕**(서버 큐는 아직 모른다 — 유휴 방에서도 동작).
+        //  `/messages` 를 보내기 직전 `endBubbleUpload` 가 둘을 떼고 큐 취소 ✕ 를 드러낸다.
+        if (typeof o.onUploadCancel === "function") {
+          const ub = document.createElement("span");
+          ub.className = "upload-badge"; ub.textContent = i18n("chat.upload.progress", { k: 0, n: o.attachments ? o.attachments.length : 0, p: 0 });
+          const ux = document.createElement("button");
+          ux.type = "button"; ux.className = "upload-cancel"; ux.textContent = "✕";
+          ux.title = i18n("chat.upload.cancel");
+          ux.addEventListener("click", (ev) => { ev.stopPropagation(); ux.disabled = true; o.onUploadCancel(); });
+          (div.firstChild || div).appendChild(ub);
+          (div.firstChild || div).appendChild(ux);
         }
         // 낙관 버블은 표시일 뿐 턴 경계가 아니다(취소·전송 실패·늦은 out).
         // 서버 echo에서 해당 큐의 진행 경계만 닫는다.
@@ -339,5 +358,18 @@
         localChatCount += 1;
         refreshChatEmpty();
         scrollChatToNewest();
+        return entry;
+      };
+      // 업로드 진행 표시 갱신 — 탭을 옮겨 DOM 이 떨어져 있어도 무해하다(그 노드만 바뀐다).
+      const setBubbleUpload = (entry, k, n, p) => {
+        const b = entry && entry.el ? entry.el.querySelector(".upload-badge") : null;
+        if (b) b.textContent = i18n("chat.upload.progress", { k, n, p });
+      };
+      // 업로드 단계가 끝났다 — 진행 표시·로컬 ✕ 를 떼고, 대기 중이면 큐 취소 ✕ 를 드러낸다.
+      const endBubbleUpload = (entry) => {
+        if (!entry || !entry.el) return;
+        const b = entry.el.querySelector(".upload-badge"); if (b) b.remove();
+        const ux = entry.el.querySelector(".upload-cancel"); if (ux) ux.remove();
+        const x = entry.el.querySelector(".queued-cancel"); if (x) x.hidden = false;
       };
 

@@ -142,7 +142,8 @@ export const check: RegressionCheck = {
       // **푼 값으로** 경계를 비교하고,
       ["푼 값으로 경계 비교", /real === realDir \|\| real\.startsWith\(realDir \+ path\.sep\)/],
       // **푼 경로로 읽는다**(원래 경로로 읽으면 위 검사가 무의미하다).
-      ["푼 경로로 읽는다", /fs\.readFile\(real\)/],
+      // 2026-12-12 서빙 스트림화 — 통째 `readFile(real)` 대신 푼 경로를 **열어** 크기를 재고 스트림으로 보낸다. 묻는 것은 «푼 경로로 읽나» 그대로.
+      ["푼 경로로 읽는다", /fs\.(?:readFile|open)\(real\b/],
     ];
     const missingAttach = pats.filter(([, re]) => !re.test(bridge)).map(([n]) => n);
     out.push(

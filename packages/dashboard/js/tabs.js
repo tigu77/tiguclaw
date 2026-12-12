@@ -603,7 +603,9 @@
         if (idx === -1) return;
         openTabs.splice(idx, 1); // ★localStorage(탭 목록)에서만 제거 — 백엔드 세션 보존(D3, 비파괴).
         markClosed(tk); // 명시 닫음 기록 — 서버 세션 병합(refreshSessionPreviews)이 이 탭을 재노출하지 않게(닫기 보존).
-        if (window.clearChatDraft) window.clearChatDraft(tk); // 닫는 탭의 draft 정리.
+        // 닫는 탭의 draft 정리 — 대기 첨부의 미리보기 주소(object URL)도 같이 버린다(2026-12-12).
+        if (window.discardChatDraft) window.discardChatDraft(tk);
+        else if (window.clearChatDraft) window.clearChatDraft(tk);
         if (activeThreadKey === tk) {
           const next = openTabs[Math.max(0, idx - 1)] || openTabs[0] || { threadKey: DEFAULT_DASH_THREAD };
           activeThreadKey = next.threadKey;

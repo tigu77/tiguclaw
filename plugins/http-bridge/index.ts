@@ -113,6 +113,7 @@ import { handleMessages, handleChatHistory, handleChatSearch } from "./routes-ch
 import { handlePluginIcon, handleAttachmentServe, handleTranscribe, handleOpenPath, handleFileView, handleHomeDirectory, handleOpenHome } from "./routes-files.js";
 import { handleInventory, handleInventoryItem, handleContextMenuItems, handleCommands, handleMcpTools, handleHomeWidgets, handleHomeWidgetToggle, handleHomeWidgetOrder, handlePluginData, handlePlugins, handlePluginsAction } from "./routes-inventory.js";
 import type { RouteCtx } from "./route-ctx.js";
+import { startUploads, handleUploadCreate, handleUploadChunk, handleUploadRelease, type UploadInstance } from "./uploads.js";
 import {
   serveGatewayChat,
   serveGatewayModels,
@@ -172,6 +173,8 @@ class HttpBridge implements Channel, Observer {
   private busUnsubscribe: (() => void) | null = null;
   private bus: EventBus | null = null;
   private channelHandler: MessageHandler | null = null;
+  /** 이번 서버 수명의 조각 업로드 — `listen` 성공 뒤 생기고 `stop()` 에서 닫힌다(설계 2026-12-11 §2-1 «초기화·해제 자리»). */
+  private uploads: UploadInstance | null = null;
   // env HTTP_BRIDGE_TOKEN 부재 + DB 0개 환경의 V1 회귀 0 폴백.
   // `verifyToken` 이 null 반환 시 본 토큰과 비교, 매치 시 admin role.
   private readonly ephemeralToken: string | null;
@@ -310,6 +313,8 @@ class HttpBridge implements Channel, Observer {
       this.server!.once("error", onError);
       this.server!.listen(this.port, this.host, () => {
         this.server!.removeListener("error", onError);
+        // ★여기 한 곳 — 두 capability·`start()` 래퍼가 모두 이 생성 분기를 지나므로 타이머는 하나, `listen` 실패면 0개.
+        this.uploads = startUploads(this.name);
         console.log(
           `http-bridge listening on http://${this.host}:${this.port}`,
         );
@@ -333,6 +338,7 @@ class HttpBridge implements Channel, Observer {
       bus: this.bus,
       sseClients: this.sseClients,
       channelHandler: this.channelHandler,
+      uploads: this.uploads,
     };
   }
 
@@ -458,6 +464,12 @@ class HttpBridge implements Channel, Observer {
                   ? "admin" // 데몬을 재시작한다 → /restart 와 동급(위 표 참조).
                   : pathname === "/messages" && method === "POST"
               ? "write"
+              : pathname === "/uploads" && method === "POST"
+                ? "write" // 조각 업로드 생성 — 디스크에 자리를 잡는다(/messages 와 같은 등급).
+              : pathname === "/uploads/release" && method === "POST"
+                ? "write" // 회수 — 지우는 부작용이 있다(부작용이 있으면 read 가 아니다).
+              : pathname.startsWith("/uploads/") && method === "PUT"
+                ? "write" // 조각 쓰기.
               : pathname === "/session-name" && method === "POST"
                 ? "write"
               : pathname === "/session-archive" && method === "POST"
@@ -966,6 +978,21 @@ class HttpBridge implements Channel, Observer {
       return;
     }
 
+    // /uploads — 대시보드 대용량 첨부의 조각 업로드(설계 2026-12-11). 생성 → 조각 PUT → `/messages` 의 `uploads` 로 확정.
+    //  release 는 id 별 관측만 돌려준다(판단은 화면 한 곳).
+    if (pathname === "/uploads" && method === "POST") {
+      await handleUploadCreate(this.routeCtx(req, res, url));
+      return;
+    }
+    if (pathname === "/uploads/release" && method === "POST") {
+      await handleUploadRelease(this.routeCtx(req, res, url));
+      return;
+    }
+    if (pathname.startsWith("/uploads/") && method === "PUT") {
+      await handleUploadChunk(this.routeCtx(req, res, url));
+      return;
+    }
+
     // /messages — POST 양방향.
     if (pathname === "/messages" && method === "POST") {
       await handleMessages(this.routeCtx(req, res, url));
@@ -1368,6 +1395,9 @@ class HttpBridge implements Channel, Observer {
 
   async stop(): Promise<void> {
     this.busUnsubscribe = safeUnsubscribe(this.busUnsubscribe);
+    // 타이머 해제·닫힘·`writer` 중단·은퇴 목록 등록만 — 폴더는 다음 인스턴스의 정리가 작업 수 0 일 때 지운다.
+    this.uploads?.stop();
+    this.uploads = null;
     for (const c of this.sseClients) {
       try {
         c.end();

@@ -884,12 +884,13 @@
       .ev.local.sys-notice .chat-message { color:var(--text-dim); font-size:0.75rem; }
       /* 큐 대기 메시지 — 아직 처리 시작 안 된(현재 턴 뒤에 큐잉된) 낙관적 버블. 호박색 배지+흐릿. */
       .ev.local.queued { border-left-color:var(--warn); background:rgb(var(--warn-rgb) / .07); opacity:.8; }
-      .queued-badge { margin-left:8px; font-size:0.5625rem; font-weight:800; padding:1px 7px; border-radius:999px; background:rgb(var(--warn-rgb) / .18); color:var(--warn); white-space:nowrap; }
+      .queued-badge, .upload-badge { margin-left:8px; font-size:0.5625rem; font-weight:800; padding:1px 7px; border-radius:999px; background:rgb(var(--warn-rgb) / .18); color:var(--warn); white-space:nowrap; }
       .queued-badge::before { content:"⏳ "; }
+      .upload-badge::before { content:"⬆ "; } /* 대용량 첨부 — 올리는 중 k/N · p%(2026-12-12) */
       /* 큐 대기 취소 버튼(ADR 2026-07-15) — 대기 중 버블에만. echo 승격/취소 시 제거. */
-      .queued-cancel { margin-left:6px; font-size:0.625rem; font-weight:800; line-height:1; padding:1px 6px; border-radius:999px; background:transparent; color:var(--text-dim); border:1px solid var(--border-strong); cursor:pointer; white-space:nowrap; transition:background .12s, color .12s, border-color .12s; }
-      .queued-cancel:hover:not(:disabled) { background:rgb(var(--danger-rgb) / .14); color:var(--danger-fg); border-color:rgb(var(--danger-rgb) / .5); }
-      .queued-cancel:disabled { opacity:.45; cursor:default; }
+      .queued-cancel, .upload-cancel { margin-left:6px; font-size:0.625rem; font-weight:800; line-height:1; padding:1px 6px; border-radius:999px; background:transparent; color:var(--text-dim); border:1px solid var(--border-strong); cursor:pointer; white-space:nowrap; transition:background .12s, color .12s, border-color .12s; }
+      .queued-cancel:hover:not(:disabled), .upload-cancel:hover:not(:disabled) { background:rgb(var(--danger-rgb) / .14); color:var(--danger-fg); border-color:rgb(var(--danger-rgb) / .5); }
+      .queued-cancel:disabled, .upload-cancel:disabled { opacity:.45; cursor:default; }
       /* 취소된 버블(G2) — 취소선 + "취소됨" 라벨로 이력 명료(제거 X). */
       .ev.local.cancelled-turn { border-left-color:var(--cancelled-fg); background:rgb(var(--gray-rgb) / .07); opacity:.65; }
       .ev.local.cancelled-turn .chat-message { text-decoration:line-through; color:var(--text-dim); }

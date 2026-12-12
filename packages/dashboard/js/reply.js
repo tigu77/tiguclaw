@@ -224,6 +224,163 @@
         }
       };
 
+      // ── 대용량 첨부 — 전송 때 파일별 조각 업로드 → 준비되면 `/messages` 에 업로드 id 로 한 번 연결 (2026-12-12 설계 §2-4) ──
+      // ★판정(조각 응답·실패 이유·release 관측의 결론)은 util.js 순수 함수다. 여기는 수행만 한다.
+      const UPLOAD_ARRIVAL_DEADLINE_MS = 120000; // «확인 중» 전체 마감(첫 질의부터) — 매달린 요청을 기다리지 않고 울린다.
+      const uploadLanes = new Map(); // threadKey → 앞 업로드의 끝 — 탭당 동시 1(파일·조각을 하나씩).
+      // ★차례를 기다리는 동안에도 취소된다(R1 결함 4) — 로컬 ✕ 의 중단 신호가 오면 앞 전송을 기다리지 않고 바로 `run` 이
+      //  돈다(`uploadAll` 이 첫 줄에서 «취소» 로 끝내 요청 0·즉시 복원). 줄의 끝은 앞 전송과 이것 **둘 다** 끝난 뒤라,
+      //  취소된 것이 먼저 끝나도 다음 전송이 앞 전송과 겹쳐 올리지 않는다(탭당 동시 1 유지).
+      const inUploadLane = (tk, run, signal) => {
+        const prev = uploadLanes.get(tk) || Promise.resolve();
+        const turn = signal
+          ? Promise.race([prev, new Promise((resolve) => { if (signal.aborted) resolve(); else signal.addEventListener("abort", () => resolve(), { once: true }); })])
+          : prev;
+        const next = turn.then(run);
+        const tail = Promise.all([prev, next.then(() => {}, () => {})]).then(() => {});
+        uploadLanes.set(tk, tail);
+        void tail.then(() => { if (uploadLanes.get(tk) === tail) uploadLanes.delete(tk); });
+        return next;
+      };
+      const waitUploadRetry = (ms, signal) => new Promise((resolve, reject) => {
+        if (signal.aborted) { reject(new Error("aborted")); return; }
+        const onAbort = () => { clearTimeout(t); reject(new Error("aborted")); };
+        const t = setTimeout(() => { signal.removeEventListener("abort", onAbort); resolve(); }, ms);
+        signal.addEventListener("abort", onAbort);
+      });
+      // 작은 JSON POST — 상태·본문을 돌려준다. 네트워크 오류는 status 0(취소면 그대로 던진다 — 호출부가 «취소» 로 가른다).
+      const uploadPostJson = async (url, body, signal) => {
+        try {
+          const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), ...(signal ? { signal } : {}) });
+          const data = await r.json().catch(() => ({}));
+          return { status: r.status, ok: r.ok, data: data && typeof data === "object" ? data : {} };
+        } catch (e) {
+          if (signal && signal.aborted) throw e;
+          return { status: 0, ok: false, data: {} };
+        }
+      };
+      // 실패·취소 때 올린 것을 회수한다 — 최선(결과를 보지 않는다). 남으면 서버 TTL 이 지운다.
+      const releaseUploads = (ids, bootId) => {
+        if (ids.length > 0) void uploadPostJson("/api/uploads/release", { bootId, ids });
+      };
+      /**
+       * 큐 순서대로 파일마다 생성 → 조각 PUT(하나씩). 결과 `{ ok:true, ids, bootId }` 또는 `{ ok:false, key, name }`.
+       * ★`404 upload-gone` 은 재시도하지 않는다(`uploadChunkAction`) — 서버에 그 업로드가 없다. 곧바로 실패·회수·되돌림.
+       * ★`409 {size}` 는 실패가 아니라 «여기부터» 다 — 마지막 조각의 200 이 유실됐으면 `size == bytes` 로 그 파일은 끝난다.
+       */
+      const uploadAll = async (atts, threadKey, signal, onProgress) => {
+        const ids = [];
+        let bootId = null;
+        let failStatus = 0;
+        let failCode = "";
+        let failName = "";
+        const fail = (status, data) => { failStatus = status; failCode = data && typeof data.code === "string" ? data.code : ""; return new Error("upload failed"); };
+        // 차례를 기다리다 취소됐다 — 요청 없이 끝낸다.
+        if (signal.aborted) return { ok: false, key: uploadFailureKey(0, true), name: atts.length ? atts[0].filename : "" };
+        try {
+          for (let k = 0; k < atts.length; k += 1) {
+            const a = atts[k];
+            const bytes = Number(a.bytes) || 0;
+            failName = a.filename;
+            const c = await uploadPostJson("/api/uploads", { threadKey, filename: a.filename, mimeType: a.mimeType, bytes }, signal);
+            const id = typeof c.data.uploadId === "string" ? c.data.uploadId : "";
+            const chunk = Number(c.data.chunkBytes);
+            if (!c.ok || id === "" || !(chunk > 0)) throw fail(c.status, c.data);
+            ids.push(id);
+            if (bootId === null && typeof c.data.bootId === "string") bootId = c.data.bootId;
+            let offset = 0;
+            let attempt = 0;
+            onProgress(k + 1, atts.length, 0);
+            while (offset < bytes) {
+              let status = 0;
+              let body = {};
+              try {
+                const res = await fetch("/api/uploads/" + encodeURIComponent(id) + "?offset=" + String(offset), {
+                  method: "PUT",
+                  headers: { "Content-Type": "application/octet-stream" },
+                  body: a.file.slice(offset, Math.min(offset + chunk, bytes)),
+                  signal,
+                });
+                status = res.status;
+                let readBody = true;
+                body = await res.json().catch(() => { readBody = false; return {}; });
+                // ★헤더(2xx)만 오고 본문이 끊기면 결과를 모른다(R1 결함 5) — 네트워크 오류와 같게 같은 오프셋을 다시 보낸다.
+                //  서버가 이미 받았으면 `409 {size}` 가 «여기부터» 를 알려 준다(중복 바이트 0).
+                if (!readBody && (res.ok || res.status === 409)) status = 0;
+              } catch (e) {
+                if (signal.aborted) throw e;
+              }
+              const act = uploadChunkAction(status, body, attempt);
+              if (act.kind === "retry") { attempt += 1; await waitUploadRetry(act.waitMs, signal); continue; }
+              if (act.kind !== "ok" && act.kind !== "resume") throw fail(status, body);
+              if (act.size > bytes) throw fail(status, body);
+              if (act.size === offset) { // 진전 없음 — 같은 조각을 다시 보내되 끝없이는 아니다.
+                if (attempt >= 3) throw fail(status, body);
+                attempt += 1;
+                await waitUploadRetry(1000, signal);
+                continue;
+              }
+              offset = act.size;
+              attempt = 0;
+              onProgress(k + 1, atts.length, Math.floor((offset * 100) / bytes));
+            }
+          }
+          return { ok: true, ids, bootId };
+        } catch (e) {
+          releaseUploads(ids, bootId);
+          return { ok: false, key: uploadFailureKey(failStatus, signal.aborted, failCode), name: failName };
+        }
+      };
+      /**
+       * **업로드 메시지의 응답이 유실됐다 — 서버에 물어 결론을 낸다** (2026-12-12 설계 §2-4).
+       * ★결론은 `uploadArrival`(순수) 하나 — `true` = 넘김 · `false` = 안 넘김(이제 못 넘어간다) · `null` = 확인 못 함.
+       * ★«확인 중»(release 실패·`busy`)이면 1·2·4·8·16·32초 간격으로 다시 묻는다. **첫 질의 때 건 독립 마감**(약 2분)이
+       *  울리면 진행 중 요청을 끊고 `null` 로 **한 번만** 끝낸다 — 첫 요청이 응답도 오류도 없이 매달려도 울린다. 그 뒤 늦은 응답은 무시한다.
+       * ★글 대조(`messageReachedServer`)는 쓰지 않는다 — 다른 메시지의 같은 글을 도착으로 확정할 수 있다. 자동 재전송도 없다.
+       */
+      const confirmUploadArrival = (upload) => new Promise((resolve) => {
+        let done = false;
+        let ctl = null;
+        let retryTimer = null;
+        let delay = 1000;
+        const finish = (v) => {
+          if (done) return;
+          done = true;
+          clearTimeout(deadline);
+          if (retryTimer !== null) clearTimeout(retryTimer);
+          if (ctl) { try { ctl.abort(); } catch { /* 이미 끝남 */ } }
+          resolve(v);
+        };
+        const deadline = setTimeout(() => finish(null), UPLOAD_ARRIVAL_DEADLINE_MS);
+        const ask = async () => {
+          retryTimer = null;
+          ctl = new AbortController();
+          let resp = null;
+          try {
+            const res = await fetch("/api/uploads/release", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ bootId: upload.bootId, ids: upload.ids }),
+              signal: ctl.signal,
+            });
+            const j = await res.json().catch(() => null);
+            resp = res.ok ? j : null;
+          } catch {
+            resp = null;
+          }
+          if (done) return; // 마감 뒤 도착한 응답 — 결과는 이미 정해졌다.
+          const v = uploadArrival(resp, upload.ids);
+          if (v === "passed") finish(true);
+          else if (v === "notPassed") finish(false);
+          else if (v === "unknown") finish(null);
+          else {
+            retryTimer = setTimeout(() => { void ask(); }, delay);
+            delay = Math.min(delay * 2, 32000);
+          }
+        };
+        void ask();
+      });
+
       // reply = { text, ref? } — 답글 원문과 대상(없으면 답글 아님).
       // promptId — 선택지 답일 때 그 질문의 발급 id(서버가 «한 질문의 답은 한 번» 을 판정, 2026-10-26). 없으면 일반 글.
       // sendOpts(선택지 카드만, 2026-10-28) — `onCorrelation(cid)`: 보내기 직전 상관 id(✕ 취소가 카드를 되살릴 키) ·
@@ -251,16 +408,40 @@
         //  ★아래 거절 판정에는 `busy`(이 탭이 전송 전에 바빴나)를 그대로 넘긴다 — «작업 중» 표시는 이 탭에 켜므로 답 큐와 섞지 않는다.
         const queueBusy = queueKey ? activeTurns.has(queueKey) : busy;
         const hasAtt = !!(attachments && attachments.length);
+        // ★추가 발신 채널도 **누른 순간의 것**을 쓴다(R1 결함 2) — 업로드를 기다리는 사이 체크박스를 바꾸면
+        //  다음 메시지를 위해 켠 채널로 이 메시지의 답이 나간다. 글·첨부·방과 같은 시점에 떠 둔다.
+        const egressAtSend = (() => {
+          const chs = typeof getEgressChannels === "function" ? getEgressChannels() : [];
+          return Array.isArray(chs) ? chs.slice() : [];
+        })();
         if (sendOpts && typeof sendOpts.onCorrelation === "function") sendOpts.onCorrelation(correlationId);
+        // 첨부가 있으면 업로드 단계의 로컬 ✕ 가 이것을 끊는다(서버 큐는 아직 모른다 — 유휴 방에서도 동작).
+        const uploadAbort = hasAtt ? new AbortController() : null;
+        let bubble = null;
         if ((queueBusy || hasAtt) && (text || hasAtt)) {
-          queueOptimisticBubble(text, {
+          bubble = queueOptimisticBubble(text, {
             attachments: hasAtt ? attachments : null, queued: queueBusy, cid: correlationId,
             ...(queueKey ? { queueKey } : {}),
             // 답글 표시 — 서버가 만들 값과 같은 모양(`{ text, ts? }`). 앞부분 자르기는 화면이 한 줄로 줄여 보여 준다.
             ...(reply && reply.text ? { replyTo: { text: reply.text, ...(typeof reply.at === "number" ? { ts: reply.at } : {}) } } : {}),
+            ...(uploadAbort ? { onUploadCancel: () => uploadAbort.abort() } : {}),
           });
         }
-        setChatWorking(true);
+        // ★대용량 첨부(2026-12-12) — 파일을 먼저 올리고, 전부 준비되면 아래 `/messages` 가 업로드 id 로 한 번 연결한다.
+        //  끝내 실패·로컬 ✕ 면 올린 것을 회수하고 «서버가 안 받았다» 로 돌려준다(글·첨부는 호출부가 보낸 방으로 되돌린다).
+        let upload = null;
+        if (uploadAbort) {
+          const up = await inUploadLane(sentTo, () => uploadAll(attachments, sentTo, uploadAbort.signal, (k, n, p) => setBubbleUpload(bubble, k, n, p)), uploadAbort.signal);
+          if (!up.ok) {
+            foldRejectedQueuedBubble(correlationId);
+            renderLocalChat(up.key === "chat.upload.cancelled" ? "info" : "error", i18n(up.key, { name: up.name }));
+            return { ok: false, restore: true };
+          }
+          upload = up;
+          endBubbleUpload(bubble);
+        }
+        // ★보낸 방에 켠다(R1 결함 3) — 업로드를 기다리는 사이 탭을 옮겼을 수 있다(응답 정리·SSE 도 `sentTo` 를 본다).
+        setChatWorking(true, sentTo);
         const t0 = Date.now();
         try {
           const r = await fetch("/api/messages", {
@@ -271,20 +452,15 @@
               threadKey: sentTo,
               correlationId,
               ...(typeof promptId === "string" && promptId !== "" ? { promptId } : {}),
-              ...(attachments && attachments.length ? { attachments } : {}),
+              // 대시보드 첨부는 업로드 id 로만 간다(파일 바이트는 이미 서버 스테이징에 있다 — 큐 순서 = 메시지 첨부 순서).
+              ...(upload ? { uploads: upload.ids } : {}),
               ...(reply && reply.text ? { replyToText: reply.text } : {}),
               ...(reply && reply.text && reply.ref ? { replyToRef: reply.ref } : {}),
               ...(reply && reply.text && typeof reply.at === "number" ? { replyToAt: reply.at } : {}),
               // egress fan-out(ADR 2026-07-16 §D4 Phase B2) — 컴포저 체크박스가 "이 답도 함께
               // 보낼" 추가 채널을 골랐을 때만 배열로 실음(인입 응답은 백엔드가 항상 유지). 빈
               // 배열/미체크 = 미전송(회귀 0). getEgressChannels 는 egress-selector.js 가 정의.
-              ...((() => {
-                const chs =
-                  typeof getEgressChannels === "function" ? getEgressChannels() : [];
-                return Array.isArray(chs) && chs.length > 0
-                  ? { outboundChannels: chs }
-                  : {};
-              })()),
+              ...(egressAtSend.length > 0 ? { outboundChannels: egressAtSend } : {}),
             }),
           });
           const data = await r.json().catch(() => ({}));
@@ -304,13 +480,18 @@
             //  있다.** 앞 커밋은 연결 예외 가지만 고쳤고 **이 가지는 그대로 두었다.**
             //  ★4xx 는 다르다 — 서버가 «안 받았다» 고 **말한** 것이라 그대로 되돌린다
             //   (413·400 에서 쓴 글과 첨부를 지키는 것이 그 가지의 존재 이유다).
+            // ★업로드가 실린 메시지는 글 대조 대신 **release 관측**으로 묻는다(`confirmUploadArrival` — 2026-12-12 대용량 첨부).
+            //  `null`(확인 못 함)이면 성공으로 단정하지 않고 경고와 함께 되돌린다.
+            let unconfirmed = false;
             if (act.restore && !(act.status >= 400 && act.status < 500)) {
-              const reached = await messageReachedServer(sentTo, text, t0);
+              const reached = upload ? await confirmUploadArrival(upload) : await messageReachedServer(sentTo, text, t0);
               // ★판정은 `arrivalOutcome`(순수) 하나다 — 아래 연결-끊김 가지와 **같은 것**을
               //  부른다. 종전엔 이 가지만 `act.clearWorking` 을 따라 「작업 중」을 껐다.
               if (arrivalOutcome(reached).normal) return { ok: true };
+              unconfirmed = upload !== null && reached === null;
             }
-            if (act.clearWorking) setChatWorking(false, sentTo);
+            // 업로드 메시지는 확인에 시간이 걸릴 수 있다 — 되돌릴 때 이 전송이 켠 작업 표시는 끈다(전송 전에 돌던 턴의 것은 그 턴 몫).
+            if (act.clearWorking || (upload !== null && act.restore && !busy)) setChatWorking(false, sentTo);
             // ★5xx 는 «거절» 이 아니라 «모름» 이다 — 504 는 우리 브리지의 60초 시한이고
             //  그 사이 메시지는 큐에서 그대로 실행된다. 오류로 붉게 띄우면 사용자가 다시
             //  보내게 되고 그게 곧 중복 전송이다. 무슨 일인지는 말하되 격을 가른다.
@@ -318,6 +499,8 @@
               if (act.closed) {
                 // 오류가 아니다 — 같은 질문을 다른 곳에서 이미 답했거나 만료됐다(서버 문구).
                 renderLocalChat("info", data.error || ("HTTP " + r.status));
+              } else if (unconfirmed) {
+                renderLocalChat("error", i18n("chat.upload.unconfirmed"));
               } else if (act.stillRunning) {
                 renderLocalChat("info", i18n("chat.send.stillRunning"));
               } else {
@@ -359,11 +542,17 @@
           //  ★바로 아래 «10초 초과» 주석이 이미 옳은 답을 적어놨다 — *"서버가 받았는지
           //   **모른다**"*. 같은 불확실성이 10초 안쪽에도 있는데 거기서만 «안다» 고
           //   단정하고 있었다. 이제 **시간으로 가르지 않고 사실을 확인한다.**
-          const arrived = await messageReachedServer(sentTo, text, t0);
+          const arrived = upload ? await confirmUploadArrival(upload) : await messageReachedServer(sentTo, text, t0);
           // ★서버가 받았으면 **평범한 전송과 결과가 같다** — 되돌리지도, 알리지도 않는다
           //  (2026-09-22: 창을 닫으려다 만 것만으로도 이 안내가 떴다. 잘 된 일에 말을
           //   거는 것이라 소음이다). 「작업 중」은 그대로 켜 두므로 화면은 계속 말해 준다.
           if (arrivalOutcome(arrived).normal) return { ok: true };
+          // 업로드 메시지는 release 관측이 결론이다 — 시간과 무관하게 되돌린다(`null` = 확인 못 함 → 경고).
+          if (upload) {
+            if (!busy) setChatWorking(false, sentTo);
+            renderLocalChat("error", arrived === null ? i18n("chat.upload.unconfirmed") : err.message);
+            return { ok: false, restore: true };
+          }
           // ★확인이 «아니다» 이거나 **확인 자체가 실패**(브리지가 아예 죽음)면 되돌린다 —
           //  그 경우 대개 도달 자체를 못 했고, 틀려도 «보이고 되돌릴 수 있는» 쪽이다.
           //  ★긴 대기 뒤 끊긴 것은 종전대로 **지우지도 되돌리지도 않는다**(현행 유지).

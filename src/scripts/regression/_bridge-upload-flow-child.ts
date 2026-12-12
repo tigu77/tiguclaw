@@ -65,18 +65,13 @@ const inst = (): InstanceType<Up["UploadInstance"]> => (bridge as unknown as { u
 // ── HTTP 도우미 ─────────────────────────────────────────────────────────────
 const auth = { Authorization: `Bearer ${TOKEN}` };
 /**
- * 브리지 `stop()` 은 열린 연결을 전부 닫는다 — fetch 의 연결 풀에 남은 옛 소켓을 다음 요청이 집으면 ECONNRESET 이다
- * (요청이 서버에 닿기 전). 그 한 경우만 한 번 다시 보낸다.
+ * 이 자식은 같은 포트에서 브리지를 여러 번 stop·재기동한다. stop 은 열린 연결을 전부 닫는데, fetch 연결 풀에 남은 옛 소켓을
+ * 재기동 직후 첫 요청이 집으면 끊긴다(macOS 재현 `ECONNRESET` · CI 48924814707 Linux `other side closed` 도 같은 자리).
+ * `Connection: close` 는 이미 풀에 있는 소켓을 피하지는 않고, 그 요청에 쓴 소켓을 다시 쓰지 않게 한다 — 그래서 **모든** 요청에 붙여
+ * 이 자식이 재사용 가능한 소켓을 남기지 않는다. 다시 보내지 않는다 — 연결 오류는 그대로 실패다.
  */
-const realFetch = globalThis.fetch;
-const fetch = async (u: string, init?: RequestInit): Promise<Response> => {
-  try {
-    return await realFetch(u, init);
-  } catch (e) {
-    if (String((e as { cause?: unknown }).cause).includes("ECONNRESET") && init?.signal?.aborted !== true) return realFetch(u, init);
-    throw e;
-  }
-};
+const fetch = (u: string, init: RequestInit = {}): Promise<Response> =>
+  globalThis.fetch(u, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), Connection: "close" } });
 const j = async (method: string, p: string, body?: unknown, signal?: AbortSignal): Promise<{ status: number; body: Record<string, unknown> }> => {
   const res = await fetch(`http://127.0.0.1:${port}${p}`, {
     method,

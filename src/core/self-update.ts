@@ -267,7 +267,8 @@ export interface SelfUpdateResult {
  *  build-failed = 코드는 되돌렸지만 교체 중 옮긴 이전 실행 빌드(dist)를 제자리에 못 돌림 · code-failed = 코드를 되돌리지 못함(상태 확인·reset 실패) ·
  *  skipped = 추적 파일의 미커밋 변경을 지우지 않으려고 되돌리지 않음 · not-attempted = pull·설치·빌드를 시작한 뒤 멈췄는데 되돌리기를 시도하지 않음
  *  (새 커밋을 받았는지는 경로마다 다르다 — 단정하지 않는다).
- *  필드가 없으면 아무것도 바꾸기 전에 멈춘 실패다.
+ *  필드가 없으면 의존성 설치·빌드·재시작 전에 멈춘 실패다 — «아무것도 안 바꿨다» 는 아니다(생성물 lock 되돌리기·pull 시도·ripgrep 확보는
+ *  이미 했을 수 있다).
  */
 export type SelfUpdateRollback = "restored" | "deps-failed" | "build-failed" | "code-failed" | "skipped" | "not-attempted";
 
@@ -342,8 +343,8 @@ export const formatSelfUpdateResult = (r: SelfUpdateResult): string => {
     const deps = r.ranNpmInstall === true ? translate("srv.update.depsUpdated") : "";
     return `${translate("srv.update.applied", { span, files, deps })}\n${restartNotice(r)}`;
   }
-  // failed — 되돌리기의 실제 결과대로 말한다. 시도하지 않은 실패(손대기 전에 멈춤)만 «그대로 정상 동작» 이고,
-  //  되돌리기가 끝나지 못했으면 어느 단계에서 멈췄는지와 복구 방법을 말한다 — 살아 있는 프로세스만 보고 정상이라 하지 않는다.
+  // failed — 되돌리기의 실제 결과대로 말한다. 되돌리기가 없는 실패는 의존성 설치·빌드·재시작 전에 멈췄다는 것만 말하고
+  //  (데몬 상태는 보지 않았다 — «그대로 정상» 이라 하지 않는다), 되돌리기가 끝나지 못했으면 어느 단계에서 멈췄는지와 복구 방법을 말한다.
   const state = translate(r.rollback !== undefined ? ROLLBACK_STATE_KEY[r.rollback] : "srv.update.state.running");
   return r.error !== undefined && r.error !== ""
     ? translate("srv.update.failedWithCause", { state, error: r.error })

@@ -23,7 +23,7 @@ const REPO = path.resolve(import.meta.dirname, "../../..");
 const root = mkdtempSync(path.join(os.tmpdir(), "upd-running-build-"));
 let cleanupLinks: string[] = [];
 const g = (args: string[], cwd: string): string =>
-  execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }).trim();
+  execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0", FAKE_GIT_FAIL: "" } }).trim(); // 실패 대역은 제품 호출에만
 
 try {
   // ── 대역 ──
@@ -47,6 +47,8 @@ try {
   writeFileSync(
     path.join(shim, "git"),
     `#!/bin/sh\n[ "$FAKE_GIT_RESET" = fail ] && [ "$1" = reset ] && { echo "fatal: simulated reset failure" >&2; exit 128; }\n` +
+      // FAKE_GIT_FAIL="pull" · "status" · "rev-parse --short" · "rev-parse HEAD" = 그 git 호출만 실패(되돌리기 없는 실패 갈래 — 자식의 `g()` 는 이 값을 비워 부른다).
+      `if [ -n "$FAKE_GIT_FAIL" ]; then case "$FAKE_GIT_FAIL" in "$1"|"$1 $2") echo "fatal: simulated $FAKE_GIT_FAIL failure" >&2; exit 128;; esac; fi\n` +
       `if [ "$FAKE_GIT_HEAD" = after-pull ]; then\n` +
       `  [ "$1" = rev-parse ] && [ "$2" = --short ] && [ -f "${pulledFlag}" ] && { echo "fatal: simulated rev-parse failure" >&2; exit 128; }\n` +
       `  if [ "$1" = pull ]; then "${realGit}" "$@"; rc=$?; [ $rc = 0 ] && : > "${pulledFlag}"; exit $rc; fi\n` +
@@ -151,6 +153,8 @@ try {
     headAfterPullFails?: boolean;
     /** 재시작 예약(setTimeout) 실패. */
     timerFails?: boolean;
+    /** 이 git 호출만 실패(위 대역 FAKE_GIT_FAIL). */
+    gitFails?: "pull" | "status" | "rev-parse --short" | "rev-parse HEAD";
     dirty?: boolean;
     /** 이 프로세스를 KeepAlive 서비스가 관리하는가(주입). 생략 = 참 — 분기 사례는 감독자 있는 경로를 잰다. */
     keepAlive?: boolean;
@@ -188,6 +192,8 @@ try {
     else delete process.env.FAKE_GIT_HEAD;
     if (s.timerFails === true) process.env.FAKE_TIMER = "fail";
     else delete process.env.FAKE_TIMER;
+    if (s.gitFails !== undefined) process.env.FAKE_GIT_FAIL = s.gitFails;
+    else delete process.env.FAKE_GIT_FAIL;
     if (s.resetFails === true) process.env.FAKE_GIT_RESET = "fail";
     else delete process.env.FAKE_GIT_RESET;
     if (s.npmDirties === true) process.env.NPM_DIRTY = path.join(app, "a.txt");
@@ -226,6 +232,8 @@ try {
       changedFiles: r.changedFiles,
       rollback: r.rollback,
       error: (r.error ?? "").slice(0, 160),
+      // 최종 출력 전체 대조용(부모가 «상태 줄 + 원인 라벨 + 이 원문» 외에 덧붙은 문장이 없는지 본다).
+      errorFull: r.error ?? "",
       // 사용자가 보는 두 출력 — 슬래시(/update)와 비서 도구(update_self). 최초 원인이 둘 다에 남는가.
       slash: inLocale(() => formatSelfUpdateResult(r)),
       tool: inLocale(() => renderResult(r)),
@@ -245,7 +253,7 @@ try {
       leftovers: readdirSync(app).filter((n) => n.startsWith(".dist-")),
       userEdit: readFileSync(path.join(app, "a.txt"), "utf8"),
       marker: existsSync(marker) ? (JSON.parse(readFileSync(marker, "utf8")) as Record<string, unknown>) : null,
-      noSupervisor: r.error === translate(NO_SUPERVISOR_KEY),
+      noSupervisor: inLocale(() => r.error === translate(NO_SUPERVISOR_KEY)),
       ripgrep: rgLines.length,
     };
     // 원격을 되돌린다 — 뒤 사례는 «받을 커밋 없음» 이어야 한다(실패 경로가 HEAD 를 이미 pull 전으로 되돌렸다).
@@ -254,6 +262,7 @@ try {
     delete process.env.FAKE_SWAP;
     delete process.env.FAKE_GIT_HEAD;
     delete process.env.FAKE_TIMER;
+    delete process.env.FAKE_GIT_FAIL;
     rmSync(path.join(dist, "other.js"), { force: true });
     // 교체 실패 사례가 남긴 이전 dist 백업은 치운다(뒤 사례가 `.dist-*` 잔여 0 을 잰다).
     for (const n of readdirSync(app)) if (n.startsWith(".dist-old-")) rmSync(path.join(app, n), { recursive: true, force: true });
@@ -301,6 +310,16 @@ try {
     { name: "native-fails-en", runtime: "built", running: null, disk: h, native: 2, locale: "en" },
     { name: "native-fails-deps-restore-fails-ko", runtime: "built", running: null, disk: h, native: 2, npmFailAt: [3], locale: "ko" },
     { name: "native-fails-deps-restore-fails-en", runtime: "built", running: null, disk: h, native: 2, npmFailAt: [3], locale: "en" },
+    // 되돌리기 없는 실패 갈래(의존성 설치·빌드·재시작 전에 멈춤) — 한영 각각 최종 출력: HEAD 조회 · 미커밋 확인 · 미커밋 거절 · pull ·
+    //  받을 커밋 없음 뒤 전체 HEAD 조회(built 판정) · 감독자 미확인.
+    ...(["ko", "en"] as const).flatMap((locale) => [
+      { name: `head-unreadable-${locale}`, runtime: "built", running: c0, disk: c0, gitFails: "rev-parse --short", locale },
+      { name: `dirty-check-fails-${locale}`, runtime: "built", running: c0, disk: c0, gitFails: "status", locale },
+      { name: `dirty-${locale}`, runtime: "built", running: c0, disk: c0, dirty: true, locale },
+      { name: `pull-fails-${locale}`, runtime: "built", running: h, disk: h, pullNew: true, gitFails: "pull", locale },
+      { name: `full-head-unreadable-${locale}`, runtime: "built", running: c0, disk: c0, gitFails: "rev-parse HEAD", locale },
+      { name: `stale-unsupervised-${locale}`, runtime: "built", running: c0, disk: c0, tsc: "emit", keepAlive: false, locale },
+    ] satisfies Spec[]),
     // 설치·빌드·교체를 마친 뒤 재시작 예약만 실패(새 dist 가 자리에 남는다 — 그래서 성공 바로 앞).
     { name: "restart-schedule-fails", runtime: "built", running: c0, disk: c0, tsc: "emit", timerFails: true },
     { name: "running-stale-success", runtime: "built", running: c0, disk: c0, tsc: "emit" },

@@ -27,7 +27,7 @@ import { spawnProbe } from "./_probe-helpers.js";
 const REPO = path.resolve(import.meta.dirname, "../../..");
 
 type Row = {
-  name: string; status: string; from?: string; to?: string; changedFiles?: number; rollback?: string; error: string;
+  name: string; status: string; from?: string; to?: string; changedFiles?: number; rollback?: string; error: string; errorFull: string;
   slash: string; tool: string; causeKept: boolean | null; otherBuild: string | null;
   restarted: number; npm: string[]; tsc: string[]; head: string; diskStamp: string | null; oldKept: boolean; newEntry: boolean;
   leftovers: string[]; userEdit: string; marker: Record<string, unknown> | null; noSupervisor: boolean; ripgrep: number;
@@ -211,7 +211,7 @@ export const check: RegressionCheck = {
     //  종전: 의존성 재설치가 실패해도 «롤백됐고 정상 동작», 코드를 못 되돌려도 «그대로 정상 동작» 이었다(변경 전 재현 — 이 사례들).
     const { translate: tr } = await import("../../core/i18n.js");
     const normal = [tr("srv.update.state.rolledBack"), tr("srv.update.state.running")];
-    // 상태 문장(키) + 슬래시 = 도구 + 최초 원인 보존 + «정상» 문장 없음 + 복구 명령(카탈로그와 독립인 글자) +
+    // 상태 문장(키) + 슬래시 = 도구 + 최초 원인 보존 + 다른 갈래(정상 복원 · 되돌리기 없음)의 상태 문장 없음 + 복구 명령(카탈로그와 독립인 글자) +
     //  사례별 표식(has = 최초 실패의 표식 · not = 되돌리기 실패의 표식 — 원인이 되돌리기 오류로 바뀌지 않았는가).
     const says = (r: Row, key: string, mark: { has?: string[]; not?: string[] } = {}): boolean =>
       r.slash === r.tool && r.slash.includes(tr(key)) && r.causeKept === true &&
@@ -308,7 +308,7 @@ export const check: RegressionCheck = {
     );
     out.push(
       assert(
-        "손대기 전에 멈춘 실패(미커밋 거절)는 되돌리기 없음 — 종전 «그대로 정상 동작» · 슬래시 = 도구 · 최초 원인",
+        "의존성 설치 전에 멈춘 실패(미커밋 거절)는 되돌리기 없음 — 되돌리기 없는 상태 문장 · 슬래시 = 도구 · 최초 원인",
         dirty.rollback === undefined && dirty.slash === dirty.tool && dirty.slash.includes(tr("srv.update.state.running")) && dirty.causeKept === true,
         show(dirty),
       ),
@@ -371,6 +371,46 @@ export const check: RegressionCheck = {
           show(bad),
         ),
       );
+    }
+    // ★되돌리기 없는 실패(의존성 설치·빌드·재시작 전에 멈춤)의 최종 출력 — 한영 각각, 갈래 다섯(2026-12-13 후속).
+    //  종전 상태 줄 «데몬은 그대로 정상 동작합니다» 는 데몬 상태를 보지 않은 보증이었고, 감독자 미확인 갈래는 실행·디스크 빌드가 HEAD 와 다르다는 것까지 안 채였다.
+    //  이 갈래들이 확인한 것은 «설치·빌드·재시작 전» 뿐이다 — 생성물 lock 되돌리기·pull 시도·ripgrep 확보는 이미 했을 수 있어 «아무것도 안 바꿨다» 도 아니다.
+    //  복구 명령은 상태 줄에 없다(필요한 안내는 원인 줄 — 미커밋 파일·감독자 미확인 안내가 그대로). **최종 출력 전체**를 대조한다 — 상태 줄은 카탈로그와
+    //  독립인 글자 그대로, 그 뒤는 원인 라벨 + 최초 원인 원문뿐(일부 단어·금지어나 줄 단위로만 보면 같은 줄·다음 줄에 덧붙인 «데몬이 재시작됐습니다» 가 지나간다 — R1·R2).
+    //  미커밋 거절은 원인까지 글자 그대로 — 생성물 lock 되돌리기(스테이징 뒤 다시 고친 lock 은 목록에 남은 채 작업 파일이 인덱스로 돌아간다) 때문에
+    //  파일 보존을 단정하지 않는다(목록·중단 사유는 남는다).
+    const stoppedLine = {
+      ko: "⚠️ 업데이트에 실패했습니다. 의존성 설치·빌드·재시작 전에 멈췄습니다.",
+      en: "⚠️ The update failed. It stopped before installing dependencies, building, or restarting.",
+    } as const;
+    const causeLabel = { ko: "원인: ", en: "Cause: " } as const;
+    const dirtyCause = {
+      ko: "원인: 미커밋 변경이 있습니다(a.txt) — 업데이트를 중단했습니다.",
+      en: "Cause: There are uncommitted changes (a.txt) — the update was stopped.",
+    } as const;
+    for (const l of ["ko", "en"] as const) {
+      const stoppedMark: Record<string, (r: Row) => boolean> = {
+        "head-unreadable": (r) => r.slash.includes("simulated rev-parse --short failure"),
+        "dirty-check-fails": (r) => r.slash.includes("simulated status failure"),
+        dirty: (r) => r.slash === `${stoppedLine[l]}\n${dirtyCause[l]}` && r.userEdit === "user edit\n",
+        "pull-fails": (r) => r.slash.includes("simulated pull failure"),
+        "full-head-unreadable": (r) => r.slash.includes("simulated rev-parse HEAD failure"),
+        "stale-unsupervised": (r) => r.noSupervisor && r.ripgrep > 0,
+      };
+      for (const [nm, mark] of Object.entries(stoppedMark)) {
+        const x = by(`${nm}-${l}`);
+        const state = x.slash.split("\n")[0] ?? "";
+        out.push(
+          assert(
+            `★[${l}] 되돌리기 없는 실패(${nm}) — 상태 줄은 «설치·빌드·재시작 전에 멈춤» 뿐(정상·계속 실행·무변경·복구 명령 없음) · 설치·빌드·재시작·마커 0 · HEAD·dist 그대로 · 최초 원인 · 슬래시 = 도구`,
+            x !== undefined && x.status === "failed" && x.rollback === undefined && x.restarted === 0 && x.npm.length === 0 && x.tsc.length === 0 &&
+              x.marker === null && x.head === h && x.oldKept && !x.newEntry && x.leftovers.length === 0 &&
+              x.slash === x.tool && x.causeKept === true && mark(x) &&
+              state === stoppedLine[l] && x.errorFull !== "" && x.slash === `${stoppedLine[l]}\n${causeLabel[l]}${x.errorFull}`,
+            x === undefined ? `${nm}-${l} 없음` : show(x),
+          ),
+        );
+      }
     }
     const disk = by("disk-stale-rebuild-fails");
     out.push(

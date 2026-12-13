@@ -1,5 +1,5 @@
 /**
- * 회귀: **조각 업로드 판정(순수 함수)의 경계** — 2GiB·4GiB·개수 64·쿼터 8GiB·디스크 예비 max(2GiB,5%)·바닥 1GiB 를
+ * 회귀: **조각 업로드 판정(순수 함수)의 경계** — 2GiB·4GiB·개수 64·쿼터 8GiB·남은 공간(디스크 예비 없음 — 2026-12-13)을
  *  실제 파일 없이 숫자로 본다(설계 `docs/decisions/2026-12-11-dashboard-large-attachments-design.md` §11-1 서버 몫).
  *
  * ★큰 수의 경계는 디스크를 채워 시험하지 않는다 — 판정이 순수 함수라 숫자만 넣으면 된다(설계 §8 Q7).
@@ -19,7 +19,7 @@ const GiB = 1024 ** 3;
 export const check: RegressionCheck = {
   name: "bridge-upload-verdicts",
   guards:
-    "대시보드 조각 업로드의 생성·조각·확정·고아 폴더 판정 경계(2GiB/4GiB·개수·쿼터·디스크 예비·바닥·오프셋·묘비·다른 방·EPERM) — 판정이 어긋나면 디스크 고갈·남의 업로드 삭제·다른 방 첨부 끌어오기·묘비가 «완료» 로 읽힘",
+    "대시보드 조각 업로드의 생성·조각·확정·고아 폴더 판정 경계(2GiB/4GiB·개수·쿼터·들어갈 공간·오프셋·묘비·다른 방·EPERM) — 판정이 어긋나면 디스크 고갈·남의 업로드 삭제·다른 방 첨부 끌어오기·묘비가 «완료» 로 읽힘",
   run: async (): Promise<Assertion[]> => {
     const out: Assertion[] = [];
     const v = await loadPluginModule<V>("../../../plugins/http-bridge/upload-verdicts.ts");
@@ -42,21 +42,22 @@ export const check: RegressionCheck = {
     eq("생성: 열린 63개 → 통과 · 64개 → 429", [code(v.uploadCreateVerdict({ ...base, bytes: 10, openCount: 63 })), code(v.uploadCreateVerdict({ ...base, bytes: 10, openCount: 64 })), code(v.uploadCreateVerdict({ ...base, bytes: 10, openCount: 65 }))], ["ok", "429:too-many-uploads", "429:too-many-uploads"]);
     eq("생성: 쿼터 정확히 8GiB → 통과 · +1 → 507", [code(v.uploadCreateVerdict({ ...base, bytes: 2 * GiB, openDeclared: 6 * GiB })), code(v.uploadCreateVerdict({ ...base, bytes: 2 * GiB, openDeclared: 6 * GiB + 1 }))], ["ok", "507:staging-quota"]);
     eq("생성: 남은 공간을 못 재면 → 507(모르고 받지 않는다)", code(v.uploadCreateVerdict({ ...base, bytes: 10, disk: null })), "507:disk-unknown");
-    // 예비 = max(2GiB, 5%) — 작은 볼륨은 2GiB, 큰 볼륨은 5%.
-    eq("예비: 10GiB 볼륨 → 2GiB · 100GiB → 5GiB", [v.diskReserve(10 * GiB), v.diskReserve(100 * GiB)], [2 * GiB, 5 * GiB]);
-    const total = 100 * GiB; // 예비 5GiB
+    // ★예비는 없다(2026-12-13 정태님 «그냥 기본 제한만 없애는걸로 하자») — 생성은 «이 파일 + 열린 업로드가 아직 받을 몫이 남은 공간에 들어가나» 만.
+    const total = 100 * GiB; // 종전 예비라면 max(2GiB, 5%) = 5GiB 를 남겨야 했다
     const bytes = 1 * GiB;
     const remaining = 3 * GiB;
-    const exact = 5 * GiB + remaining + bytes;
-    eq("생성: 여유 == 예비+예약+bytes → 통과 · −1 → 507", [
+    const exact = remaining + bytes;
+    eq("생성: 여유 == 예약+bytes(종전 예비 5GiB 아래) → 통과 · −1 → 507 disk-full · 작은 볼륨에서 여유 10MiB 에 1MiB 파일 → 통과(종전 2GiB 예비면 거절)", [
       code(v.uploadCreateVerdict({ ...base, bytes, openRemaining: remaining, disk: { free: exact, total } })),
       code(v.uploadCreateVerdict({ ...base, bytes, openRemaining: remaining, disk: { free: exact - 1, total } })),
-    ], ["ok", "507:disk-full"]);
+      code(v.uploadCreateVerdict({ ...base, bytes: 1024 * 1024, openRemaining: 0, disk: { free: 10 * 1024 * 1024, total: 8 * GiB } })),
+    ], ["ok", "507:disk-full", "ok"]);
+    eq("예비 상수·계산이 없다(대체 숫자 없음)", ["DISK_RESERVE_MIN", "DISK_RESERVE_RATIO", "DISK_FLOOR", "diskReserve"].filter((k) => k in (v as unknown as Record<string, unknown>)), []);
     eq("생성: 묘비는 개수에 안 든다 — 호출부가 열린 것만 센다(broken 64개가 있어도 openCount=0 이면 생성)", code(v.uploadCreateVerdict({ ...base, bytes: 10, openCount: 0 })), "ok");
 
     // ── 조각 ───────────────────────────────────────────────────────────────
     const open = { state: "open" as const, bytes: 100, size: 40 };
-    const cb = { entry: open, offset: 40, contentLength: 10, activePuts: 0, diskFree: 10 * GiB };
+    const cb = { entry: open, offset: 40, contentLength: 10, activePuts: 0 };
     const c = (r: ReturnType<V["uploadChunkVerdict"]>): unknown => (r.ok ? "ok" : { s: r.status, c: r.code, ...(r.extra ?? {}) });
     eq("조각: 오프셋 일치 → 통과", c(v.uploadChunkVerdict(cb)), "ok");
     eq("조각: Content-Length 없음 → 411", c(v.uploadChunkVerdict({ ...cb, contentLength: undefined })), { s: 411, c: "length-required" });
@@ -72,13 +73,8 @@ export const check: RegressionCheck = {
     eq("조각: 선언 초과 → 413", c(v.uploadChunkVerdict({ ...cb, contentLength: 61 })), { s: 413, c: "exceeds-declared" });
     eq("조각: 같은 id 쓰기 중 → 409 {size, busy}", c(v.uploadChunkVerdict({ ...cb, entry: { ...open, writing: true } })), { s: 409, c: "chunk-busy", size: 40, busy: true });
     eq("조각: 동시 PUT 2 → 429 {retryAfterMs}", c(v.uploadChunkVerdict({ ...cb, activePuts: 2 })), { s: 429, c: "too-many-writes", retryAfterMs: v.PUT_RETRY_AFTER_MS });
-    eq("조각: 바닥 정확히 1GiB → 통과 · −1 → 507", [c(v.uploadChunkVerdict({ ...cb, diskFree: GiB })), c(v.uploadChunkVerdict({ ...cb, diskFree: GiB - 1 }))], ["ok", { s: 507, c: "disk-full" }]);
-    eq("조각: 남은 공간을 못 재면 → 507 disk-unknown(부족이라 단정하지 않는다)", c(v.uploadChunkVerdict({ ...cb, diskFree: null })), { s: 507, c: "disk-unknown" });
-    // ★예비 정확 경계에서 만든 두 업로드의 조각을 동시에 진행해도 정상 조각은 507 이 아니다 — 조각 판정엔 예약 산수가 없다.
-    eq("조각: 예비 경계에서 만든 두 업로드가 동시에 써도(여유가 예비만 남아도) 정상 조각 통과", [
-      c(v.uploadChunkVerdict({ ...cb, activePuts: 0, diskFree: 5 * GiB })),
-      c(v.uploadChunkVerdict({ ...cb, activePuts: 1, diskFree: 5 * GiB })),
-    ], ["ok", "ok"]);
+    // ★조각 판정은 남은 공간을 보지 않는다(종전 1GiB 바닥 삭제) — 실제로 못 쓰면 쓰는 자리가 507 disk-full(`bridge-upload-no-reserve`).
+    eq("조각: 동시 PUT 1개 중에도 정상 조각 통과(남은 공간 입력 없음)", [c(v.uploadChunkVerdict({ ...cb, activePuts: 0 })), c(v.uploadChunkVerdict({ ...cb, activePuts: 1 }))], ["ok", "ok"]);
 
     // ── 모양 ───────────────────────────────────────────────────────────────
     const s = (u: unknown, att?: unknown): string => { const r = v.uploadsShapeVerdict(u, att); return r.ok ? `ok:${r.ids.length}` : r.code; };

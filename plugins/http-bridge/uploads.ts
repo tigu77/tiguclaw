@@ -14,8 +14,8 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import { createWriteStream } from "node:fs";
 import path from "node:path";
-import { Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { PassThrough, Transform } from "node:stream";
+import { finished, pipeline } from "node:stream/promises";
 import type { Attachment } from "../../src/channels/types.js";
 import { getPaths } from "../../src/core/paths.js";
 import { writeJson } from "../../src/core/net/write-json.js";
@@ -272,19 +272,16 @@ export class UploadInstance {
     body: NodeJS.ReadableStream,
   ): Promise<
     | { ok: true; size: number }
-    | { ok: false; status: number; code: string; extra?: Record<string, unknown> }
+    | { ok: false; status: number; code: string; extra?: Record<string, unknown>; drained?: true }
     | { ok: false; failed: true }
   > {
     return this.op(async (dir) => {
-      // 없는 id 는 판정이 공간보다 먼저 404 로 닫는다 — 폴더가 없을 수도 있으니 재지 않는다.
-      const disk = this.open.has(id) ? await measureDisk(dir) : null;
       const entry = this.open.get(id);
       const v = uploadChunkVerdict({
         entry: this.view(id),
         offset,
         contentLength,
         activePuts: this.activePuts,
-        diskFree: disk?.free ?? null,
       });
       if (!v.ok) return v;
       const e = entry!;
@@ -296,6 +293,7 @@ export class UploadInstance {
       e.writer = { ac, done: new Promise<void>((r) => { finish = r; }) };
       this.activePuts++;
       const part = path.join(dir, `${id}.part`);
+      const src = new PassThrough();
       try {
         let received = 0;
         const counter = new Transform({
@@ -305,8 +303,14 @@ export class UploadInstance {
           },
         });
         const ws = createWriteStream(part, { flags: "r+", start });
+        // ★요청 본문은 파이프라인에 직접 넣지 않는다 — 쓰기가 실패하면 파이프라인이 요청 스트림까지 파괴해, 본문을 아직 받는 중이면 응답(507 등)을
+        //  보낼 연결이 끊겼다(화면은 응답 없음 → 재시도 · E 독립 검토 #1, Mac 부하·Windows 재현). 실패하면 아래 `catch` 가 나머지를 버리며 받은 뒤 답한다.
+        //  `pipe` 는 요청 쪽 오류(클라 단절 = `aborted` 오류)를 넘기지 않으므로 직접 넘긴다 — 안 그러면 파이프라인이 끝나지 않아 소유권이 안 풀렸다.
+        const reqStream = body as NodeJS.ReadableStream;
+        reqStream.once("error", (e: unknown) => src.destroy(e instanceof Error ? e : new Error(String(e))));
+        body.pipe(src);
         try {
-          await pipeline(body, counter, ws, { signal: ac.signal });
+          await pipeline(src, counter, ws, { signal: ac.signal });
         } finally {
           if (!ws.closed) await once(ws, "close").catch(() => {});
         }
@@ -318,10 +322,38 @@ export class UploadInstance {
       } catch (err) {
         // ★롤백은 소유자만 — 이 조각이 쓴 것을 잘라 «서버 size == 파일 길이» 를 지킨다.
         await uploadTestHooks.beforeRollback?.();
-        await fs.truncate(part, start).catch((te: unknown) => {
+        const rolledBack = await fs.truncate(part, start).then(() => true, (te: unknown) => {
           console.warn(`[http-bridge] uploads: 롤백 실패 ${id} offset=${start} (${errCode(te)})`);
+          return false;
         });
         if (!ac.signal.aborted) console.warn(`[http-bridge] uploads: 조각 실패 ${id} offset=${start} len=${len} (${errCode(err)})`);
+        // 요청 본문: 중단(release·TTL·종료)이면 종전대로 끊는다. 그 밖의 쓰기 실패면 파이프에서 떼어 나머지를 버리며 **끝까지 받은 뒤** 답한다
+        //  — 본문을 다 받기 전에 답하면 연결이 닫히며 남은 수신 데이터 때문에 RST 가 나, 클라가 이 응답(507 등)을 읽기 전에 끊겼다
+        //  (Windows 는 매번 ECONNRESET · Mac 은 부하 때 EPIPE — E 독립 검토 #1). 조각 상한 8MiB 안이고, 클라가 끊으면 오류로 곧바로 끝난다.
+        const req = body as NodeJS.ReadableStream & { unpipe?: (d?: NodeJS.WritableStream) => void; destroy?: () => void; readableEnded?: boolean; destroyed?: boolean };
+        if (ac.signal.aborted) req.destroy?.();
+        else {
+          req.unpipe?.(src);
+          if (req.readableEnded !== true && req.destroyed !== true) {
+            // 기다리는 도중의 취소(release·TTL·종료)도 그 신호로 요청을 끊어 깨운다 — 안 그러면 본문을 안 보내는 클라가 소유권·쓰기 슬롯을 붙들었다(E R3).
+            const onAbort = (): void => req.destroy?.();
+            ac.signal.addEventListener("abort", onAbort, { once: true });
+            req.resume();
+            await finished(req as never).catch(() => {});
+            ac.signal.removeEventListener("abort", onAbort);
+          }
+        }
+        // 잘라내지 못했으면 «서버 size == 파일 길이» 가 깨졌다 — 이어 쓰게 두지 않고 깨진 업로드로 닫는다(묘비 `broken` → 다음 요청 404,
+        //  화면은 실패·복원). 다른 업로드는 그대로(E 독립 검토 #2). 파일은 지우되 실패해도 인스턴스 폴더와 함께 회수된다.
+        if (!rolledBack) {
+          this.#tomb(id, "broken");
+          await removePath(part, { force: true }).catch(() => {});
+          return { ok: false as const, failed: true as const };
+        }
+        // ★실제 쓰기 공간 부족 — 서버가 «못 받는다» 고 말한다(507 `disk-full`: 화면은 재시도하지 않고 디스크 부족 문구로 초안·첨부를 돌려준다).
+        //  사전 예비를 두지 않으므로(`upload-verdicts.ts`) 이것이 디스크 부족의 신호다. 롤백은 위에서 끝났다(받은 앞 조각은 그대로).
+        //  `drained` = 이 실패 응답엔 조기 거절의 연결 처리(멈춤·닫기)를 하지 말라는 표시다 — 남은 본문은 위에서 마저 받았거나 연결이 이미 끝났다.
+        if (!ac.signal.aborted && errCode(err) === "ENOSPC") return { ok: false as const, status: 507, code: "disk-full", drained: true as const };
         return { ok: false as const, failed: true as const };
       } finally {
         e.writer = undefined;
@@ -615,9 +647,13 @@ export const handleUploadChunk = async (ctx: RouteCtx): Promise<void> => {
     if (res.destroyed) return;
     const cur = inst.view(id);
     const gone = inst.closed || cur === undefined || cur.state !== "open" || cur.removing === true;
-    res.setHeader("Connection", "close");
+    // 중단이면 요청은 이미 끊겼고, 그 밖이면 조각 쓰기가 남은 본문을 마저 받았다 — 멈추거나 닫지 않는다(응답이 닿게).
     if (gone) writeUploadRejection(res, { status: 404, code: "upload-gone" });
     else writeJson(res, 500, { error: "internal error" });
+    return;
+  }
+  if ("drained" in r && r.drained === true) {
+    writeUploadRejection(res, r);
     return;
   }
   reject(r);

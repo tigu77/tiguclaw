@@ -2,7 +2,7 @@
  * **조각 업로드 판정 — 순수 함수** (2026-12-12, 설계 `docs/decisions/2026-12-11-dashboard-large-attachments-design.md` §2-1·§2-2·§3·§4).
  *
  * 라우트(`uploads.ts`·`routes-chat.ts`)는 **수행만** 하고 판단은 여기서 한다 — 회귀가 데몬·디스크 없이 숫자를 넣어
- *  경계(2GiB·예비·바닥·개수·쿼터)를 검사한다(설계 §8 Q7). 상태를 바꾸지 않고, 입력 외의 것을 읽지 않는다.
+ *  경계(2GiB·남은 공간·개수·쿼터)를 검사한다(설계 §8 Q7). 상태를 바꾸지 않고, 입력 외의 것을 읽지 않는다.
  */
 import { ATTACH_MAX_COUNT, STAGED_FILE_MAX, STAGED_MESSAGE_MAX } from "./attachments.js";
 
@@ -13,11 +13,11 @@ const GiB = 1024 * MiB;
 export const STAGING_MAX_OPEN = 64;
 /** 열린 업로드 선언 합 상한. */
 export const STAGING_QUOTA = 8 * GiB;
-/** 생성 때 남겨 둘 디스크 예비의 바닥(볼륨 5% 와 큰 쪽). */
-export const DISK_RESERVE_MIN = 2 * GiB;
-export const DISK_RESERVE_RATIO = 0.05;
-/** 조각 때 남은 공간 고정 바닥 — 예약 산수는 넣지 않는다(설계 §4). */
-export const DISK_FLOOR = 1 * GiB;
+/*
+ * ★디스크 «예비» 는 두지 않는다(2026-12-13 정태님 «그냥 기본 제한만 없애는걸로 하자») — 종전엔 생성 때 max(2GiB, 볼륨 5%), 조각 때 1GiB 를
+ *  남겨 두라고 강제해, 파일이 들어갈 공간이 있어도 그 아래면 거절했다. 생성은 «이 파일이 들어갈 공간이 있나» 만 보고, 실제 쓰기의 공간 부족은
+ *  쓰는 자리(`uploads.ts` 조각 쓰기의 ENOSPC → 507 `disk-full`)가 말한다. 대체 숫자·설정은 만들지 않는다.
+ */
 /** 조각 크기 — 본문 수신 시한 300초 안에 28KB/s 회선도 끝난다(설계 §2-1). */
 export const CHUNK_BYTES = 8 * MiB;
 /** 전역 동시 PUT. */
@@ -64,12 +64,8 @@ export type Verdict =
 const no = (status: number, code: string, extra?: Record<string, unknown>): Verdict =>
   extra === undefined ? { ok: false, status, code } : { ok: false, status, code, extra };
 
-/** 디스크 예비 = max(2GiB, 볼륨의 5%). */
-export const diskReserve = (totalBytes: number): number =>
-  Math.max(DISK_RESERVE_MIN, Math.floor(totalBytes * DISK_RESERVE_RATIO));
-
 /**
- * `POST /uploads` — 만들어도 되나. 순서: 크기 형식(400) → 파일 상한(413) → 볼륨(507) → 개수(429) → 쿼터(507) → 디스크 예비(507).
+ * `POST /uploads` — 만들어도 되나. 순서: 크기 형식(400) → 파일 상한(413) → 볼륨(507) → 개수(429) → 쿼터(507) → 들어갈 공간(507).
  * ★`disk === null` = 남은 공간을 재지 못했다 → **만들지 않는다**(2GiB 를 모르고 받으면 데몬 볼륨을 채울 수 있다).
  */
 export const uploadCreateVerdict = (input: {
@@ -87,21 +83,22 @@ export const uploadCreateVerdict = (input: {
   if (input.openCount >= STAGING_MAX_OPEN) return no(429, "too-many-uploads");
   if (input.openDeclared + b > STAGING_QUOTA) return no(507, "staging-quota");
   if (input.disk === null) return no(507, "disk-unknown");
-  if (input.disk.free - input.openRemaining - b < diskReserve(input.disk.total)) return no(507, "disk-full");
+  // 이 파일 + 열린 업로드가 아직 받을 몫이 남은 공간에 들어가나 — 예비는 남기지 않는다(위 주석).
+  if (input.disk.free - input.openRemaining - b < 0) return no(507, "disk-full");
   return { ok: true };
 };
 
 /**
  * `PUT /uploads/<id>?offset=N` — 이 조각을 써도 되나. 쓰기 0 인 거절만 낸다.
  * 순서: 길이 없음(411) → 빈 조각(400) → 조각 초과(413) → 오프셋 형식(400) → 없음·`moving`·묘비·지우는 중(404)
- *  → 같은 id 쓰기 중(409 busy) → 오프셋 불일치·이미 다 받음(409 {size}) → 선언 초과(413) → 동시 PUT(429) → 바닥(507).
+ *  → 같은 id 쓰기 중(409 busy) → 오프셋 불일치·이미 다 받음(409 {size}) → 선언 초과(413) → 동시 PUT(429).
+ *  남은 공간은 여기서 보지 않는다 — 실제로 못 쓰면 쓰는 자리가 507 `disk-full` 로 말한다(위 «예비» 주석).
  */
 export const uploadChunkVerdict = (input: {
   entry: UploadView | undefined;
   offset: unknown;
   contentLength: unknown;
   activePuts: number;
-  diskFree: number | null;
 }): Verdict => {
   const len = input.contentLength;
   if (typeof len !== "number" || !Number.isSafeInteger(len) || len < 0) return no(411, "length-required");
@@ -116,9 +113,6 @@ export const uploadChunkVerdict = (input: {
   if (e.state !== "open" || off !== size) return no(409, "offset-mismatch", { size });
   if (size + len > (e.bytes ?? 0)) return no(413, "exceeds-declared");
   if (input.activePuts >= MAX_CONCURRENT_PUT) return no(429, "too-many-writes", { retryAfterMs: PUT_RETRY_AFTER_MS });
-  // 재지 못했으면 «부족» 이 아니라 «모름» 이다(생성과 같은 구분 — 화면 문구가 이 코드로 갈린다).
-  if (input.diskFree === null) return no(507, "disk-unknown");
-  if (input.diskFree < DISK_FLOOR) return no(507, "disk-full");
   return { ok: true };
 };
 

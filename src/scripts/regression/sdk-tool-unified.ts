@@ -28,6 +28,7 @@ import { readFile } from "node:fs/promises";
 import { createTodoMcpServer, SDK_TODO_TOOL_NAMES } from "../../core/llm-runtime/capabilities/todo-mcp.js";
 import { SDK_SKILL_TOOL_NAMES } from "../../core/llm-runtime/capabilities/skill-registry.js";
 import { adaptClaudeMcpServer } from "../../core/llm-runtime/adapters/_mcp-bridge.js";
+import { applyToolLoadPolicy } from "../../core/llm-runtime/tool-load-policy.js";
 import { assert, type Assertion, type RegressionCheck } from "./_framework.js";
 
 const run = async (): Promise<Assertion[]> => {
@@ -97,6 +98,35 @@ const run = async (): Promise<Assertion[]> => {
         "우리 할일 도구 이름은 update_todos 하나다",
         names.length === 1 && names[0] === "update_todos",
         names.join(","),
+      ),
+    );
+  }
+
+  // ── ★세 어댑터가 실제로 받는 정의 — 같은 설명 · 첫 문장이 «언제 쓰나» · 억제 문구 유지 · claude 는 안 접힘 (2026-12-13) ──
+  //  claude 는 `systemPrompt: custom` 이라 할 일 사용 안내가 이 설명뿐이다. codex·openai 는 같은 서버를 브리지로 받는다(아래 배선).
+  //  ★문구가 있다는 것은 모델이 쓴다는 증명이 아니다 — 자발적 작성률은 실모델 실측 전까지 미확인.
+  {
+    const codex = await readFile(new URL("../../core/llm-runtime/adapters/openai-codex-oauth.ts", import.meta.url), "utf8");
+    const openai = await readFile(new URL("../../core/llm-runtime/adapters/openai-agents-sdk.ts", import.meta.url), "utf8");
+    const wired = /adaptClaudeMcpServer\(createTodoMcpServer\(input\.threadKey\), "todo"\)/.test(codex) &&
+      /adaptClaudeMcpServer\(createTodoMcpServer\(input\.threadKey\), "todo"\)/.test(openai);
+    const applied = applyToolLoadPolicy({ todo: createTodoMcpServer("t") });
+    const reg = ((applied.todo as unknown as { instance: { _registeredTools: Record<string, { description?: string; _meta?: Record<string, unknown> }> } })
+      .instance._registeredTools);
+    const claudeDef = reg["update_todos"];
+    const bridged = ((await (await adaptClaudeMcpServer(createTodoMcpServer("t"), "todo")).listTools()) as Array<{ name: string; description?: string }>)
+      .find((t) => t.name === "update_todos");
+    const d = claudeDef?.description ?? "";
+    const first = d.split(". ")[0] ?? "";
+    out.push(
+      assert(
+        "★update_todos 정의: claude(정책 적용 뒤 안 접힘)·codex/openai(브리지) 설명 동일 · 첫 문장 = 복잡한 다단계면 착수 때 계획(늘어나면 그때) · 첫 작업 호출과 묶음 · 짧은 조회/단일 수정 제외·검증 전 완료 금지·실제 병행만 유지 · 고정 횟수 안내 없음",
+        wired && claudeDef?._meta?.["anthropic/alwaysLoad"] === true && bridged?.description === d &&
+          /^복잡한 다단계 작업이면 착수할 때 짧은 계획을 올리고, 하다가 여러 단계로 늘어나면 그때 올리세요/.test(first) &&
+          d.includes("가능하면 결과에 의존하지 않는 첫 작업 도구 호출과 같은 응답에 묶으세요") &&
+          d.includes("실제 단계가 바뀔 때만 갱신하고 같은 내용을 반복하지 마세요") && d.includes("짧은 조회·단일 수정에는 사용하지 마세요") &&
+          d.includes("검증 전에는 완료로 표시하지 마세요") && d.includes("실제로 병행 수행하는 항목만") && !/\d+\s*회마다/.test(d),
+        { wired, alwaysLoad: claudeDef?._meta?.["anthropic/alwaysLoad"], same: bridged?.description === d, first },
       ),
     );
   }

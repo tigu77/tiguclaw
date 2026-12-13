@@ -11,6 +11,8 @@
  *     그 기록을 `self-update.ts` 의 `readBuildCommit` 으로 읽는다 — 두 파일의 이름이 갈리면 여기서 빨개진다.
  *  ② 실제 git 저장소에서 `runSelfUpdate` 를 분기마다(최신 · source · 소스로 돎 · dirty · 설치 실패 · native 실패 · 재빌드 실패 · 성공)
  *     돌린다 — 자식 프로세스에서(성공 경로가 잠금을 쥔 채 끝나고, PATH·env 를 바꾸므로).
+ *     (2026-12-13) 실패 뒤 되돌리기의 실제 결과(정상 복원 · 의존성 복원 실패 · 코드 복원 실패 · 복원 생략)와, 그 결과를
+ *     슬래시(`formatSelfUpdateResult`)·비서 도구(`renderResult`)가 같은 문장으로 말하고 최초 원인을 남기는지도 잰다.
  *  ③ (R2) 재시작 감독자가 **측정되지 않으면** 새 갈래는 아무것도 바꾸지 않는다 — 종전 이 입력에선 프로세스가 살아 있었다.
  *     측정 함수(`keepAliveServiceOwnsProcess`)는 launchctl 대역으로 표를 돌리고, 주입 없는 built 배치에서도 거짓(이 자식은 작업이 아니다).
  * 등급: **동작**.
@@ -25,7 +27,8 @@ import { spawnProbe } from "./_probe-helpers.js";
 const REPO = path.resolve(import.meta.dirname, "../../..");
 
 type Row = {
-  name: string; status: string; from?: string; to?: string; changedFiles?: number; rolledBack?: boolean; error: string;
+  name: string; status: string; from?: string; to?: string; changedFiles?: number; rollback?: string; error: string;
+  slash: string; tool: string; causeKept: boolean | null; otherBuild: string | null;
   restarted: number; npm: string[]; tsc: string[]; head: string; diskStamp: string | null; oldKept: boolean; newEntry: boolean;
   leftovers: string[]; userEdit: string; marker: Record<string, unknown> | null; noSupervisor: boolean; ripgrep: number;
 };
@@ -200,15 +203,121 @@ export const check: RegressionCheck = {
     out.push(
       assert(
         "★실행 빌드가 뒤처지면 «최신» 이 아니다 — 설치로 간다. 설치 실패면 롤백 재설치·재시작 0·HEAD·dist 그대로",
-        inst.status === "failed" && inst.npm.length === 2 && inst.restarted === 0 && inst.head === h && inst.diskStamp === h && inst.oldKept && inst.rolledBack === true,
+        inst.status === "failed" && inst.npm.length === 2 && inst.restarted === 0 && inst.head === h && inst.diskStamp === h && inst.oldKept,
         show(inst),
+      ),
+    );
+    // ── 되돌리기 결과 — 실제 결과(코드·의존성)대로 말하고, 슬래시·비서 도구가 같은 문장 · 최초 원인 보존 (2026-12-13) ──
+    //  종전: 의존성 재설치가 실패해도 «롤백됐고 정상 동작», 코드를 못 되돌려도 «그대로 정상 동작» 이었다(변경 전 재현 — 이 사례들).
+    const { translate: tr } = await import("../../core/i18n.js");
+    const normal = [tr("srv.update.state.rolledBack"), tr("srv.update.state.running")];
+    // 상태 문장(키) + 슬래시 = 도구 + 최초 원인 보존 + «정상» 문장 없음 + 복구 명령(카탈로그와 독립인 글자) +
+    //  사례별 표식(has = 최초 실패의 표식 · not = 되돌리기 실패의 표식 — 원인이 되돌리기 오류로 바뀌지 않았는가).
+    const says = (r: Row, key: string, mark: { has?: string[]; not?: string[] } = {}): boolean =>
+      r.slash === r.tool && r.slash.includes(tr(key)) && r.causeKept === true &&
+      (key === "srv.update.state.rolledBack" || (normal.every((t) => !r.slash.includes(t)) && r.slash.includes("`tiguclaw update`"))) &&
+      (mark.has ?? []).every((m) => r.slash.includes(m)) && (mark.not ?? []).every((m) => !r.slash.includes(m));
+    out.push(
+      assert(
+        "★의존성 복원 실패(코드는 되돌림)는 «되돌림·정상» 이 아니다 — deps-failed · 그 단계와 복구 방법 · 최초 원인 · 슬래시 = 도구",
+        inst.rollback === "deps-failed" && says(inst, "srv.update.state.depsNotRestored", { has: ["npm-fail-call-1"], not: ["npm-fail-call-2"] }),
+        show(inst),
+      ),
+    );
+    const instOk = by("install-fails-restored");
+    out.push(
+      assert(
+        "설치 실패 뒤 되돌리기 재설치가 성공하면 종전 정상 복원 안내 그대로 — restored · 재설치 2회 · 재시작 0 · 최초 원인",
+        instOk.status === "failed" && instOk.rollback === "restored" && instOk.npm.length === 2 && instOk.restarted === 0 && instOk.head === h && says(instOk, "srv.update.state.rolledBack", { has: ["npm-fail-call-1"] }),
+        show(instOk),
+      ),
+    );
+    const ndf = by("native-fails-deps-restore-fails");
+    out.push(
+      assert(
+        "★native 검사 실패 뒤 의존성 복원 실패 → deps-failed · 원인 문구가 «되돌렸다» 고 단정하지 않는다(상태 줄과 모순 0)",
+        ndf.status === "failed" && ndf.npm.length === 3 && ndf.restarted === 0 && ndf.rollback === "deps-failed" &&
+          says(ndf, "srv.update.state.depsNotRestored", { has: ["check-native.cjs"], not: ["npm-fail-call-3"] }) && !/되돌렸습니다|rolled back/.test(ndf.error),
+        show(ndf),
+      ),
+    );
+    const nsb = by("native-still-broken");
+    out.push(
+      assert(
+        "★되돌리기 재설치는 성공했지만 네이티브 모듈이 여전히 안 열리면 복원이 아니다 → deps-failed(재설치 3회 · 재시작 0)",
+        nsb.status === "failed" && nsb.npm.length === 3 && nsb.restarted === 0 && nsb.rollback === "deps-failed" && says(nsb, "srv.update.state.depsNotRestored", { has: ["check-native.cjs"] }),
+        show(nsb),
+      ),
+    );
+    const sfr = by("swap-fails-restored");
+    out.push(
+      assert(
+        "dist 교체가 실패해도 이전 dist 를 되돌렸으면 restored · 이전 빌드 그대로 · 재시작 0 · 코드 시작점",
+        sfr.status === "failed" && sfr.rollback === "restored" && sfr.oldKept && sfr.head === h && sfr.restarted === 0 && says(sfr, "srv.update.state.rolledBack", { has: ["simulated rename .dist-staging-"] }),
+        show(sfr),
+      ),
+    );
+    for (const [nm, why] of [["swap-fails-build-lost", "복원까지 실패"], ["swap-fails-dist-occupied", "자리에 다른 빌드가 생겨 복원을 건너뜀"]] as const) {
+      const x = by(nm);
+      out.push(
+        assert(
+          `★교체 중 이전 dist 가 돌아오지 않으면(${why}) build-failed · 원인이 «옛 빌드 유지» 라 하지 않음 · 재시작 0`,
+          x.status === "failed" && x.rollback === "build-failed" && !x.oldKept && x.head === h && x.restarted === 0 &&
+            (nm !== "swap-fails-dist-occupied" || x.otherBuild === "// 다른 빌드\n") &&
+            says(x, "srv.update.state.buildNotRestored", { has: ["simulated rename .dist-staging-"] }) && !/옛 빌드를 유지|old build is kept/.test(x.slash),
+          show(x),
+        ),
+      );
+    }
+    for (const [nm, mark] of [["pull-head-unreadable", "simulated rev-parse failure"], ["restart-schedule-fails", "simulated setTimeout failure"]] as const) {
+      const x = by(nm);
+      out.push(
+        assert(
+          `★바꾸기 시작한 뒤 되돌리기 없이 멈춘 실패(${nm}) → not-attempted · «그대로 정상» 도 «새 코드를 받았다» 도 아니다 · 재시작 0`,
+          // 새 커밋 수신 단정(R2 에서 고친 문장)이 어느 언어로도 다시 들어오지 않는다 — 카탈로그와 독립인 글자로 잰다.
+          x.status === "failed" && x.rollback === "not-attempted" && x.restarted === 0 &&
+            says(x, "srv.update.state.notRolledBack", { has: [mark], not: ["새 코드를 받은 뒤", "after fetching the new code"] }),
+          show(x),
+        ),
+      );
+    }
+    const pdf = by("pull-deps-restore-fails");
+    out.push(
+      assert(
+        "★HEAD 가 움직인 업데이트: 코드는 시작점으로 되돌아왔지만 의존성 재설치 실패 → deps-failed · 재시작 0",
+        pdf.status === "failed" && pdf.head === h && pdf.npm.length === 2 && pdf.restarted === 0 && pdf.rollback === "deps-failed" && says(pdf, "srv.update.state.depsNotRestored", { has: ["npm-fail-call-1"], not: ["npm-fail-call-2"] }),
+        show(pdf),
+      ),
+    );
+    const prf = by("pull-reset-fails");
+    out.push(
+      assert(
+        "★코드 되돌리기(reset) 실패 → code-failed · HEAD 는 새 커밋에 남음 · «정상 동작» 이라 하지 않음 · 재시작 0",
+        prf.status === "failed" && prf.head !== h && prf.restarted === 0 && prf.rollback === "code-failed" && says(prf, "srv.update.state.codeNotRestored", { has: ["--outDir"], not: ["simulated reset failure"] }),
+        show(prf),
+      ),
+    );
+    const prs = by("pull-rollback-skipped");
+    out.push(
+      assert(
+        "★되돌리기 직전 추적 파일 미커밋 변경 → 지우지 않고 skipped · 그 변경 보존 · 재설치 0(설치 1회뿐) · 재시작 0",
+        prs.status === "failed" && prs.head !== h && prs.userEdit.includes("dirty") && prs.npm.length === 1 && prs.restarted === 0 && prs.rollback === "skipped" &&
+          says(prs, "srv.update.state.rollbackSkipped", { has: ["npm-fail-call-1"] }),
+        show(prs),
+      ),
+    );
+    out.push(
+      assert(
+        "손대기 전에 멈춘 실패(미커밋 거절)는 되돌리기 없음 — 종전 «그대로 정상 동작» · 슬래시 = 도구 · 최초 원인",
+        dirty.rollback === undefined && dirty.slash === dirty.tool && dirty.slash.includes(tr("srv.update.state.running")) && dirty.causeKept === true,
+        show(dirty),
       ),
     );
     const nat = by("native-fails");
     out.push(
       assert(
         "기록이 없는 실행 빌드도 «최신» 이 아니다 — native 검사·복구 실패면 롤백 재설치·재시작 0",
-        nat.status === "failed" && nat.npm.length === 3 && nat.restarted === 0 && nat.diskStamp === h,
+        nat.status === "failed" && nat.npm.length === 3 && nat.restarted === 0 && nat.diskStamp === h && nat.rollback === "restored",
         show(nat),
       ),
     );
@@ -246,7 +355,7 @@ export const check: RegressionCheck = {
     out.push(
       assert(
         "범위: HEAD 가 움직이는 정상 업데이트는 측정으로 막지 않는다(종전 계약 — 재빌드로 간다, 여기선 빌드 실패로 롤백)",
-        unPull.status === "failed" && !unPull.noSupervisor && unPull.tsc.some((a) => a.includes("--outDir")) && unPull.rolledBack === true && unPull.head === h && unPull.restarted === 0,
+        unPull.status === "failed" && !unPull.noSupervisor && unPull.tsc.some((a) => a.includes("--outDir")) && unPull.rollback === "restored" && unPull.head === h && unPull.restarted === 0,
         show(unPull),
       ),
     );

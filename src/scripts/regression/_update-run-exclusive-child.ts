@@ -139,7 +139,7 @@ try {
     const handoffFree = await free(names.handoff);
     const got = o.after === -1 ? { short: [], full: [] } : await consume();
     const delivered = got.short, deliveredFull = got.full;
-    console.log(JSON.stringify({ name, wire, delivered, deliveredFull, status: r.status, reason: r.reason ?? null, error: r.error ?? null, from: r.from ?? null, to: r.to ?? null, spawned, runs, handoffFree, elapsed, sinceSpawn, head: g(["rev-parse", "HEAD"], app), failedLeft: (() => { try { return execFileSync("ls", ["-a", home], { encoding: "utf8" }).split("\n").filter((n) => n.startsWith(".update-failed")); } catch { return []; } })() }));
+    console.log(JSON.stringify({ name, wire, delivered, deliveredFull, status: r.status, reason: r.reason ?? null, rollback: r.rollback ?? null, error: r.error ?? null, from: r.from ?? null, to: r.to ?? null, spawned, runs, handoffFree, elapsed, sinceSpawn, head: g(["rev-parse", "HEAD"], app), failedLeft: (() => { try { return execFileSync("ls", ["-a", home], { encoding: "utf8" }).split("\n").filter((n) => n.startsWith(".update-failed")); } catch { return []; } })() }));
   };
 
   // 실제 HTTP 처리기 — 부팅 결과 처리 중이라 아무것도 안 바꾸고 busy(results) + 사유 문장

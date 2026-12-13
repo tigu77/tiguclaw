@@ -72,16 +72,10 @@ export const renderResult = (r: SelfUpdateResult): string => {
       // 사유는 슬래시·HTTP 와 같은 문구 함수(2026-11-27 §15) — 종전 «잠시 후 완료 알림이 옵니다» 는 좌표 없는 실행엔 거짓이었다.
       return selfUpdateBusyText(r);
     case "unconfirmed":
-      return formatSelfUpdateResult(r); // 슬래시와 같은 렌더(판단 한 곳)
-    case "failed": {
-      const rolled =
-        r.rolledBack === true
-          ? "직전 버전으로 롤백했습니다(데몬 정상)."
-          : "데몬은 그대로 정상 동작합니다.";
-      const detail =
-        r.error !== undefined && r.error !== "" ? ` {${r.error}}` : "";
-      return `업데이트 실패:${detail} ${rolled}`;
-    }
+    case "failed":
+      // 슬래시와 같은 렌더(판단 한 곳) — 실패는 되돌리기의 실제 결과(`rollback`)와 최초 원인을 함께 말한다(2026-12-13: 종전 이 자리의
+      //  따로 쓴 문장은 의존성 복원이 실패해도 «롤백했습니다(데몬 정상)», 되돌리지 못해도 «정상 동작» 이었다).
+      return formatSelfUpdateResult(r);
     default:
       // 미래 status 추가 대비 graceful (TS exhaustiveness 폴백).
       return "업데이트 처리를 마쳤습니다.";
@@ -108,7 +102,7 @@ export const createUpdateSelfMcpServer = (
     tools: onDemand([
       tool(
         "update_self",
-        "사용자가 tiguclaw 를 최신으로 업데이트/업그레이드해달라고 할 때 사용. git pull + 의존성 설치(+ 빌드) 후 데몬을 재시작합니다(설치·빌드 실패 시 자동 롤백). 코드 교체·재시작이 일어나니 사용자 확인 후 호출하세요.",
+        "사용자가 tiguclaw 를 최신으로 업데이트/업그레이드해달라고 할 때 사용. git pull + 의존성 설치(+ 빌드) 후 데몬을 재시작합니다(설치·빌드가 실패하면 이전 버전으로 되돌리기를 시도하고, 결과에 그 성패를 알립니다). 코드 교체·재시작이 일어나니 사용자 확인 후 호출하세요.",
         {
           confirm: z
             .boolean()

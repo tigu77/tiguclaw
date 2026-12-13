@@ -305,7 +305,9 @@ export const check: RegressionCheck = {
       out.push(assert("★기한 뒤 늦게 뜬 자식 → 인계 파이프 없음 → 실행 0 · 실제 not-started 기록 → 부팅이 그 요청 좌표·세션으로 1 · 데몬은 unconfirmed",
         lc?.status === "unconfirmed" && lcRun?.gate?.refused?.record === true && JSON.stringify(lc?.delivered) === JSON.stringify(["FAILURE:not-started@chat-1#dashboard:side"]), JSON.stringify({ lc, lcRun })));
       const se = by("spawn-error");
-      out.push(assert("★띄우기가 늦게 실패(`error` 이벤트) → 데몬은 살아서 failed(넘기지 못함) · 실행 0 · 파이프 놓음", se?.status === "failed" && /spawn cmd ENOENT \(fixture\)/.test(se?.error ?? "") && se?.runs?.length === 0 && se?.handoffFree === true, JSON.stringify(se)));
+      out.push(assert("★띄우기가 늦게 실패(`error` 이벤트) → 데몬은 살아서 failed(넘기지 못함) · 실행 0 · 파이프 놓음", se?.status === "failed" && /spawn cmd ENOENT \(fixture\)/.test(se?.error ?? "") && se?.runs?.length === 0 && se?.handoffFree === true &&
+        // pull 뒤라 받은 코드를 되돌리지 않았다 — «그대로 정상» 이 아니라 not-attempted(2026-12-13)
+        se?.rollback === "not-attempted", JSON.stringify(se)));
       const aw = by("ack-write-fails");
       out.push(assert("★`ok` 로컬 송신 실패 → 데몬 unconfirmed · 자식은 끊김으로 봄 → 실행 0 · not-started 1 → 부팅 1",
         aw?.status === "unconfirmed" && aw?.runs?.length === 1 && aw.runs[0].refused?.record === true && JSON.stringify(aw?.delivered) === JSON.stringify(["FAILURE:not-started@chat-1#dashboard:side"]), JSON.stringify(aw)));

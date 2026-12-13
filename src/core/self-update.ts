@@ -104,7 +104,7 @@ export const updateFailedText = (m: { stage?: string; outcome?: string; detail?:
 export type SelfUpdateStatus =
   | "up-to-date" // 변경 0 — 재시작 X
   | "updating" // 게이트 통과 → 통지 적재 + 분리 재시작 트리거됨
-  | "failed" // 어느 단계 실패 → 롤백됨(있다면) — 재시작 X
+  | "failed" // 어느 단계 실패 → 바꾼 뒤면 되돌리기 시도(결과는 `rollback`) — 재시작 X
   | "busy" // 동시 가드 — 이번 요청은 시작하지 않았다(사유 `reason`)
   | "unconfirmed"; // Windows 위임 — 업데이트 프로세스에 넘겼지만 시작을 확인하지 못했다(결과는 그 프로세스의 알림이 잇는다 — §15)
 
@@ -250,8 +250,8 @@ export interface SelfUpdateResult {
   /** pull 로 바뀐 파일 수(요약용). */
   changedFiles?: number;
   ranNpmInstall?: boolean;
-  /** failed 시 reset --hard 수행 여부. */
-  rolledBack?: boolean;
+  /** failed 뒤 되돌리기의 실제 결과 — 없으면 되돌리기를 시도하지 않은 실패다. */
+  rollback?: SelfUpdateRollback;
   /** 실패 단계 redact 된 메시지. */
   error?: string;
   /** updating 시 = restartDelayMs. */
@@ -259,6 +259,27 @@ export interface SelfUpdateResult {
   /** busy 의 사유 — 문구 함수(`selfUpdateBusyText`)가 고른다. 없으면 프로세스 안 잠금(종전). */
   reason?: SelfUpdateBusyReason;
 }
+
+/**
+ * 실패 뒤 되돌리기가 **실제로 어디까지 됐나** (2026-12-13). 종전 `rolledBack: boolean` 은 코드만 되돌리고 의존성 재설치가 실패해도 참이었고,
+ *  거짓은 «되돌리기를 안 했다» 와 «못 했다» 를 «데몬은 그대로 정상 동작합니다» 한 문장으로 덮었다.
+ *  restored = 코드(+바뀌었으면 의존성 — 네이티브 모듈까지 열어 확인)를 이전 판으로 · deps-failed = 코드는 되돌렸지만 의존성 재설치·확인 실패 ·
+ *  build-failed = 코드는 되돌렸지만 교체 중 옮긴 이전 실행 빌드(dist)를 제자리에 못 돌림 · code-failed = 코드를 되돌리지 못함(상태 확인·reset 실패) ·
+ *  skipped = 추적 파일의 미커밋 변경을 지우지 않으려고 되돌리지 않음 · not-attempted = pull·설치·빌드를 시작한 뒤 멈췄는데 되돌리기를 시도하지 않음
+ *  (새 커밋을 받았는지는 경로마다 다르다 — 단정하지 않는다).
+ *  필드가 없으면 아무것도 바꾸기 전에 멈춘 실패다.
+ */
+export type SelfUpdateRollback = "restored" | "deps-failed" | "build-failed" | "code-failed" | "skipped" | "not-attempted";
+
+/** 되돌리기 결과 → 실패 안내의 상태 문장 키(한 곳). `Record` 라 결과 종류를 늘리면 여기서 컴파일이 막힌다. */
+const ROLLBACK_STATE_KEY: Record<SelfUpdateRollback, string> = {
+  restored: "srv.update.state.rolledBack",
+  "deps-failed": "srv.update.state.depsNotRestored",
+  "build-failed": "srv.update.state.buildNotRestored",
+  "code-failed": "srv.update.state.codeNotRestored",
+  skipped: "srv.update.state.rollbackSkipped",
+  "not-attempted": "srv.update.state.notRolledBack",
+};
 
 /**
  * busy 사유 (2026-11-27 §15) — running = 다른 업데이트가 실행 중 · results = 이 데몬이 직전 업데이트 결과를 아직 처리 중 ·
@@ -321,8 +342,9 @@ export const formatSelfUpdateResult = (r: SelfUpdateResult): string => {
     const deps = r.ranNpmInstall === true ? translate("srv.update.depsUpdated") : "";
     return `${translate("srv.update.applied", { span, files, deps })}\n${restartNotice(r)}`;
   }
-  // failed — 의존성 설치·빌드 실패 시 자동 롤백·데몬 생존을 명시(먹통 아님).
-  const state = translate(r.rolledBack === true ? "srv.update.state.rolledBack" : "srv.update.state.running");
+  // failed — 되돌리기의 실제 결과대로 말한다. 시도하지 않은 실패(손대기 전에 멈춤)만 «그대로 정상 동작» 이고,
+  //  되돌리기가 끝나지 못했으면 어느 단계에서 멈췄는지와 복구 방법을 말한다 — 살아 있는 프로세스만 보고 정상이라 하지 않는다.
+  const state = translate(r.rollback !== undefined ? ROLLBACK_STATE_KEY[r.rollback] : "srv.update.state.running");
   return r.error !== undefined && r.error !== ""
     ? translate("srv.update.failedWithCause", { state, error: r.error })
     : translate("srv.update.failed", { state });
@@ -484,7 +506,7 @@ const isBuiltRuntime = (): boolean =>
  */
 const rebuildBuiltDist = async (
   cwd: string,
-): Promise<{ ok: true } | { ok: false; error: string }> => {
+): Promise<{ ok: true } | { ok: false; error: string; previousBuildLost?: true }> => {
   const stamp = `${process.pid}-${Date.now()}`;
   const staging = path.join(cwd, `.dist-staging-${stamp}`);
   const distDir = path.join(cwd, "dist");
@@ -566,17 +588,29 @@ const rebuildBuiltDist = async (
       await fs.rename(staging, distDir);
     } catch (e) {
       // 교체 중 실패 — 옛 dist 복원 시도 후 스테이징 폐기(도는 데몬 무손상 유지).
-      if (distMovedOut && !existsSync(distDir)) {
-        try {
-          await fs.rename(backup, distDir);
-        } catch {
-          /* 복원 실패 — 그대로 보고(드문 경계) */
+      //  ★복원도 실패하면 실행 자리에 이전 빌드가 없다 — «옛 빌드 유지» 가 아니므로 호출부에 알린다(백업은 `backup` 에 남는다).
+      //  자리에 다른 dist 가 생겼으면(그 사이 다른 빌드) 덮지 않는다 — 그것도 이전 빌드가 돌아온 게 아니다.
+      let previousBuildLost = false;
+      if (distMovedOut) {
+        if (existsSync(distDir)) {
+          previousBuildLost = true;
+          console.error(`self-update: 실행 자리(dist)에 다른 빌드가 생겨 이전 dist 를 되돌리지 않았습니다. 백업: ${backup}`);
+        } else {
+          try {
+            await fs.rename(backup, distDir);
+          } catch (re) {
+            previousBuildLost = true;
+            console.error(
+              `self-update: 이전 dist 복원 실패 — 실행 자리(dist)에 빌드가 없습니다. 백업: ${backup} (${re instanceof Error ? re.message : String(re)})`,
+            );
+          }
         }
       }
       await rmrf(staging);
       return {
         ok: false,
         error: translate("srv.update.err.swap", { error: e instanceof Error ? e.message : String(e) }),
+        ...(previousBuildLost ? { previousBuildLost: true as const } : {}),
       };
     }
 
@@ -861,9 +895,11 @@ export const runSelfUpdate = async (
     try {
       newSha = await headSha(cwd);
     } catch (e) {
+      // pull 은 이미 성공했다 — 코드가 바뀌었는지 모르는 채 되돌리지 않았다(«손대기 전» 이 아니다).
       return {
         status: "failed",
         from: reportFrom,
+        rollback: "not-attempted",
         error: redactSecrets(e instanceof Error ? e.message : String(e)),
       };
     }
@@ -982,6 +1018,7 @@ export const runSelfUpdate = async (
           return {
             status: "failed",
             from: reportFrom,
+            rollback: "not-attempted", // pull 뒤 — 받은 코드를 되돌리지 않았다
             error: redactSecrets(translate("srv.update.err.handoff", { error: (spawnFailed as Error | null)?.message ?? "spawn error" })),
           };
         }
@@ -1019,6 +1056,7 @@ export const runSelfUpdate = async (
         return {
           status: "failed",
           from: reportFrom,
+          rollback: "not-attempted", // pull 뒤 — 받은 코드를 되돌리지 않았다
           error: redactSecrets(
             translate("srv.update.err.handoff", { error: e instanceof Error ? e.message : String(e) }),
           ),
@@ -1026,10 +1064,12 @@ export const runSelfUpdate = async (
       }
     }
 
-    // 롤백 헬퍼 — reset --hard <prev> + (deps 바뀌었으면) npm install 재실행.
-    // 현재 도는 데몬은 손대지 않으므로 롤백 후에도 계속 산다(재시작 X). 롤백 자체 실패도
-    // throw 0 — best-effort 로 정직 보고(rolledBack 플래그가 성공 여부 반영).
-    const rollback = async (): Promise<boolean> => {
+    // 네이티브 모듈을 실제로 열어 본다 — 설치 직후와 되돌리기 재설치 뒤가 같은 확인을 쓴다.
+    const checkNative = () => run(process.execPath, [path.join(cwd, "bin", "check-native.cjs")], cwd, { shell: false });
+
+    // 롤백 헬퍼 — reset --keep <prev> + (deps 바뀌었으면) npm install 재실행.
+    // 현재 도는 데몬은 손대지 않는다(재시작 X). 롤백 자체 실패도 throw 0 — 어디까지 됐는지를 돌려준다(`SelfUpdateRollback`).
+    const rollback = async (): Promise<SelfUpdateRollback> => {
       try {
         // ★미커밋 작업물을 지우지 않는다 (2026-07-31 검토, 재현됨).
         //  `git pull --ff-only`(위)는 **업데이트가 건드리지 않은 파일의 dirty 상태와
@@ -1051,31 +1091,44 @@ export const runSelfUpdate = async (
               `\`git reset --hard\` 는 그걸 지웁니다. 코드는 ${prevSha.slice(0, 8)} 이 아니라 ` +
               `업데이트된 상태로 남아 있으니, 직접 확인 후 필요하면 되돌리세요.`,
           );
-          return false;
+          return "skipped";
         }
         await run("git", ["reset", "--keep", prevSha], cwd);
         if (depsChanged) {
-          // deps 도 prev 상태로 되돌림 — 게이트 실패가 새 deps 였을 수도.
-          await run("npm", ["install", "--no-audit", "--no-fund", "--include=dev", "--ignore-scripts=false"], cwd, {
+          // deps 도 prev 상태로 되돌림 — 게이트 실패가 새 deps 였을 수도. ★실패하면 «되돌림» 이 아니다 — 코드만 이전 판이고
+          //  node_modules 는 새 판·반쯤 깔린 상태일 수 있어 다음 시작이 죽을 수 있다(2026-12-13: 종전엔 로그만 남기고 성공으로 보고).
+          const depsRestored = await run("npm", ["install", "--no-audit", "--no-fund", "--include=dev", "--ignore-scripts=false"], cwd, {
             shell: isWindows,
-          }).catch(
+          }).then(
+            () => true,
             (e) => {
               console.error(
                 `self-update: 롤백 중 npm install 실패(작업트리는 reset 됨): ${
                   e instanceof Error ? e.message : String(e)
                 }`,
               );
+              return false;
             },
           );
+          if (!depsRestored) return "deps-failed";
+          // 설치 성공 ≠ 사용 가능 — 정상 설치 블록과 같은 확인(네이티브 모듈을 실제로 연다). 열리지 않으면 복원이 아니다.
+          const loads = await checkNative().then(
+            () => true,
+            (e) => {
+              console.error(`self-update: 롤백 뒤 네이티브 모듈 확인 실패: ${e instanceof Error ? e.message : String(e)}`);
+              return false;
+            },
+          );
+          if (!loads) return "deps-failed";
         }
-        return true;
+        return "restored";
       } catch (e) {
         console.error(
           `self-update: 롤백(reset --hard ${prevSha}) 실패: ${
             e instanceof Error ? e.message : String(e)
           }`,
         );
-        return false;
+        return "code-failed";
       }
     };
 
@@ -1094,25 +1147,21 @@ export const runSelfUpdate = async (
         // ★설치 성공 ≠ 사용 가능. 열어보고, 안 되면 한 번 자가 복구하고, 그래도 안 되면
         //  **롤백**한다(옛 버전은 최소한 돌고 있었다). 종료코드만 보면 이 상태를 통과시킨다.
         try {
-          await run(process.execPath, [path.join(cwd, "bin", "check-native.cjs")], cwd, {
-            shell: false,
-          });
+          await checkNative();
         } catch {
           try {
             await run("npm", ["rebuild", "better-sqlite3", "--ignore-scripts=false"], cwd, {
               shell: isWindows,
             });
-            await run(process.execPath, [path.join(cwd, "bin", "check-native.cjs")], cwd, {
-              shell: false,
-            });
+            await checkNative();
           } catch (e2) {
-            const rolledBack = await rollback();
+            const rolled = await rollback();
             return {
               status: "failed",
               from: reportFrom,
               to: newSha,
               changedFiles: changed.length,
-              rolledBack,
+              rollback: rolled,
               error: redactSecrets(
                 translate("srv.update.err.nativeModule", { error: e2 instanceof Error ? e2.message : String(e2) }),
               ),
@@ -1121,13 +1170,13 @@ export const runSelfUpdate = async (
         }
         ranNpmInstall = true;
       } catch (e) {
-        const rolledBack = await rollback();
+        const rolled = await rollback();
         return {
           status: "failed",
           from: reportFrom,
           to: newSha,
           changedFiles: changed.length,
-          rolledBack,
+          rollback: rolled,
           error: redactSecrets(
             translate("srv.update.err.npmInstall", { error: e instanceof Error ? e.message : String(e) }),
           ),
@@ -1166,16 +1215,18 @@ export const runSelfUpdate = async (
     if (isBuiltRuntime()) {
       const rebuild = await rebuildBuiltDist(cwd);
       if (!rebuild.ok) {
-        const rolledBack = await rollback();
+        const rolled = await rollback();
+        // 교체 중 이전 빌드까지 잃었으면 코드·의존성을 되돌렸어도 복원이 아니고, 원인 문구도 «옛 빌드 유지» 가 아니다.
+        const lost = rebuild.previousBuildLost === true;
         return {
           status: "failed",
           from: reportFrom,
           to: newSha,
           changedFiles: changed.length,
           ranNpmInstall,
-          rolledBack,
+          rollback: lost && rolled === "restored" ? "build-failed" : rolled,
           error: redactSecrets(
-            translate("srv.update.err.rebuild", { error: rebuild.error }),
+            translate(lost ? "srv.update.err.rebuildBuildLost" : "srv.update.err.rebuild", { error: rebuild.error }),
           ),
         };
       }
@@ -1283,6 +1334,7 @@ export const runSelfUpdate = async (
         to: newSha,
         changedFiles: changed.length,
         ranNpmInstall,
+        rollback: "not-attempted", // 설치·빌드는 끝났고 되돌리지 않았다 — «그대로 정상» 이 아니다
         error: redactSecrets(
           translate("srv.update.err.scheduleRestart", { error: e instanceof Error ? e.message : String(e) }),
         ),

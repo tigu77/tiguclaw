@@ -123,13 +123,20 @@ export const check: RegressionCheck = {
     const repoRoot2 = pathMod.resolve(pathMod.dirname(f2u(import.meta.url)), "../../..");
     const rd = (rel: string): string => readFileSync(pathMod.join(repoRoot2, rel), "utf8");
     const tool = rd("src/core/llm-runtime/capabilities/update-self-mcp.ts");
-    out.push(
-      assert(
-        "★업데이트 실패는 호출자에게 실패로 반환된다(성공으로 위장 0)",
-        /업데이트 실패:/.test(tool),
-        /업데이트 실패:/.test(tool) ? "실패 반환 확인" : "★실패가 조용히 성공처럼 나간다",
-      ),
-    );
+    // 2026-12-13: 도구가 슬래시와 같은 렌더(`formatSelfUpdateResult`)를 쓰므로 소스 글자 대신 **렌더 결과**를 잰다.
+    {
+      const { renderResult } = await import("../../core/llm-runtime/capabilities/update-self-mcp.js");
+      const { translate } = await import("../../core/i18n.js");
+      const got = renderResult({ status: "failed", error: "boom" });
+      const want = translate("srv.update.failedWithCause", { state: translate("srv.update.state.running"), error: "boom" });
+      out.push(
+        assert(
+          "★업데이트 실패는 호출자에게 실패로 반환된다(성공으로 위장 0)",
+          got === want,
+          got === want ? "실패 반환 확인" : `★실패가 실패 문구로 나가지 않는다: ${got}`,
+        ),
+      );
+    }
     // ★성공 안내가 **하지 않은 검사를 했다고** 말하지 않는다 (2026-09-29 정태님: «유저한테 굳이 안 알려도»).
     //  typecheck 는 2026-07-02 부터 조언(막지 않음)이라 «typecheck 게이트 통과» 는 실패·미실행 때도 찍히는 거짓이었다.
     {

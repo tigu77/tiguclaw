@@ -155,13 +155,13 @@ A few notes:
   - **Windows** → a scheduled task (**no admin needed**; starts at logon, runs hidden). If the daemon dies, a supervisor brings it back right away, and if the supervisor dies too the task restarts it within a minute. On machines where policy blocks scheduled tasks (some work PCs), it registers in the Startup folder instead — the supervisor still restarts a crashed daemon, but if the supervisor itself dies nothing restarts it until your next logon.
   - The management commands above are the same on all three.
 - **Lifecycle always works, even if deps break** — install / uninstall / restart / stop / start / **update** run on plain Node (no build step, no `tsx`), so you can stop, remove, or **repair with `tiguclaw update`** even when `node_modules` is broken or missing.
-- **If something is broken, `tiguclaw update` is the one command.** It stops the daemon, runs `npm ci`, rebuilds, and starts again — rolling back if any step fails. ★Don't run `npm ci` yourself: while the daemon is running it holds the native module file (`EPERM`), so the install silently leaves you without it. That's how a working setup gets broken. Stopping first is exactly why `update` exists.
+- **If something is broken, `tiguclaw update` is the one command.** It stops the daemon, runs `npm ci`, rebuilds, and starts again — if the install or build fails, it tries to roll back and tells you the result (rolled back, or needs checking). ★Don't run `npm ci` yourself: while the daemon is running it holds the native module file (`EPERM`), so the install silently leaves you without it. That's how a working setup gets broken. Stopping first is exactly why `update` exists.
 
 ### Updating
 
-Just **ask it** — "update yourself" (or send `/update`). It pulls the latest code, restarts, and pings you when it's back. Your memory, sessions, and settings carry over — updates only touch the code, never your data. If an update can't produce runnable code, it rolls back and keeps running the previous version (you're never left with a dead daemon).
+Just **ask it** — "update yourself" (or send `/update`). It pulls the latest code, restarts, and pings you when it's back. Your memory, sessions, and settings carry over — updates only touch the code, never your data. If the new code won't install or build, it tries to roll back to the previous version. If the rollback doesn't complete (for example, reinstalling dependencies fails), it tells you which step it couldn't restore and how to recover (`tiguclaw update` in a terminal) — the daemon may fail to start in that state. If the new version is installed but doesn't come up after the restart, it does not switch back to the previous version automatically — check `tiguclaw logs` for the cause.
 
-Prefer the terminal? Run **`tiguclaw update`** — it does the same thing (stop → pull → `npm ci` → rebuild → start, rolling back on failure), and it still works when the daemon won't even boot.
+Prefer the terminal? Run **`tiguclaw update`** — it does the same thing (stop → pull → `npm ci` → rebuild → start, trying to roll back if the install or build fails), and it still works when the daemon won't even boot.
 
 ★Don't run `git pull` or `npm ci` by hand. Miss one step — especially `npm ci` without stopping first — and the native module won't install, leaving the daemon unable to start. `update` knows the order.
 

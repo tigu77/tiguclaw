@@ -190,7 +190,8 @@ Still stuck? Open an
 Eight things. Everything else is in [the full feature list](docs/features.en.md).
 
 1. **Always on** — runs as a background service, restarts itself when it dies, and updates itself when
-   you ask ("update yourself" or `/update`), rolling back if the new code won't build.
+   you ask ("update yourself" or `/update`). If the new code won't install or build, it tries to roll back —
+   and if the rollback doesn't complete, it tells you which step failed and how to recover.
 2. **Same assistant wherever you come in** — Telegram, CLI, HTTP, web dashboard. One identity, shared
    memory. Start on your phone, finish at your desk.
 3. **One conversation per thing you're doing** — a session is a thread, not a window. Keep them in

@@ -5,9 +5,9 @@
        * ★종전엔 개수 10개·파일당 10MiB 가 이 줄에 상수로 박혀 있었다. 서버 상한을
        *  20MB 로 올렸을 때 이 줄이 안 따라와, 화면이 10MB 초과를 **보내기도 전에** 거절했다.
        *  같은 계약이 네 곳(서버·텔레그램·여기·문구)에 살면 두 곳만 올라가는 일이 생긴다.
-       * ★못 받으면 `null` 로 남긴다 = **미리 막지 않는다.** 그 경우 초과분은 올라가서
-       *  서버가 거절하고, 그 문장이 채팅에 그대로 뜬다(`sendChatMessage` 의 `!r.ok` 경로).
-       *  느리지만 **정직하다** — 모를 때 막는 것이 이번 사고의 형상이었다.
+       * ★못 받으면 `null` 로 남긴다 = 고를 때는 **미리 막지 않는다**(모를 때 막는 것이 이번 사고의 형상이었다).
+       *  ★단 보낼 때는 다르다(2026-12-13) — 첨부가 있으면 업로드가 시작되므로 한도를 다시 묻고, 그래도 모르면 보내지 않는다
+       *   (글·첨부는 입력창에 그대로 — 아래 submit 의 재검사).
        */
       let attachLimits = null;
       let attachLimitsInFlight = null;
@@ -158,6 +158,9 @@
         const lim = queueAttachLimits(attachLimits);
         let added = 0;
         for (const f of files) {
+          // ★빈 파일은 이 파일만 알리고 뺀다(2026-12-13 ③) — 서버 업로드 생성은 0바이트를 400 으로 거절해 메시지 전체가 실패·복원을 되풀이했다.
+          //  종전 inline 경로도 빈 파일은 건너뛰었다(`attachments.ts`). 다른 첨부와 글은 그대로 간다.
+          if (f.size === 0) { showToast(i18n("chat.attach.empty", { name: f.name || "file" }), "warn"); continue; }
           const queuedBytes = pendingAttachments.reduce((n, a) => n + (a.bytes || 0), 0);
           const why = attachRejection(pendingAttachments.length, queuedBytes, f.size, lim);
           if (why === "count") { showToast(i18n("chat.attach.max", { n: lim.count }), "warn"); break; }
@@ -215,15 +218,42 @@
         });
       }
 
+      // 보내기 전에 첨부 묶음 전체를 다시 본다(①) — 막혔으면 이유를 알리고 `true`(입력창·첨부는 그대로 둔다 — 요청 0).
+      const blockedBySendCheck = (why) => {
+        if (!why) return false;
+        if (why.why === "unknown") showToast(i18n("chat.attach.limitsUnknown"), "warn");
+        else if (why.why === "count") showToast(i18n("chat.attach.sendTooMany", { n: why.limit }), "warn");
+        else showToast(i18n("chat.attach.sendOverLimit", { name: why.name, limit: fmtBytes(why.limit) }), "warn");
+        return true;
+      };
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
-        const text = input.value.trim();
+        let text = input.value.trim();
         if (text.length === 0 && pendingAttachments.length === 0) return;
         // ★**보낸 방을 지금 떠 둔다** (2026-09-15, 레드팀 O4). 복원 분기가 `activeThreadKey`
         //  를 «그때» 다시 읽으면, 보내는 사이 탭을 옮겼을 때 **A 의 글이 B 의 입력창에
         //  꽂히고 B 의 draft 로 저장된다** — 그대로 B 에 보낼 수도 있다. 컴포저는 탭이
         //  공유하고 draft 는 스레드별이라 생기는 어긋남이다.
         const sentFrom = activeThreadKey;
+        // ★입력창을 비우기 **전에** 첨부 묶음을 서버 한도로 다시 본다(2026-12-13 ①). 실패 복원이 넘친 채로 되돌린 묶음(예: 10개 + 새 1개)이
+        //  그대로 올라가 생성 11회 뒤 거절·미회수가 됐다. 한도를 모르면(`null`) 통과로 읽지 않는다 — 기존 조회를 한 번 더 기다리고,
+        //  그래도 모르거나 넘치면 보내지 않는다(요청 0 · 글·첨부는 입력창에 그대로).
+        // ★한도를 다시 묻는 동안에도 누른 순서를 지킨다(③) — 같은 방의 줄 자리를 지금 잡고(그 사이 누른 선택지 답·글은 이 뒤에 선다),
+        //  보내지 않고 끝나면 자리를 푼다. 보내면 그 자리를 `sendChatMessage` 에 넘긴다.
+        let reservedLane = null;
+        if (pendingAttachments.length > 0) {
+          let why = queueRejection(pendingAttachments, queueAttachLimits(attachLimits));
+          if (why && why.why === "unknown") {
+            reservedLane = enterOrderLane(sentFrom);
+            await ensureAttachLimits();
+            // 기다리는 사이 탭을 옮겼으면 보내지 않는다 — 입력창은 이미 다른 방의 것이다(이 방의 글·첨부는 탭 전환이 그 방 draft 로 저장했다).
+            if (activeThreadKey !== sentFrom) { reservedLane.done(); return; }
+            text = input.value.trim(); // 기다리는 사이 고쳤거나 다른 전송이 먼저 비웠을 수 있다 — 지금 입력창이 보낼 것이다.
+            if (text.length === 0 && pendingAttachments.length === 0) { reservedLane.done(); return; }
+            why = pendingAttachments.length > 0 ? queueRejection(pendingAttachments, queueAttachLimits(attachLimits)) : null;
+          }
+          if (blockedBySendCheck(why)) { if (reservedLane) reservedLane.done(); return; }
+        }
         // 큐 스냅샷 후 즉시 비움(전송 중 사용자가 새 첨부 추가 가능 — 다음 메시지로).
         const atts = pendingAttachments;
         pendingAttachments = [];
@@ -246,13 +276,14 @@
         // 공용 전송 — "작업 중…" 표시 + 긴 턴 가짜 timeout 방지(답은 SSE). 비차단: 매니저
         // 발사 등을 기다리며 입력을 막지 않는다(전송 버튼 상시 활성 — 이어서 말 걸 수 있게).
         repaintComposer(); // 입력창을 비웠다 — 턴이 돌기 시작하면 이 버튼이 정지가 된다.
-        // ★한도를 모르면 **전송 시작 때** 다시 묻는다(2026-12-12 — 고르는 때는 요청 0). 모를 때 다시 묻는 2026-09-15 목적은 여기서 지킨다.
-        //  ★기다리지 않는다(R1 결함 1) — 여기서 `await` 하면 그 사이 탭을 옮겼을 때 `sendChatMessage` 가 **옮긴 방**을
-        //   보낼 방으로 읽는다(복원만 `sentFrom`). 한도는 이 전송에 필요 없다(판정은 서버, 미리 거절은 고를 때 끝났다).
-        if (atts.length > 0) void ensureAttachLimits();
+        // (한도는 위 재검사에서 이미 확인했다 — 모르면 다시 묻고 기다리되, 그 사이 탭을 옮겼으면 보내지 않는다(R1 결함 1의 그 위험).)
         // ★보낸 첨부의 미리보기 주소는 이제 **상관 id 표**가 소유한다(util.js) — 큐 항목·DOM 이 아니라.
         let sentCid = "";
-        const sent = await sendChatMessage(text, atts, reply, undefined, atts.length > 0 ? { onCorrelation: (c) => { sentCid = c; registerSentObjectUrls(c, atts); } } : undefined);
+        const sendOpts = {
+          ...(atts.length > 0 ? { onCorrelation: (c) => { sentCid = c; registerSentObjectUrls(c, atts); } } : {}),
+          ...(reservedLane ? { lane: reservedLane } : {}),
+        };
+        const sent = await sendChatMessage(text, atts, reply, undefined, Object.keys(sendOpts).length > 0 ? sendOpts : undefined);
         // 이 전송의 결과가 정해졌다 — 되돌리면 소유를 큐 항목으로 옮기고(폐기 안 함), 아니면 폐기한다(낙관 버블 DOM 유무와 무관, 멱등).
         if (sentCid) releaseSentObjectUrls(sentCid, { restore: !!(sent && sent.restore === true) });
         // ★**못 보냈으면 첨부를 되돌린다** (2026-09-15 아스트라 지적). 큐를 전송 전에 비우는

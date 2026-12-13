@@ -306,7 +306,11 @@
         // 턴 시작 «이 모델 · 이 강도» — 채팅 카드와 잡 카드가 turn_done 전에도 같은 값을 보인다(2026-09-30).
         if (ev.type === "llm.turn_meta") {
           const tk = ev.payload && ev.payload.threadKey;
-          if (typeof tk === "string") { setTurnMeta(tk, ev.payload); handleJobTurnMeta(ev.payload); }
+          if (typeof tk === "string") {
+            setTurnMeta(tk, ev.payload); handleJobTurnMeta(ev.payload);
+            // 턴이 시작됐다(끼워넣기를 받을 수 있다) — 그 대화에서 앞 첨부 메시지를 기다리던 뒤 메시지를 놓는다(2026-12-13 순서 — `reply.js`).
+            if (typeof noteTurnStarted === "function") noteTurnStarted(tk);
+          }
           return;
         }
         // 진행 표시 종료(모든 채널) — 턴 종료 신호는 렌더를 막지 않고(return 안 함) 표시만 해제.
@@ -381,6 +385,8 @@
             // active 일 때만 승격(pendingQueued 는 전환 시 비워짐).
             // ★시작 = 취소 불가 경계 — 그 상관 id 의 선택지 카드 되살림은 이제 쓸 일이 없다(2026-10-28 A2).
             const inCid = ev.payload && ev.payload.correlationId;
+            // ★접수 = 같은 대화에서 그 뒤에 보낸 메시지를 놓아도 된다(2026-12-13 순서 — `reply.js` `enterOrderLane`). 활성 탭 판정보다 먼저.
+            if (inCid && typeof noteMessageAccepted === "function") noteMessageAccepted(inCid);
             if (inCid && typeof forgetPromptCardReopener === "function") forgetPromptCardReopener(inCid);
             // ★그 상관 id 의 첨부 미리보기 주소 정리(2026-12-12 대용량 첨부 §2-4 ②) — **활성 탭 판정보다 먼저**(탭을 옮겨 DOM 이 없어도 정리된다).
             //  낙관 버블이 아직 있으면 먼저 카드를 서버 주소(echo 의 rel)로 바꾼 뒤 폐기한다 — 새로고침 없이도 열린다. 멱등.
@@ -399,7 +405,8 @@
               //  ✕ 가 사라지고 실제 답은 계속 기다린다(GPT 0f P2). 아래 폴백은 답 큐 없는 버블(직접 친 글·평소 카드)만 — 종전 그대로.
               if (pi === -1 && inCid) pi = pendingQueued.findIndex((p) => !p.queueKey && p.cid && p.cid === inCid);
               // 글 폴백은 첨부 없는 버블만 — 첨부만 있는 두 전송은 글이 둘 다 빈 값이라 남의 카드를 승격(주소 교체·폐기)할 수 있다(2026-12-12).
-              if (pi === -1) pi = pendingQueued.findIndex((p) => !p.queueKey && !p.hasAtt && p.text === inText);
+              // 아직 보내지 않은 버블(`local` — 업로드 중·앞 메시지 대기)도 제외 — 다른 곳에서 보낸 같은 글이 그 버블을 끌어가면 이 메시지는 나중에 따로 간다(2026-12-13).
+              if (pi === -1) pi = pendingQueued.findIndex((p) => !p.queueKey && !p.hasAtt && !p.local && p.text === inText);
               if (pi !== -1) {
                 const { el } = pendingQueued.splice(pi, 1)[0];
                 el.classList.remove("queued");

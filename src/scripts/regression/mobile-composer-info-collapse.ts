@@ -463,8 +463,9 @@ export const check: RegressionCheck = {
     fill(0, 1);
     await d.addFile("big.txt", 200); // 파일당 상한 100
     const dSize = { ...d.st(), n: d.b.dash.run("pendingAttachments.length") as number };
-    fill(1, 140);
-    await d.addFile("total.txt", 20); // 총량 상한 150
+    // ★남은 하나는 파일당 상한(100) 안 — 이 뒤 전송이 보낼 때의 재검사(2026-12-13 ①)를 지나 실제로 413 까지 가야 복원 갈래가 돈다.
+    fill(1, 90);
+    await d.addFile("total.txt", 70); // 총량 상한 150
     const dTotal = { ...d.st(), n: d.b.dash.run("pendingAttachments.length") as number };
     // 전송 실패 복원 — 진짜 폼 제출 처리기 → 서버의 명시적 거절(413) → `restoreAttachments` 로 칩이 돌아온다. 새 사용자 선택이 아니다.
     d.b.server.messagesStatus = 413;

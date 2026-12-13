@@ -322,6 +322,32 @@
       };
 
       /**
+       * **보낼 첨부 묶음 전체를 다시 본다** — 순수 (2026-12-13 v0.91.0 후보 ①).
+       *
+       * ★실패 복원은 상한을 넘친 채로 둔다(`restoreAttachments` — 지우지 않는다). 그래서 «다음 전송에서 막는다» 가 실제로 돌아야 하는데,
+       *  판정이 고를 때(`addFiles`)에만 있어 넘친 묶음이 그대로 올라갔다. 판정은 새로 만들지 않는다 — 고를 때와 같은 `attachRejection` 을
+       *  큐 순서대로 하나씩 더해 가며 부른다(개수·개별 크기·합계).
+       * ★`limits` 가 `null`(모름)이면 **통과가 아니라 «모른다»** 다 — `{ why: "unknown" }`. 이 묶음은 업로드가 시작되므로, 고를 때의
+       *  «모르면 막지 않는다» 와 달리 확인한 뒤에만 보낸다(호출부가 한도를 다시 묻고, 그래도 모르면 초안·첨부를 둔다).
+       * @returns `null`(통과) · `{ why: "count"|"size"|"total"|"unknown", name, limit }`
+       */
+      const queueRejection = (atts, limits) => {
+        if (!limits) return { why: "unknown", name: "", limit: 0 };
+        let bytes = 0;
+        for (let k = 0; k < atts.length; k += 1) {
+          const a = atts[k] || {};
+          const size = Number(a.bytes) || 0;
+          const why = attachRejection(k, bytes, size, limits);
+          if (why !== null) {
+            const limit = why === "count" ? Number(limits.count) : why === "size" ? Number(limits.fileBytes) : Number(limits.totalBytes);
+            return { why, name: String(a.filename || ""), limit };
+          }
+          bytes += size;
+        }
+        return null;
+      };
+
+      /**
        * 시간 표기 두 축 — **답하는 질문이 다르다.** (2026-08-21)
        *
        *  - `fmtAgo(ts)`   "언제 일어났나"  → `방금` · `3분 전` · `2시간 전` · `3일 전`

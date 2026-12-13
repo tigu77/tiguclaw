@@ -358,9 +358,10 @@ export const check: RegressionCheck = {
         "★상한을 모르면 **다시 묻는다** — 부팅 한 번 실패로 안내가 영영 죽지 않는다(중복 요청은 안 만든다)",
         /const ensureAttachLimits = \(\)/.test(sendCode) &&
           /attachLimitsInFlight/.test(sendCode) &&
-          // 전송 시작 때 다시 묻는다(2026-12-12 — 고를 때는 요청 0). 기다리지는 않는다(기다리면 그 사이 탭 전환이 보낼 방을 바꾼다 — GPT R1 결함 1).
-          /if \(atts\.length > 0\) void ensureAttachLimits\(\)/.test(sendCode),
-        `재조회 함수 ${/const ensureAttachLimits = \(\)/.test(sendCode)} · 중복방지 ${/attachLimitsInFlight/.test(sendCode)} · 전송 시작 때 재조회 ${/if \(atts\.length > 0\) void ensureAttachLimits\(\)/.test(sendCode)}`,
+          // 전송 때 모르면 다시 묻고 기다린다(2026-12-13 ① — 첨부가 있으면 업로드가 시작되므로 «모름» 을 통과로 읽지 않는다).
+          //  기다린 사이 탭을 옮겼으면 보내지 않는다(GPT R1 결함 1 — 그 사이 탭 전환이 보낼 방을 바꾸는 위험). 동작은 dashboard-upload-composer ⑨ 가 실행으로 잰다.
+          /await ensureAttachLimits\(\);[\s\S]{0,400}?if \(activeThreadKey !== sentFrom\) \{ reservedLane\.done\(\); return; \}/.test(sendCode),
+        `재조회 함수 ${/const ensureAttachLimits = \(\)/.test(sendCode)} · 중복방지 ${/attachLimitsInFlight/.test(sendCode)} · 전송 때 재조회·탭 확인 ${/await ensureAttachLimits\(\);[\s\S]{0,400}?if \(activeThreadKey !== sentFrom\) \{ reservedLane\.done\(\); return; \}/.test(sendCode)}`,
       ),
       assert(
         // ★경과 시간이 «수락 여부» 를 뒤집으면 안 된다 (회사 아스트라 P2). 느린 업로드 뒤
@@ -423,7 +424,8 @@ export const check: RegressionCheck = {
         (() => {
           const at = reply.indexOf("} catch (err) {");
           if (at < 0) return false;
-          const block = reply.slice(at, at + 700);
+          // 창 1100자 — catch 블록의 10초 분기까지(2026-12-13 순서·접기 줄이 늘어 700자가 그 분기 앞에서 끊겼다).
+          const block = reply.slice(at, at + 1100);
           const m = /if \(Date\.now\(\) - t0 < 10000\) \{[\s\S]*?\n\s{10}\}/.exec(block);
           if (m === null) return false;
           const tail = block.slice(m.index + m[0].length, m.index + m[0].length + 300);
@@ -434,7 +436,7 @@ export const check: RegressionCheck = {
         })(),
         `단절: 즉시=실패보고 · 지연=보고안함 ${(() => {
           const at = reply.indexOf("} catch (err) {");
-          const block = at < 0 ? "" : reply.slice(at, at + 700);
+          const block = at < 0 ? "" : reply.slice(at, at + 1100);
           const m = /if \(Date\.now\(\) - t0 < 10000\) \{[\s\S]*?\n\s{10}\}/.exec(block);
           const tail = m === null ? "" : block.slice(m.index + m[0].length, m.index + m[0].length + 300);
           return `(즉시 ${m !== null && /return \{ ok: false[,}]/.test(m[0])} / 지연 ${/return \{ ok: false[,}]/.test(tail)})`;
@@ -496,12 +498,12 @@ export const check: RegressionCheck = {
       ),
       assert(
         "화면이 그 판정을 **쓴다**(인라인 조건으로 다시 짜지 않는다)",
-        /sendRejectionAction\(Date\.now\(\) - t0, r\.status, data(, busy)?\)/.test(replyCode) &&
+        /sendRejectionAction\(Date\.now\(\) - t0, r\.status, data(, busyAtPost)?\)/.test(replyCode) &&
           /act\.tellUser/.test(replyCode) &&
           // ★상태 코드를 화면에서 **다시** 해석하지 않는다 — 판정은 순수 함수 한 곳이다.
           //  여기에 `r.status === 504` 같은 게 생기면 권위가 둘이 되어 갈린다.
           !/r\.status\s*[=!]==?\s*\d/.test(replyCode),
-        `호출 ${/sendRejectionAction\(Date\.now\(\) - t0, r\.status, data(, busy)?\)/.test(replyCode)} · 사용 ${/act\.tellUser/.test(replyCode)} · 재해석 ${/r\.status\s*[=!]==?\s*\d/.test(replyCode)}`,
+        `호출 ${/sendRejectionAction\(Date\.now\(\) - t0, r\.status, data(, busyAtPost)?\)/.test(replyCode)} · 사용 ${/act\.tellUser/.test(replyCode)} · 재해석 ${/r\.status\s*[=!]==?\s*\d/.test(replyCode)}`,
       ),
       assert(
         "★**서버가 «받았다» 고 말한 것만 안 되돌린다** — 등급으로 추측하지 않는다 (P-1)",

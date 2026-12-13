@@ -322,33 +322,23 @@
         }
         // queueKey — 답이 줄 서는 스레드가 표시 탭과 다를 때만(선택지 카드의 `answerThreadKey`, 2026-10-28 B4). ✕·승격이 그 큐를 본다.
         // hasAtt — 첨부가 있는 버블은 echo 가 **상관 id 로만** 승격한다(글 폴백 금지 — 첨부만 있는 두 전송은 글이 둘 다 비어 남의 카드를 승격한다, 2026-12-12).
-        const entry = { text, el: div, cid, ...(o.queueKey ? { queueKey: o.queueKey } : {}), ...(o.attachments && o.attachments.length ? { hasAtt: true } : {}) };
-        if (o.queued) {
-          div.classList.add("queued");
-          const badge = document.createElement("span");
-          badge.className = "queued-badge"; badge.textContent = i18n("axis.waiting");
-          (div.firstChild || div).appendChild(badge); // head(ts+라벨) 에 배지 부착.
-          if (cid) {
-            // ✕ 취소 버튼 — 대기 중(미시작) 버블에만. echo 승격 시 제거(D3).
-            const x = document.createElement("button");
-            x.type = "button"; x.className = "queued-cancel"; x.textContent = "✕";
-            x.title = i18n("axis.cancelWait");
-            x.addEventListener("click", (ev) => { ev.stopPropagation(); void cancelQueuedBubble(entry, x); });
-            // 업로드 중에는 아직 서버 큐에 없다 — 큐 취소 대신 아래 로컬 ✕ 가 같은 자리에 선다(두 단계 취소).
-            if (typeof o.onUploadCancel === "function") x.hidden = true;
-            (div.firstChild || div).appendChild(x);
-          }
-        }
-        // ★업로드 단계(2026-12-12 대용량 첨부 §2-4) — «올리는 중 k/N · p%» 와 **로컬 ✕**(서버 큐는 아직 모른다 — 유휴 방에서도 동작).
-        //  `/messages` 를 보내기 직전 `endBubbleUpload` 가 둘을 떼고 큐 취소 ✕ 를 드러낸다.
+        // local — 아직 `/messages` 를 보내지 않은 버블(업로드 중·앞 메시지 대기 중). 다른 메시지의 echo 가 글 폴백으로 승격하지 못한다(sse.js) — `endBubbleUpload` 가 뗀다.
+        const entry = { text, el: div, cid, ...(o.queueKey ? { queueKey: o.queueKey } : {}), ...(o.attachments && o.attachments.length ? { hasAtt: true } : {}), ...(typeof o.onUploadCancel === "function" ? { local: true } : {}) };
+        // 업로드 중·앞 메시지를 기다리는 중에는 아직 서버 큐에 없다 — 큐 취소 대신 아래 로컬 ✕ 가 같은 자리에 선다(두 단계 취소).
+        if (o.queued) addQueuedMarks(entry, typeof o.onUploadCancel === "function");
+        // ★서버에 보내기 전 단계(2026-12-12 대용량 첨부 §2-4 · 2026-12-13 순서) — **로컬 ✕**(서버 큐는 아직 모른다 — 유휴 방에서도 동작).
+        //  첨부가 있으면 «올리는 중 k/N · p%» 도 단다. `/messages` 를 보내기 직전 `endBubbleUpload` 가 둘을 떼고 큐 취소 ✕ 를 드러낸다.
         if (typeof o.onUploadCancel === "function") {
-          const ub = document.createElement("span");
-          ub.className = "upload-badge"; ub.textContent = i18n("chat.upload.progress", { k: 0, n: o.attachments ? o.attachments.length : 0, p: 0 });
+          const hasFiles = !!(o.attachments && o.attachments.length);
+          if (hasFiles) {
+            const ub = document.createElement("span");
+            ub.className = "upload-badge"; ub.textContent = i18n("chat.upload.progress", { k: 0, n: o.attachments.length, p: 0 });
+            (div.firstChild || div).appendChild(ub);
+          }
           const ux = document.createElement("button");
           ux.type = "button"; ux.className = "upload-cancel"; ux.textContent = "✕";
-          ux.title = i18n("chat.upload.cancel");
+          ux.title = i18n(hasFiles ? "chat.upload.cancel" : "axis.cancelWait");
           ux.addEventListener("click", (ev) => { ev.stopPropagation(); ux.disabled = true; o.onUploadCancel(); });
-          (div.firstChild || div).appendChild(ub);
           (div.firstChild || div).appendChild(ux);
         }
         // 낙관 버블은 표시일 뿐 턴 경계가 아니다(취소·전송 실패·늦은 out).
@@ -360,16 +350,50 @@
         scrollChatToNewest();
         return entry;
       };
+      // «대기 중» 배지 + 큐 취소 ✕(상관 id 가 있을 때) — 처음 그릴 때와, 기다리는 사이 방이 바빠져 보내는 순간 대기가 된 버블(④)이 같이 쓴다.
+      //  `hideCancel` = 아직 서버 큐에 없다(로컬 ✕ 가 대신 선다). 이미 붙어 있으면 아무것도 안 한다.
+      const addQueuedMarks = (entry, hideCancel) => {
+        const div = entry.el;
+        if (div.querySelector(".queued-badge")) return;
+        div.classList.add("queued");
+        const badge = document.createElement("span");
+        badge.className = "queued-badge"; badge.textContent = i18n("axis.waiting");
+        (div.firstChild || div).appendChild(badge); // head(ts+라벨) 에 배지 부착.
+        if (entry.cid) {
+          // ✕ 취소 버튼 — 대기 중(미시작) 버블에만. echo 승격 시 제거(D3).
+          const x = document.createElement("button");
+          x.type = "button"; x.className = "queued-cancel"; x.textContent = "✕";
+          x.title = i18n("axis.cancelWait");
+          x.addEventListener("click", (ev) => { ev.stopPropagation(); void cancelQueuedBubble(entry, x); });
+          if (hideCancel) x.hidden = true;
+          (div.firstChild || div).appendChild(x);
+        }
+      };
       // 업로드 진행 표시 갱신 — 탭을 옮겨 DOM 이 떨어져 있어도 무해하다(그 노드만 바뀐다).
       const setBubbleUpload = (entry, k, n, p) => {
         const b = entry && entry.el ? entry.el.querySelector(".upload-badge") : null;
         if (b) b.textContent = i18n("chat.upload.progress", { k, n, p });
       };
-      // 업로드 단계가 끝났다 — 진행 표시·로컬 ✕ 를 떼고, 대기 중이면 큐 취소 ✕ 를 드러낸다.
-      const endBubbleUpload = (entry) => {
+      // 업로드를 마치고 앞 메시지를 기다린다 — 진행 표시를 «대기 중» 으로(로컬 ✕ 는 그대로).
+      const setBubbleWaiting = (entry) => {
+        const b = entry && entry.el ? entry.el.querySelector(".upload-badge") : null;
+        if (b) b.textContent = i18n("axis.waiting");
+      };
+      // 보내기 전 단계가 끝났다(곧 `/messages`) — 진행 표시·로컬 ✕ 를 뗀다. 답 큐가 지금 바쁘면(`queueBusy`) 대기 표시와 큐 취소 ✕ 를 드러내고,
+      //  비어 있으면 뗀다 — 누른 순간이 아니라 **보내는 순간**의 큐 상태다(④ — 기다리는 사이 다른 턴이 시작됐거나 끝났을 수 있다).
+      //  이미 승격·접힌 버블(대기 목록에 없음)은 건드리지 않는다.
+      const endBubbleUpload = (entry, queueBusy) => {
         if (!entry || !entry.el) return;
+        delete entry.local;
         const b = entry.el.querySelector(".upload-badge"); if (b) b.remove();
         const ux = entry.el.querySelector(".upload-cancel"); if (ux) ux.remove();
-        const x = entry.el.querySelector(".queued-cancel"); if (x) x.hidden = false;
+        if (!pendingQueued.includes(entry)) return;
+        if (queueBusy) {
+          addQueuedMarks(entry, false);
+          const x = entry.el.querySelector(".queued-cancel"); if (x) x.hidden = false;
+        } else {
+          entry.el.classList.remove("queued");
+          for (const s of [".queued-badge", ".queued-cancel"]) { const n = entry.el.querySelector(s); if (n) n.remove(); }
+        }
       };
 

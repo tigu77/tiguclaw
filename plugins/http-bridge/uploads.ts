@@ -33,11 +33,11 @@ import type { RouteCtx } from "./route-ctx.js";
 import {
   CHUNK_BYTES,
   STAGING_DIR_RE,
-  STAGING_TTL_MS,
   SWEEP_INTERVAL_MS,
   TOMBSTONE_MAX,
   TOMBSTONE_TTL_MS,
   commitVerdict,
+  stagingExpired,
   orphanDirVerdict,
   uploadChunkVerdict,
   uploadCreateVerdict,
@@ -173,6 +173,7 @@ export class UploadInstance {
         size: e.size,
         ...(e.writer !== undefined ? { writing: true } : {}),
         ...(e.removal !== undefined ? { removing: true } : {}),
+        ...((e.state === "open" || e.state === "ready") && stagingExpired(e.touchedAt, now()) ? { expired: true } : {}),
       };
     }
     const t = this.tombs.get(id);
@@ -445,7 +446,7 @@ export class UploadInstance {
     try {
       const t = now();
       for (const e of [...this.open.values()]) {
-        if ((e.state === "open" || e.state === "ready") && e.removal === undefined && t - e.touchedAt > STAGING_TTL_MS) {
+        if ((e.state === "open" || e.state === "ready") && e.removal === undefined && stagingExpired(e.touchedAt, t)) {
           await this.#remove(e, "expired").catch((err: unknown) => {
             console.warn(`[http-bridge] uploads: TTL 정리 실패 ${e.id} (${errCode(err)})`);
           });

@@ -242,6 +242,88 @@
         void tail.then(() => { if (uploadLanes.get(tk) === tail) uploadLanes.delete(tk); });
         return next;
       };
+      /**
+       * **같은 대화의 전송 순서 — 앞 첨부 메시지를 추월하지 않는다** (2026-12-13 v0.91.0 후보 ②).
+       *
+       * ★사고: 첨부 메시지는 업로드를 마친 뒤에야 `/messages` 를 보내고, 브리지도 첨부를 옮긴 뒤에야 핸들러를 부른다
+       *  (`routes-chat.ts` 업로드 확정). 그 사이 보낸 글·선택지 답은 바로 핸들러에 닿아 **앞 첨부 메시지를 추월**했다.
+       * ★순서의 보장은 **받는 쪽**이 한다 — 첨부 메시지를 보낸 뒤 접수를 아직 모르면 그 상관 id 를 `unadmitted` 목록에 두고, 이 대화의 다음
+       *  `/messages` 마다 `orderAfter` 로 싣는다. 브리지는 그 메시지가 핸들러에 넘어가거나 거절될 때까지 기다린다(`message-order.ts`).
+       *  화면이 접수를 놓쳐도(SSE 끊김·응답 연결만 끊김) 추월하지 않는다.
+       * ★화면의 줄(`orderLanes`)은 **언제 보내나**만 정한다 — 앞 메시지가 업로드 중이면 뒤 메시지는 아직 나가지 않고, 앞 메시지의 턴이
+       *  끼워넣기를 받을 수 있게 된 뒤 나간다: 접수 echo(`channel.message.in` — `noteMessageAccepted`) 다음에 그 대화의 `llm.turn_meta`
+       *  (`noteTurnStarted` — 어댑터가 턴을 시작할 때 낸다. 끼워넣기 채널은 그보다 먼저 열린다, `src/index.ts` `openTurnSteering`)가 오면.
+       *  echo 만으로 놓으면 뒤 메시지가 앞 턴의 시작 준비(훅·발신 좌표) 사이에 닿아 그 턴에 끼지 못하고 뒤에 따로 줄 섰다(격리 실측).
+       *  앞 메시지가 진행 턴에 끼워졌으면 응답(`steered`)이 바로 온다. 그 밖에도 응답(무엇이든)·보내지 않고 끝남·보낸 뒤 `ORDER_HOLD_MAX_MS`
+       *  중 먼저 오는 것에 놓는다 — 응답 완료(턴 끝)까지 붙들지 않는다(진행 중 추가 지시가 막히지 않게).
+       * ★줄에 드는 것: 첨부 메시지(언제나) · 앞에 아직 놓이지 않은 메시지가 있을 때의 메시지. 줄이 비었을 때의 글은 바로 간다(`orderAfter` 만 싣는다).
+       *  `/stop`(중단)·다른 대화는 줄과 무관하다. 줄 끝은 앞 것과 이것이 **둘 다** 놓인 뒤라, 뒤 것이 먼저 실패해도 그다음이 앞 것을 추월하지 않는다.
+       */
+      const ORDER_HOLD_MAX_MS = 10000;
+      const orderLanes = new Map(); // threadKey → 이 대화의 앞 메시지들이 전부 놓이면 풀리는 약속
+      const orderWaiters = new Map(); // correlationId → 접수 echo 를 받으면 부를 함수
+      const turnStartWaiters = new Map(); // threadKey → Set(그 대화의 다음 `llm.turn_meta` 에 놓을 함수)
+      // threadKey → 보냈지만 접수를 아직 모르는 첨부 메시지의 상관 id 들(보낸 순서). 다음 메시지의 `orderAfter` = 이 목록 전부.
+      //  ★전부를 싣는다 — 뒤 첨부 C 가 브리지에 닿지 못해도 그 앞 A 를 다음 메시지가 직접 기다리게(C 를 거쳐 이어지는 순서는 C 가 도착해야만 선다).
+      //  지우는 때: 그 메시지의 접수 echo · 정해진 응답 · 도착 확인이 «넘김/안 넘김» 으로 끝남 · 그것을 `orderAfter` 로 실은 뒤 메시지가
+      //  핸들러까지 간 응답을 받음(브리지가 실은 것 전부를 기다렸다). 확인이 «모름» 으로 끝나면 남긴다.
+      const unadmitted = new Map();
+      const forgetUnadmitted = (tk, cid) => {
+        const list = unadmitted.get(tk);
+        const k = list ? list.indexOf(cid) : -1;
+        if (k < 0) return;
+        list.splice(k, 1);
+        if (list.length === 0) unadmitted.delete(tk);
+      };
+      const noteMessageAccepted = (cid) => {
+        if (!cid) return;
+        const f = orderWaiters.get(cid);
+        if (f) f();
+        for (const tk of [...unadmitted.keys()]) forgetUnadmitted(tk, cid);
+      };
+      const noteTurnStarted = (tk) => {
+        const set = tk ? turnStartWaiters.get(tk) : undefined;
+        if (!set) return;
+        turnStartWaiters.delete(tk);
+        for (const f of set) f();
+      };
+      // `bind(cid)` — 상관 id 가 정해지면 echo 를 기다린다(전송을 누른 순간에 줄을 먼저 잡고 id 는 나중에 정해질 수 있다 — 한도 재조회 중 ③).
+      const enterOrderLane = (tk) => {
+        const prev = orderLanes.get(tk) || null;
+        let open = () => {};
+        const mine = new Promise((resolve) => { open = resolve; });
+        let cid = "";
+        let timer = null;
+        const done = () => {
+          if (cid && orderWaiters.get(cid) === onEcho) orderWaiters.delete(cid);
+          const set = turnStartWaiters.get(tk);
+          if (set) { set.delete(done); if (set.size === 0) turnStartWaiters.delete(tk); }
+          if (timer !== null) { clearTimeout(timer); timer = null; }
+          open();
+        };
+        // 접수 echo — 이제 그 대화의 턴 시작(`llm.turn_meta`)을 기다린다.
+        const onEcho = () => {
+          if (cid && orderWaiters.get(cid) === onEcho) orderWaiters.delete(cid);
+          const set = turnStartWaiters.get(tk) || new Set();
+          set.add(done);
+          turnStartWaiters.set(tk, set);
+        };
+        const bind = (c) => { cid = c || ""; if (cid) orderWaiters.set(cid, onEcho); };
+        // 보냈다 — echo·응답이 안 와도 이만큼 뒤엔 놓는다(순서는 `orderAfter` 가 브리지에서 지킨다).
+        const posted = () => { if (timer === null) timer = setTimeout(done, ORDER_HOLD_MAX_MS); };
+        const tail = Promise.all([prev, mine]).then(() => {});
+        orderLanes.set(tk, tail);
+        void tail.then(() => { if (orderLanes.get(tk) === tail) orderLanes.delete(tk); });
+        return { prev, done, bind, posted };
+      };
+      // 앞 메시지를 기다린다 — 로컬 ✕ 의 중단 신호가 오면 기다리지 않고 `false`(보내지 않는다).
+      const waitOrderTurn = (prev, signal) => new Promise((resolve) => {
+        if (!prev) { resolve(true); return; }
+        if (signal && signal.aborted) { resolve(false); return; }
+        const onAbort = () => resolve(false);
+        if (signal) signal.addEventListener("abort", onAbort, { once: true });
+        void prev.then(() => { if (signal) signal.removeEventListener("abort", onAbort); resolve(!(signal && signal.aborted)); });
+      });
       const waitUploadRetry = (ms, signal) => new Promise((resolve, reject) => {
         if (signal.aborted) { reject(new Error("aborted")); return; }
         const onAbort = () => { clearTimeout(t); reject(new Error("aborted")); };
@@ -260,8 +342,12 @@
         }
       };
       // 실패·취소 때 올린 것을 회수한다 — 최선(결과를 보지 않는다). 남으면 서버 TTL 이 지운다.
+      // ★요청 하나에 서버 개수 상한(`/health` 의 `attachment_count` — 회수도 같은 상한, 넘으면 400 으로 하나도 안 지운다)을 넘기지 않는다.
+      //  상한을 모르면 하나씩 보낸다(어느 상한도 넘지 않는다).
       const releaseUploads = (ids, bootId) => {
-        if (ids.length > 0) void uploadPostJson("/api/uploads/release", { bootId, ids });
+        const lim = typeof attachLimits !== "undefined" && attachLimits ? Number(attachLimits.count) : NaN;
+        const per = Number.isInteger(lim) && lim > 0 ? lim : 1;
+        for (let k = 0; k < ids.length; k += per) void uploadPostJson("/api/uploads/release", { bootId, ids: ids.slice(k, k + per) });
       };
       /**
        * 큐 순서대로 파일마다 생성 → 조각 PUT(하나씩). 결과 `{ ok:true, ids, bootId }` 또는 `{ ok:false, key, name }`.
@@ -405,7 +491,7 @@
         // (전송한 파일을 채팅 카드에서 바로 확인). 둘 중 하나라도 해당하고 내용이 있으면 만든다.
         const busy = activeTurns.has(activeThreadKey);
         // «대기 중» 은 **답이 줄 서는 큐**가 바쁜가다 — 보통 이 탭(`busy` 와 같다), 대화 밖 작업의 질문이면 그 작업 스레드(2026-10-28 B4).
-        //  ★아래 거절 판정에는 `busy`(이 탭이 전송 전에 바빴나)를 그대로 넘긴다 — «작업 중» 표시는 이 탭에 켜므로 답 큐와 섞지 않는다.
+        //  ★아래 거절 판정에는 이 탭의 값(`busyAtPost` — 전송 직전에 이 탭이 바빴나)을 넘긴다 — «작업 중» 표시는 이 탭에 켜므로 답 큐와 섞지 않는다.
         const queueBusy = queueKey ? activeTurns.has(queueKey) : busy;
         const hasAtt = !!(attachments && attachments.length);
         // ★추가 발신 채널도 **누른 순간의 것**을 쓴다(R1 결함 2) — 업로드를 기다리는 사이 체크박스를 바꾸면
@@ -415,35 +501,79 @@
           return Array.isArray(chs) ? chs.slice() : [];
         })();
         if (sendOpts && typeof sendOpts.onCorrelation === "function") sendOpts.onCorrelation(correlationId);
-        // 첨부가 있으면 업로드 단계의 로컬 ✕ 가 이것을 끊는다(서버 큐는 아직 모른다 — 유휴 방에서도 동작).
-        const uploadAbort = hasAtt ? new AbortController() : null;
+        // ★같은 대화의 순서(2026-12-13) — 첨부 메시지와 «앞에 아직 놓이지 않은 메시지가 있을 때» 의 메시지가 줄에 든다. 중단(`/stop`)은 줄과 무관.
+        //  누른 순간(첫 await 전)에 줄을 잡아야 누른 순서가 줄 순서가 된다 — 호출부가 더 일찍 잡아 넘겼으면(`sendOpts.lane`, 한도 재조회 중) 그것을 쓴다.
+        const isStop = text.trim() === "/stop";
+        const reserved = sendOpts && sendOpts.lane ? sendOpts.lane : null;
+        // 답이 다른 대화의 큐로 가는 선택지 답(`queueKey`)은 이 대화의 순서와 무관하다 — 붙들지도, «앞 메시지» 를 싣지도 지우지도 않는다(R3).
+        const sameQueue = !queueKey;
+        const held = !hasAtt && !isStop && sameQueue && (reserved !== null || orderLanes.has(sentTo));
+        const lane = reserved || (hasAtt || held ? enterOrderLane(sentTo) : null);
+        if (lane) lane.bind(correlationId);
+        // 첨부가 있거나 붙들린 메시지면 로컬 ✕ 가 이것을 끊는다(서버 큐는 아직 모른다 — 유휴 방에서도 동작).
+        const localAbort = lane ? new AbortController() : null;
+        const uploadAbort = hasAtt ? localAbort : null;
         let bubble = null;
-        if ((queueBusy || hasAtt) && (text || hasAtt)) {
+        // 붙들린 글은 아직 서버에 없다 — 유휴 방이어도 «대기 중» 버블로 보이고 로컬 ✕ 로 거둔다.
+        if ((queueBusy || hasAtt || held) && (text || hasAtt)) {
           bubble = queueOptimisticBubble(text, {
-            attachments: hasAtt ? attachments : null, queued: queueBusy, cid: correlationId,
+            attachments: hasAtt ? attachments : null, queued: queueBusy || held, cid: correlationId,
             ...(queueKey ? { queueKey } : {}),
             // 답글 표시 — 서버가 만들 값과 같은 모양(`{ text, ts? }`). 앞부분 자르기는 화면이 한 줄로 줄여 보여 준다.
             ...(reply && reply.text ? { replyTo: { text: reply.text, ...(typeof reply.at === "number" ? { ts: reply.at } : {}) } } : {}),
-            ...(uploadAbort ? { onUploadCancel: () => uploadAbort.abort() } : {}),
+            ...(localAbort ? { onUploadCancel: () => localAbort.abort() } : {}),
           });
         }
+        // 전송 전 작업 표시 — 기다린 메시지는 보내기 직전에 다시 본다(아래). 기다리지 않은 메시지는 이 값 그대로다.
+        let busyAtPost = busy;
         // ★대용량 첨부(2026-12-12) — 파일을 먼저 올리고, 전부 준비되면 아래 `/messages` 가 업로드 id 로 한 번 연결한다.
         //  끝내 실패·로컬 ✕ 면 올린 것을 회수하고 «서버가 안 받았다» 로 돌려준다(글·첨부는 호출부가 보낸 방으로 되돌린다).
         let upload = null;
         if (uploadAbort) {
           const up = await inUploadLane(sentTo, () => uploadAll(attachments, sentTo, uploadAbort.signal, (k, n, p) => setBubbleUpload(bubble, k, n, p)), uploadAbort.signal);
           if (!up.ok) {
+            lane.done(); // 보내지 않는다 — 뒤 메시지를 붙들지 않는다.
             foldRejectedQueuedBubble(correlationId);
             renderLocalChat(up.key === "chat.upload.cancelled" ? "info" : "error", i18n(up.key, { name: up.name }));
             return { ok: false, restore: true };
           }
           upload = up;
-          endBubbleUpload(bubble);
         }
+        // 앞 메시지가 접수될 때까지 — 기다리는 동안에도 로컬 ✕ 는 산다(업로드를 마쳤으면 «대기 중» 으로 보인다).
+        if (lane && lane.prev) {
+          if (upload) setBubbleWaiting(bubble);
+          if (!(await waitOrderTurn(lane.prev, localAbort.signal))) {
+            lane.done();
+            if (upload) {
+              releaseUploads(upload.ids, upload.bootId); // 올렸지만 보내지 않았다 — 서버는 아직 이 id 들을 쓰지 않았다.
+              renderLocalChat("info", i18n("chat.upload.cancelled"));
+            }
+            foldRejectedQueuedBubble(correlationId);
+            return { ok: false, restore: true };
+          }
+        }
+        if (lane) {
+          // ★보낼 때의 실제 상태로 다시 본다(④) — 기다리는 사이 이 방(또는 답 큐)에서 다른 턴이 시작됐을 수 있다.
+          //  실패·취소 때 작업 표시를 끌지·큐 취소 ✕ 를 붙일지는 전송 직전 값이 정한다 — 누른 순간의 값으로 남의 턴 표시를 끄지 않는다.
+          //  답 큐가 비어 있으면 대기 표시·큐 ✕ 를 뗀다(서버 큐에 서지 않는다 — 누를 것이 없는 ✕ 를 남기지 않는다).
+          busyAtPost = activeTurns.has(sentTo);
+          endBubbleUpload(bubble, queueKey ? activeTurns.has(queueKey) : busyAtPost);
+        }
+        // ★순서는 브리지가 지킨다 — 접수를 아직 모르는 앞 첨부 메시지가 있으면 «그 다음» 을 싣는다(중단은 싣지 않는다 — 기다리면 안 된다).
+        //  첨부 메시지는 보낸 순간부터 접수를 알 때까지 이 대화의 «앞 메시지» 가 된다.
+        const pendingBefore = unadmitted.get(sentTo) || [];
+        const orderAfter = isStop || !sameQueue ? [] : pendingBefore.slice(); // 전부 — 자르면 가장 오래된 앞 첨부를 조용히 버린다(R4).
+        if (upload) unadmitted.set(sentTo, [...pendingBefore, correlationId]);
+        // 이 메시지의 접수가 정해졌다 — 목록에서 뺀다. `resolvedAhead` = 브리지가 실은 `orderAfter` 전부를 기다린 뒤 핸들러까지 갔다(그것들도 뺀다).
+        const settleAdmission = (resolvedAhead) => {
+          forgetUnadmitted(sentTo, correlationId);
+          if (resolvedAhead) for (const c of orderAfter) forgetUnadmitted(sentTo, c);
+        };
         // ★보낸 방에 켠다(R1 결함 3) — 업로드를 기다리는 사이 탭을 옮겼을 수 있다(응답 정리·SSE 도 `sentTo` 를 본다).
         setChatWorking(true, sentTo);
         const t0 = Date.now();
         try {
+          if (lane) lane.posted();
           const r = await fetch("/api/messages", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -452,6 +582,7 @@
               threadKey: sentTo,
               correlationId,
               ...(typeof promptId === "string" && promptId !== "" ? { promptId } : {}),
+              ...(orderAfter.length > 0 ? { orderAfter } : {}),
               // 대시보드 첨부는 업로드 id 로만 간다(파일 바이트는 이미 서버 스테이징에 있다 — 큐 순서 = 메시지 첨부 순서).
               ...(upload ? { uploads: upload.ids } : {}),
               ...(reply && reply.text ? { replyToText: reply.text } : {}),
@@ -462,16 +593,22 @@
               // 배열/미체크 = 미전송(회귀 0). getEgressChannels 는 egress-selector.js 가 정의.
               ...(egressAtSend.length > 0 ? { outboundChannels: egressAtSend } : {}),
             }),
-          });
+            // 응답이 오면(무엇이든·끊김 포함) 뒤 메시지를 놓는다 — 아래 도착 확인(최대 약 2분)을 기다리게 하지 않는다(순서는 `orderAfter` 가 지킨다).
+          }).catch((e) => { if (lane) lane.done(); throw e; });
           const data = await r.json().catch(() => ({}));
+          // 접수가 정해진 응답(성공 · 서버가 말한 거절 · 핸들러가 돈 5xx)이면 이 메시지는 더 이상 «앞 메시지» 가 아니다 — 놓기 **전에** 정해 둔다
+          //  (뒤 메시지가 지난 값을 싣지 않게). 수락 불명(502 등)은 아래 확인 뒤 — 그동안 뒤 메시지는 `orderAfter` 로 이것을 기다린다.
+          // 앞 메시지(`orderAfter`)가 정리됐다고 볼 수 있는 것은 핸들러까지 간 응답뿐이다(성공·`accepted`) — 이른 4xx(본문·모양·순서 거절)는 그 대기 전에 끝난다.
+          if (r.ok || r.status < 500 || data.accepted === true) settleAdmission(r.ok || data.accepted === true);
+          if (lane) lane.done();
           if (!r.ok) {
             // ★판정은 `sendRejectionAction`(순수)가 한다 — 여기 인라인으로 두면 «되돌리나»·
             //  «말해주나»·«작업중을 끄나» 셋이 한 조건에 묶인다.
             // ★**신고의 원인은 «말을 안 해준다» 가 아니었다**(2026-09-16 2차 정정). 같은
             //  신고를 그렇게 읽고 `tellUser` 를 켰는데 증상이 그대로였다 — 진짜 원인은
             //  **504 를 거절로 읽어 되돌린 것**이다. 자세한 사슬은 `util.js` 의 그 함수 주석.
-            // ★`busy` = 전송 **전에** 이 탭이 바빴나 — 닫힌 선택지의 답 거절(2026-10-26)은 이번 전송이 켠 작업 표시만 끈다(판정은 그 함수).
-            const act = sendRejectionAction(Date.now() - t0, r.status, data, busy);
+            // ★`busyAtPost` = 이 POST **직전에** 이 탭이 바빴나 — 닫힌 선택지의 답 거절(2026-10-26)은 이번 전송이 켠 작업 표시만 끈다(판정은 그 함수).
+            const act = sendRejectionAction(Date.now() - t0, r.status, data, busyAtPost);
             // 닫힌 선택지의 답은 큐에 안 들어갔다 — 바쁠 때 만든 «대기 중» 버블은 큐 취소와 같은 모양으로 접는다.
             if (act.closed) foldRejectedQueuedBubble(correlationId);
             // ★★**5xx 는 «안 받았다» 가 아니라 «모른다» 다** (2026-09-20, 회사돌쇠 검토 ①).
@@ -483,15 +620,24 @@
             // ★업로드가 실린 메시지는 글 대조 대신 **release 관측**으로 묻는다(`confirmUploadArrival` — 2026-12-12 대용량 첨부).
             //  `null`(확인 못 함)이면 성공으로 단정하지 않고 경고와 함께 되돌린다.
             let unconfirmed = false;
+            // ★서버가 4xx 로 «안 받았다» 고 말한 업로드 메시지 — 이번 전송의 id 를 회수한다(①). 남겨 두면 스테이징 한도를 24시간 붙든다.
+            //  5xx·끊김(수락 불명)은 종전대로 아래 release 관측(`confirmUploadArrival`)이 정한다.
+            if (upload !== null && act.restore && act.status >= 400 && act.status < 500) releaseUploads(upload.ids, upload.bootId);
             if (act.restore && !(act.status >= 400 && act.status < 500)) {
               const reached = upload ? await confirmUploadArrival(upload) : await messageReachedServer(sentTo, text, t0);
+              // 확인이 «넘김/안 넘김» 으로 끝났으면 뺀다. «모름»(`null`)이면 남긴다 — 브리지가 아직 옮기는 중일 수 있다(뒤 메시지가 계속 기다린다).
+              if (upload ? reached !== null : true) settleAdmission(false);
               // ★판정은 `arrivalOutcome`(순수) 하나다 — 아래 연결-끊김 가지와 **같은 것**을
               //  부른다. 종전엔 이 가지만 `act.clearWorking` 을 따라 「작업 중」을 껐다.
               if (arrivalOutcome(reached).normal) return { ok: true };
               unconfirmed = upload !== null && reached === null;
             }
             // 업로드 메시지는 확인에 시간이 걸릴 수 있다 — 되돌릴 때 이 전송이 켠 작업 표시는 끈다(전송 전에 돌던 턴의 것은 그 턴 몫).
-            if (act.clearWorking || (upload !== null && act.restore && !busy)) setChatWorking(false, sentTo);
+            // ★기다렸다 보낸 메시지(업로드·순서 대기, ④)는 «즉시 실패» 여도 POST 직전에 이미 돌던 턴의 표시를 끄지 않는다 — 기다리는 사이
+            //  이 방에서 시작된 다른 턴의 작업 표시·정지 단추가 꺼졌다. 기다리지 않은 메시지는 종전 그대로(`act.clearWorking`).
+            if (lane ? !busyAtPost && (act.clearWorking || act.restore) : act.clearWorking) setChatWorking(false, sentTo);
+            // 되돌린다 — 이 메시지의 낙관 버블(대기 표시·✕)을 남기지 않고 접는다(글·첨부는 입력창으로 간다, ⑥). 닫힌 선택지는 위에서 접었다.
+            if (act.restore) foldRejectedQueuedBubble(correlationId);
             // ★5xx 는 «거절» 이 아니라 «모름» 이다 — 504 는 우리 브리지의 60초 시한이고
             //  그 사이 메시지는 큐에서 그대로 실행된다. 오류로 붉게 띄우면 사용자가 다시
             //  보내게 되고 그게 곧 중복 전송이다. 무슨 일인지는 말하되 격을 가른다.
@@ -519,8 +665,9 @@
             //  504(받았고 아직 처리 중 — 큐 항목은 살아 있다).
             return { ok: false, restore: act.restore, ...(act.closed ? { closed: true, reason: data.reason, error: data.error } : {}), ...(act.stillRunning ? { stillRunning: true } : {}) };
           } else if (data && data.cancelled) {
-            // 큐에서 시작 전에 취소됐다(✕) — 이 탭이 켠 작업 표시는 끈다(종전과 같다). 카드는 이 사실로 다시 열린다.
-            setChatWorking(false, sentTo);
+            // 큐에서 시작 전에 취소됐다(✕) — 이 전송이 켠 작업 표시만 끈다. 큐에 섰다는 것은 앞에 도는 턴이 있다는 뜻이라,
+            //  POST 직전에 이미 돌던 턴이면 그 턴의 표시·정지 단추는 그대로 둔다(⑤ — 그 턴의 끝이 끈다). 카드는 이 사실로 다시 열린다.
+            if (!busyAtPost) setChatWorking(false, sentTo);
             return { ok: true, cancelled: true };
           } else if (data && data.steered) {
             // mid-turn steering 주입(ADR 2026-07-16) — 이 POST 는 진행 턴을 *이어가게* 메시지를
@@ -543,13 +690,15 @@
           //   **모른다**"*. 같은 불확실성이 10초 안쪽에도 있는데 거기서만 «안다» 고
           //   단정하고 있었다. 이제 **시간으로 가르지 않고 사실을 확인한다.**
           const arrived = upload ? await confirmUploadArrival(upload) : await messageReachedServer(sentTo, text, t0);
+          if (upload ? arrived !== null : true) settleAdmission(false);
           // ★서버가 받았으면 **평범한 전송과 결과가 같다** — 되돌리지도, 알리지도 않는다
           //  (2026-09-22: 창을 닫으려다 만 것만으로도 이 안내가 떴다. 잘 된 일에 말을
           //   거는 것이라 소음이다). 「작업 중」은 그대로 켜 두므로 화면은 계속 말해 준다.
           if (arrivalOutcome(arrived).normal) return { ok: true };
           // 업로드 메시지는 release 관측이 결론이다 — 시간과 무관하게 되돌린다(`null` = 확인 못 함 → 경고).
           if (upload) {
-            if (!busy) setChatWorking(false, sentTo);
+            if (!busyAtPost) setChatWorking(false, sentTo);
+            foldRejectedQueuedBubble(correlationId);
             renderLocalChat("error", arrived === null ? i18n("chat.upload.unconfirmed") : err.message);
             return { ok: false, restore: true };
           }
@@ -557,7 +706,9 @@
           //  그 경우 대개 도달 자체를 못 했고, 틀려도 «보이고 되돌릴 수 있는» 쪽이다.
           //  ★긴 대기 뒤 끊긴 것은 종전대로 **지우지도 되돌리지도 않는다**(현행 유지).
           if (Date.now() - t0 < 10000) {
-            setChatWorking(false, sentTo);
+            // 기다렸다 보낸 메시지는 POST 직전에 이미 돌던 턴의 표시를 끄지 않는다(④·⑤).
+            if (!lane || !busyAtPost) setChatWorking(false, sentTo);
+            foldRejectedQueuedBubble(correlationId);
             renderLocalChat("error", err.message);
             return { ok: false, restore: true };
           }

@@ -14,7 +14,7 @@
  * 등급: 동작(진짜 소스). 실제 브라우저의 Blob 전송·회선은 격리 브라우저 실흐름·수동 검증 몫이다.
  */
 import { assert, type Assertion, type RegressionCheck } from "./_framework.js";
-import { bootUploadDash, deferred, hang } from "./_dashboard-upload-dom.js";
+import { bootUploadDash, deferred, hang, LIMITS } from "./_dashboard-upload-dom.js";
 import { makeEvent, type MElement } from "./_mini-dom.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -321,21 +321,60 @@ export const check: RegressionCheck = {
 
     // ── ⑨ 누른 순간의 것으로 보낸다 · 차례 대기 중 취소 · 본문 유실 · 507 원인 (GPT R1 결함 1~5·7) ─────────────
     {
-      // 1: 한도를 모르는 채 전송하고 한도 조회가 끝나기 전에 탭을 옮겨도 업로드·메시지는 **보낸 방**으로.
+      // 1: 한도를 모르는 채 전송 → 보내기 전에 한도를 다시 묻고 **기다린다**(2026-12-13 ① — «모름» 은 통과가 아니다).
+      //  1a 조회가 매달린 채 탭을 옮겼다 → 아무것도 보내지 않는다(옮긴 방으로 새지 않는다 — GPT R1 결함 1 의 그 위험) · 입력창·첨부는 비우지 않았다.
       const t = await boot({ health: "fail" });
-      const tkA = t.dash.run("activeThreadKey") as string;
       t.queue([["a.png", "image/png", 10]]);
-      t.srv.onHealth = () => hang(); // 전송 시작 때의 한도 재조회가 끝나지 않는다.
+      t.srv.onHealth = () => hang(); // 전송 때의 한도 재조회가 끝나지 않는다.
       t.$("chat-input").value = "A 방 글";
       t.$("chat-form").dispatchEvent(makeEvent("submit", { bubbles: true, cancelable: true }));
       t.dash.run('activeThreadKey = "dashboard:room-b";'); // 같은 동기 구간 직후 — 한도 조회는 아직 매달려 있다.
       await t.clock.advance(50);
-      const create = t.requests.find(t.isCreate);
-      const msg = t.requests.find(t.isMsg);
+      const kept1 = { input: t.$("chat-input").value, pending: t.pending().map((a: R) => a.name) };
+      const sent1 = t.count(t.isCreate) + t.count(t.isMsg) + t.count(t.isPut);
+      // 1b 다시 물어 한도를 받았다 → 그 한도로 재검사한 뒤 보낸 방으로 보낸다.
+      const t2 = await boot({ health: "fail" });
+      const tkA = t2.dash.run("activeThreadKey") as string;
+      t2.queue([["a.png", "image/png", 10]]);
+      t2.srv.onHealth = () => ({ status: 200, body: { ok: true, limits: LIMITS } });
+      await t2.submit("한도 받음");
+      await t2.clock.advance(50);
+      const msg2 = t2.requests.find(t2.isMsg);
+      // 1c 다시 물어도 모른다 → 보내지 않고 이유를 알린다(요청 0) · 글·첨부는 입력창에 그대로.
+      const t3 = await boot({ health: "fail" });
+      t3.queue([["a.png", "image/png", 10]]);
+      await t3.submit("한도 모름");
+      await t3.clock.advance(50);
+      const toasts3 = [String(t3.$("toast").textContent)]; // 진짜 `showToast` 가 쓴 글
+      const kept3 = { input: t3.$("chat-input").value, pending: t3.pending().map((a: R) => a.name) };
+      const sent3 = t3.count(t3.isCreate) + t3.count(t3.isMsg) + t3.count(t3.isPut);
+      // 1d 조회를 기다리는 사이 **진짜 탭 전환**(떠나는 방 draft 저장 → 새 방 draft 복원) · 새 방에서 글을 치고 → 그 뒤 조회가 한도를 들고 끝난다
+      //  → 아무것도 보내지 않는다(옮긴 방의 입력창·첨부를 보낸 방 것으로 보내지 않는다 — R1 결함 1 · GPT R1 #8) · 원래 방 draft 에 글·첨부 그대로.
+      const t4 = await boot({ health: "fail" });
+      const tk4 = t4.dash.run("activeThreadKey") as string;
+      t4.queue([["a.png", "image/png", 10]]);
+      const health4 = deferred<{ status: number; body?: unknown }>();
+      t4.srv.onHealth = () => health4.promise;
+      t4.$("chat-input").value = "원래 방 글";
+      t4.$("chat-form").dispatchEvent(makeEvent("submit", { bubbles: true, cancelable: true }));
+      t4.dash.run('window.saveChatDraft(activeThreadKey); activeThreadKey = "dashboard:room-b"; window.restoreChatDraft(activeThreadKey);');
+      t4.$("chat-input").value = "새 방에서 치는 중";
+      health4.resolve({ status: 200, body: { ok: true, limits: LIMITS } });
+      await t4.clock.advance(50);
+      const sent4 = t4.count(t4.isCreate) + t4.count(t4.isMsg) + t4.count(t4.isPut);
+      const draft4 = t4.dash.run(`(() => { const d = chatDrafts.get(${JSON.stringify(tk4)}); return d ? { text: d.text, n: d.attachments.length } : null; })()`) as R | null;
       out.push(assert(
-        "★⑨-1 한도 조회가 매달린 채 탭을 옮겨도 생성·/messages 의 threadKey = 보낸 방(전송이 한도 조회를 기다리지 않는다)",
-        create !== undefined && create.body.threadKey === tkA && msg !== undefined && msg.body.threadKey === tkA,
-        show({ tkA, create: create?.body, msg: msg?.body }),
+        "★⑨-1d 한도 조회 중 진짜 탭 전환·새 방 입력 뒤 조회 성공 → 생성·조각·메시지 0 · 원래 방 draft 에 글·첨부 · 새 방 입력창 그대로",
+        sent4 === 0 && draft4 !== null && draft4.text === "원래 방 글" && draft4.n === 1 && t4.$("chat-input").value === "새 방에서 치는 중",
+        show({ sent4, draft4, input: t4.$("chat-input").value }),
+      ));
+      out.push(assert(
+        "★⑨-1 한도를 모르면 보내기 전에 다시 묻고 기다린다 — a 매달린 채 탭을 옮기면 요청 0·입력창 그대로 / b 받으면 보낸 방으로 전송 / c 끝내 모르면 요청 0·안내·입력창 그대로",
+        sent1 === 0 && kept1.input === "A 방 글" && JSON.stringify(kept1.pending) === JSON.stringify(["a.png"]) &&
+          msg2 !== undefined && msg2.body.threadKey === tkA &&
+          sent3 === 0 && kept3.input === "한도 모름" && JSON.stringify(kept3.pending) === JSON.stringify(["a.png"]) &&
+          toasts3.includes(t3.i18n("chat.attach.limitsUnknown")),
+        show({ sent1, kept1, msg2: msg2?.body, sent3, kept3, toasts3 }),
       ));
     }
     {

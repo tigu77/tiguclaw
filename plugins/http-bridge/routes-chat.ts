@@ -42,11 +42,23 @@ export const resolveReplyToRef = (replyToText: string, raw: unknown, threadKey: 
 import { ingestAttachments, publishOutboundAttachment } from "./attachments.js";
 import { historyActivities } from "./history-activities.js";
 import { BODY_LIMIT_ATTACHMENTS, readJsonBody, bodyErrorStatus, writeInternalError } from "./http-body.js";
-import { uploadsShapeVerdict } from "./upload-verdicts.js";
+import { createMessageOrder } from "./message-order.js";
+import { STAGING_TTL_MS, SWEEP_INTERVAL_MS, uploadsShapeVerdict } from "./upload-verdicts.js";
 import { writeUploadRejection } from "./uploads.js";
 import type { RouteCtx } from "./route-ctx.js";
 import { translate } from "../../src/core/i18n.js";
 import { claimPromptAnswer, promptReplySession, reopenPromptAnswer } from "../../src/core/prompt-answer-claims.js";
+
+/**
+ * 건너뛴 기록의 수명 — 그 앞 메시지의 업로드가 아직 살아 있어 실제로 접수될 수 있는 동안. 업로드는 마지막 쓰기부터 TTL 이 지나면
+ *  확정(`claim`)이 거절한다(`stagingExpired` — 정리가 늦어도 같다). 앞 메시지의 마지막 쓰기 ≤ 건너뛴 시각이므로 TTL 이면 충분하고,
+ *  정리 주기 두 번은 시계 여유다.
+ */
+export const MESSAGE_ORDER_SKIP_KEEP_MS = STAGING_TTL_MS + 2 * SWEEP_INTERVAL_MS;
+/** `orderAfter` 목록 상한 — 넘으면 400(조용히 잘라 앞 메시지를 버리지 않는다). */
+export const MESSAGE_ORDER_AFTER_MAX = 100;
+/** 브리지 프로세스의 접수 순서 기록 — 도착을 기다리는 상한 10초(회선 순서 뒤바뀜) · 끝난 기록 6시간·2,000건 · 건너뛴 기록은 위 수명. */
+const messageOrder = createMessageOrder({ arrivalWaitMs: 10_000, keepMs: 6 * 60 * 60 * 1000, max: 2000, skipKeepMs: MESSAGE_ORDER_SKIP_KEEP_MS });
 
 export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
   // ★받은 시각은 **처리기 첫 줄에서** 잡는다(2026-11-24) — 본문 읽기·첨부 저장을 기다린 뒤에 찍으면 도착보다 늦다.
@@ -194,15 +206,38 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
       filePath,
       ...(opts?.caption !== undefined ? { caption: opts.caption } : {}),
     });
+  // ★같은 대화의 접수 순서(2026-12-13 — `message-order.ts`). 이 메시지의 도착을 알리고, 화면이 «이 메시지 다음» 이라고 실은
+  //  앞 메시지(`orderAfter`)가 핸들러에 넘어가거나 거절될 때까지 기다린다 — 앞 첨부 메시지가 첨부를 옮기는 사이 추월하지 않게.
+  //  답변 완료는 기다리지 않는다(앞 턴이 진행 중이면 이 메시지는 그 턴에 끼워질 수 있다). `admitted` 는 핸들러에 넘긴 직후와
+  //  넘기지 못하고 빠지는 모든 길에서 부른다(여러 번 불러도 한 번).
+  const promptAnswerId = typeof body.promptId === "string" && body.promptId !== "" ? body.promptId : undefined;
+  const admitted = correlationId !== "" ? messageOrder.arrive(threadKey, correlationId) : () => {};
+  if (admitted === null) {
+    // 이 메시지가 늦게 왔다 — 그 사이 «이 메시지 다음» 인 메시지가 기다리다 먼저 진행했다. 받으면 순서가 뒤집히므로 받지 않는다(4xx = 안 받음 → 화면이 되돌린다).
+    if (promptAnswerId !== undefined) reopenPromptAnswer(promptAnswerId);
+    writeJson(res, 409, { error: translate("srv.chat.orderExpired"), code: "order-expired" });
+    return;
+  }
+  // `orderAfter` = 앞 메시지 상관 id 하나 또는 목록(아직 접수를 모르는 앞 첨부 전부 — 뒤 첨부가 브리지에 못 닿아도 그 앞을 기다리게).
+  const orderAfter = (Array.isArray(body.orderAfter) ? body.orderAfter : [body.orderAfter])
+    .filter((c): c is string => typeof c === "string" && c.trim() !== "" && c.trim() !== correlationId)
+    .map((c) => c.trim());
+  if (orderAfter.length > MESSAGE_ORDER_AFTER_MAX) {
+    admitted(); // 이 메시지는 핸들러에 가지 않는다 — 이것을 기다리는 뒤 메시지를 놓는다.
+    if (promptAnswerId !== undefined) reopenPromptAnswer(promptAnswerId);
+    writeJson(res, 400, { error: "invalid orderAfter: too many", code: "invalid-order-after" });
+    return;
+  }
+  if (orderAfter.length > 0) await Promise.all(orderAfter.map((c) => messageOrder.after(threadKey, c)));
   // ★업로드 확정 — **기존 판정을 전부 지난 뒤, 핸들러 직전**(설계 §2-2). 핸들러를 부르지 못하고 빠지는 길은
   //  업로드를 되돌리고(이동 실패 → 원위치) 소비한 선택지 답도 다시 연다 — 확정 실패가 «답할 권리» 를 먹지 않게.
-  const promptAnswerId = typeof body.promptId === "string" && body.promptId !== "" ? body.promptId : undefined;
   let committed: { consume: () => void } | undefined;
   if (uploadIds.length > 0) {
     const uploads = ctx.uploads ?? null;
     const claim = uploads === null ? ({ ok: false, status: 409, code: "upload-missing" } as const) : uploads.claim(uploadIds, threadKey);
     if (!claim.ok) {
       if (promptAnswerId !== undefined) reopenPromptAnswer(promptAnswerId);
+      admitted();
       writeUploadRejection(res, claim);
       return;
     }
@@ -212,6 +247,7 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
     });
     if (!moved.ok) {
       if (promptAnswerId !== undefined) reopenPromptAnswer(promptAnswerId);
+      admitted();
       writeInternalError(res, "/messages upload commit", new Error("upload move failed"));
       return;
     }
@@ -258,6 +294,7 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
   // 넘김 — 묘비(`consumed`)와 핸들러 호출이 **같은 동기 구간**이다(기다리는 것은 그 뒤).
   committed?.consume();
   const racers: Promise<unknown>[] = [ctx.channelHandler(msg)];
+  admitted(); // 핸들러가 이 메시지를 받았다(끼움·줄 세움·새 턴은 그 안에서 동기로 정해진다) — 뒤 메시지를 놓는다.
   if (bounded) {
     racers.push(
       new Promise<never>((_, reject) => {
@@ -307,6 +344,7 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
   }
   return;
 };
+
 
 export const handleChatHistory = async (ctx: RouteCtx): Promise<void> => {
   const { res, url } = ctx;

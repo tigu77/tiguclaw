@@ -46,7 +46,16 @@ export interface UploadView {
   writing?: boolean;
   /** release·TTL 정리가 이 항목을 지우는 중이다(곧 묘비/소멸). */
   removing?: boolean;
+  /** 마지막 쓰기부터 TTL 이 지났다(`stagingExpired`) — 정리가 아직 안 돌았어도 확정하지 않는다. */
+  expired?: boolean;
 }
+
+/**
+ * **업로드가 만료됐나** — 마지막 쓰기부터 `STAGING_TTL_MS` 가 지났다(2026-12-13). 정리(`sweep`)가 지울 대상과 확정(`claim`)이 거절할 대상이 같은 판정이다.
+ * ★정리는 주기로 돌고 앞 정리가 길면 늦어진다 — 그 사이 만료된 업로드를 확정하면 «만료 = 더는 못 넘어간다» 를 믿는 쪽(늦게 온 앞 메시지의
+ *  거절 기록 수명, `routes-chat.ts` `MESSAGE_ORDER_SKIP_KEEP_MS`)이 틀린다. 그래서 확정도 이 판정을 본다.
+ */
+export const stagingExpired = (touchedAt: number, nowMs: number): boolean => nowMs - touchedAt > STAGING_TTL_MS;
 
 export type Verdict =
   | { ok: true }
@@ -147,7 +156,7 @@ export const commitVerdict = (
   let total = 0;
   for (const id of ids) {
     const e = lookup(id);
-    if (e === undefined || e.removing === true || e.threadKey !== threadKey || (e.state !== "open" && e.state !== "ready" && e.state !== "moving")) {
+    if (e === undefined || e.removing === true || e.expired === true || e.threadKey !== threadKey || (e.state !== "open" && e.state !== "ready" && e.state !== "moving")) {
       missing = true;
       continue;
     }

@@ -65,6 +65,7 @@ export async function disconnectNoticeDom(reply: string, sse: string, virtualiza
     fetch: async () => { now += 15_000; throw new Error("network disconnected"); },
     messageReachedServer: async () => arrived,
     arrivalOutcome: (value: boolean | null) => ({ normal: value === true }),
+    foldRejectedQueuedBubble() {}, // 낙관 버블 접기(axis1-options.js) — 이 검사는 버블을 만들지 않는다(유휴 방·첨부 없음).
   });
   // Execute the actual product stale gate, append, divider and DOM mount paths.
   // Exclude unrelated history/scroll listeners; vtCap runs unchanged below the cap.
@@ -72,6 +73,7 @@ export async function disconnectNoticeDom(reply: string, sse: string, virtualiza
     section(virtualization, "      const VT_", "      const vtPrependOlder") +
     section(virtualization, "      const vtCap =", "\n      };" ) + "\n      };\n" +
     section(sse, "      const renderLocalChat =", "\n      };" ) + "\n      };\n" +
+    section(reply, "      const ORDER_HOLD_MAX_MS =", "      const waitUploadRetry") + // 같은 대화 순서 줄(2026-12-13) — sendChatMessage 가 부른다
     section(reply, "      const sendChatMessage =", "      const submitOptionValue") +
     '\n globalThis.send = sendChatMessage; renderLocalChat("reply", "existing history", { ts: Date.now() - 1000 });', context,
   );

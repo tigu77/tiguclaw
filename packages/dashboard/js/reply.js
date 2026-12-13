@@ -265,21 +265,41 @@
       const turnStartWaiters = new Map(); // threadKey → Set(그 대화의 다음 `llm.turn_meta` 에 놓을 함수)
       // threadKey → 보냈지만 접수를 아직 모르는 첨부 메시지의 상관 id 들(보낸 순서). 다음 메시지의 `orderAfter` = 이 목록 전부.
       //  ★전부를 싣는다 — 뒤 첨부 C 가 브리지에 닿지 못해도 그 앞 A 를 다음 메시지가 직접 기다리게(C 를 거쳐 이어지는 순서는 C 가 도착해야만 선다).
-      //  지우는 때: 그 메시지의 접수 echo · 정해진 응답 · 도착 확인이 «넘김/안 넘김» 으로 끝남 · 그것을 `orderAfter` 로 실은 뒤 메시지가
-      //  핸들러까지 간 응답을 받음(브리지가 실은 것 전부를 기다렸다). 확인이 «모름» 으로 끝나면 남긴다.
+      //  지우는 때: 정해진 응답 · 도착 확인이 «넘김/안 넘김» 으로 끝남 · 그것을 `orderAfter` 로 실은 뒤 메시지가 핸들러까지 간 응답을 받음
+      //  (브리지가 실은 것 전부의 자리 확정을 기다렸다). 확인이 «모름» 으로 끝나면 남긴다.
+      //  ★접수 echo 로는 지우지 않는다(2026-12-13) — echo 는 핸들러 진입이고, 브리지는 그 뒤 자리 확정(끼워넣기 채널이 열림 등)까지 뒤 메시지를
+      //   붙든다. echo 로 지우면 시한으로 나간 뒤 메시지가 `orderAfter` 없이 새 턴의 준비 사이에 닿아 다음 턴으로 줄 섰다(GPT R2 #1).
+      //   응답 시한(504 running)도 같다 — 핸들러는 아직 돈다(자리 미정일 수 있다).
       const unadmitted = new Map();
+      // 상관 id → 그 첨부를 올린 브리지 수명(`bootId`). 뒤 메시지가 `orderAfterBoots` 로 함께 싣는다 — 브리지는 자기 수명이 아닌 앞 메시지를
+      //  기다리지 않는다(그 수명이 끝나 그 첨부는 이제 어디서도 확정되지 않는다 — 재시작 뒤 첫 메시지의 10초 대기를 없앤다, GPT R3 #2).
+      const unadmittedBoot = new Map();
+      // 도착은 확인됐고(504 running · 응답 유실 뒤 `consumed`) 자리만 모르는 상관 id — 뒤 메시지가 `orderAfterArrived` 로 싣는다. 브리지는 그 기록이
+      //  있으면 자리 확정까지 기다리고, 없으면(정리됨 — 이미 끝났다) 도착을 새로 기다리지 않는다(GPT R5 #2).
+      const unadmittedArrived = new Set();
+      // 도착 표시는 **아직 추적 중인** id 에만 — 이미 뺀 id 에 늦은 응답·echo 가 오면 되살리지 않는다(GPT R6 #2 — 집합 누수).
+      const markArrived = (tk, cid) => { if ((unadmitted.get(tk) || []).includes(cid)) unadmittedArrived.add(cid); };
       const forgetUnadmitted = (tk, cid) => {
         const list = unadmitted.get(tk);
         const k = list ? list.indexOf(cid) : -1;
         if (k < 0) return;
         list.splice(k, 1);
+        unadmittedBoot.delete(cid);
+        unadmittedArrived.delete(cid);
         if (list.length === 0) unadmitted.delete(tk);
       };
       const noteMessageAccepted = (cid) => {
         if (!cid) return;
         const f = orderWaiters.get(cid);
         if (f) f();
-        for (const tk of [...unadmitted.keys()]) forgetUnadmitted(tk, cid);
+        // echo = 핸들러 진입 — 도착의 증거(자리는 아직 모른다 — `orderAfter` 엔 남긴다, GPT R6 #1).
+        for (const [tk, list] of unadmitted) if (list.includes(cid)) markArrived(tk, cid);
+      };
+      // 브리지가 그 상관 id 의 자리 확정(또는 끝남)을 알렸다(`channel.message.placed`) — 이제 뒤 메시지의 `orderAfter` 에서 뺀다.
+      //  ★자리는 브리지(코어 `onPlaced`)만 안다 — 같은 대화의 턴 시작 신호로 추론하지 않는다(재연결이 다시 보낸 옛 신호·놓친 신호, GPT R8).
+      //  브리지와 같은 키(대화 · 상관 id)로 정확히 그 한 건만 — 다른 대화의 같은 id 알림이 이 대화의 순서 보장을 지우지 않게(GPT R9 #2).
+      const noteMessagePlaced = (tk, cid) => {
+        if (typeof tk === "string" && tk !== "" && cid) forgetUnadmitted(tk, cid);
       };
       const noteTurnStarted = (tk) => {
         const set = tk ? turnStartWaiters.get(tk) : undefined;
@@ -563,11 +583,19 @@
         //  첨부 메시지는 보낸 순간부터 접수를 알 때까지 이 대화의 «앞 메시지» 가 된다.
         const pendingBefore = unadmitted.get(sentTo) || [];
         const orderAfter = isStop || !sameQueue ? [] : pendingBefore.slice(); // 전부 — 자르면 가장 오래된 앞 첨부를 조용히 버린다(R4).
-        if (upload) unadmitted.set(sentTo, [...pendingBefore, correlationId]);
+        if (upload) { unadmitted.set(sentTo, [...pendingBefore, correlationId]); if (upload.bootId) unadmittedBoot.set(correlationId, upload.bootId); }
+        const orderAfterBoots = Object.fromEntries(orderAfter.filter((c) => unadmittedBoot.has(c)).map((c) => [c, unadmittedBoot.get(c)]));
+        const orderAfterArrived = orderAfter.filter((c) => unadmittedArrived.has(c));
         // 이 메시지의 접수가 정해졌다 — 목록에서 뺀다. `resolvedAhead` = 브리지가 실은 `orderAfter` 전부를 기다린 뒤 핸들러까지 갔다(그것들도 뺀다).
-        const settleAdmission = (resolvedAhead) => {
-          forgetUnadmitted(sentTo, correlationId);
+        const settleAdmission = (resolvedAhead, own = true) => {
+          if (own) forgetUnadmitted(sentTo, correlationId);
           if (resolvedAhead) for (const c of orderAfter) forgetUnadmitted(sentTo, c);
+        };
+        // 응답 없이 끝난 전송의 도착 확인 결과 — «안 넘김» 일 때만 뺀다. «넘김»(`consumed` — 핸들러에 넘겼다)은 자리 확정이 아니고(새 턴 준비 중일 수
+        //  있다 — 뒤 메시지는 계속 `orderAfter` 로 싣는다, GPT R3 #1) «모름»(`null`)도 남긴다. 응답 본문 있는 실패·연결 예외 두 가지가 이것 하나를 쓴다.
+        const settleAfterArrivalCheck = (reached) => {
+          if (upload ? reached === false : true) settleAdmission(false);
+          else if (upload && reached === true) markArrived(sentTo, correlationId); // 넘김 = 도착 확인 · 자리는 모름
         };
         // ★보낸 방에 켠다(R1 결함 3) — 업로드를 기다리는 사이 탭을 옮겼을 수 있다(응답 정리·SSE 도 `sentTo` 를 본다).
         setChatWorking(true, sentTo);
@@ -583,6 +611,8 @@
               correlationId,
               ...(typeof promptId === "string" && promptId !== "" ? { promptId } : {}),
               ...(orderAfter.length > 0 ? { orderAfter } : {}),
+              ...(Object.keys(orderAfterBoots).length > 0 ? { orderAfterBoots } : {}),
+              ...(orderAfterArrived.length > 0 ? { orderAfterArrived } : {}),
               // 대시보드 첨부는 업로드 id 로만 간다(파일 바이트는 이미 서버 스테이징에 있다 — 큐 순서 = 메시지 첨부 순서).
               ...(upload ? { uploads: upload.ids } : {}),
               ...(reply && reply.text ? { replyToText: reply.text } : {}),
@@ -599,7 +629,12 @@
           // 접수가 정해진 응답(성공 · 서버가 말한 거절 · 핸들러가 돈 5xx)이면 이 메시지는 더 이상 «앞 메시지» 가 아니다 — 놓기 **전에** 정해 둔다
           //  (뒤 메시지가 지난 값을 싣지 않게). 수락 불명(502 등)은 아래 확인 뒤 — 그동안 뒤 메시지는 `orderAfter` 로 이것을 기다린다.
           // 앞 메시지(`orderAfter`)가 정리됐다고 볼 수 있는 것은 핸들러까지 간 응답뿐이다(성공·`accepted`) — 이른 4xx(본문·모양·순서 거절)는 그 대기 전에 끝난다.
-          if (r.ok || r.status < 500 || data.accepted === true) settleAdmission(r.ok || data.accepted === true);
+          // 응답 시한(504 running)은 이 메시지 자신은 남긴다 — 핸들러가 아직 돌아 브리지가 자리 확정을 기다릴 수 있다(뒤 메시지는 계속 `orderAfter` 로 싣는다).
+          // «아직 처리 중» 은 서버가 말한 것만 — 판정은 `sendRejectionAction`(아래 실패 처리와 같은 값) 하나다.
+          const act = r.ok ? null : sendRejectionAction(Date.now() - t0, r.status, data, busyAtPost);
+          const stillRunning = act !== null && act.stillRunning;
+          if (r.ok || r.status < 500 || data.accepted === true) settleAdmission(r.ok || data.accepted === true, !stillRunning);
+          if (stillRunning && upload) markArrived(sentTo, correlationId); // 도착 확인 · 자리는 모름
           if (lane) lane.done();
           if (!r.ok) {
             // ★판정은 `sendRejectionAction`(순수)가 한다 — 여기 인라인으로 두면 «되돌리나»·
@@ -608,7 +643,6 @@
             //  신고를 그렇게 읽고 `tellUser` 를 켰는데 증상이 그대로였다 — 진짜 원인은
             //  **504 를 거절로 읽어 되돌린 것**이다. 자세한 사슬은 `util.js` 의 그 함수 주석.
             // ★`busyAtPost` = 이 POST **직전에** 이 탭이 바빴나 — 닫힌 선택지의 답 거절(2026-10-26)은 이번 전송이 켠 작업 표시만 끈다(판정은 그 함수).
-            const act = sendRejectionAction(Date.now() - t0, r.status, data, busyAtPost);
             // 닫힌 선택지의 답은 큐에 안 들어갔다 — 바쁠 때 만든 «대기 중» 버블은 큐 취소와 같은 모양으로 접는다.
             if (act.closed) foldRejectedQueuedBubble(correlationId);
             // ★★**5xx 는 «안 받았다» 가 아니라 «모른다» 다** (2026-09-20, 회사돌쇠 검토 ①).
@@ -625,8 +659,7 @@
             if (upload !== null && act.restore && act.status >= 400 && act.status < 500) releaseUploads(upload.ids, upload.bootId);
             if (act.restore && !(act.status >= 400 && act.status < 500)) {
               const reached = upload ? await confirmUploadArrival(upload) : await messageReachedServer(sentTo, text, t0);
-              // 확인이 «넘김/안 넘김» 으로 끝났으면 뺀다. «모름»(`null`)이면 남긴다 — 브리지가 아직 옮기는 중일 수 있다(뒤 메시지가 계속 기다린다).
-              if (upload ? reached !== null : true) settleAdmission(false);
+              settleAfterArrivalCheck(reached);
               // ★판정은 `arrivalOutcome`(순수) 하나다 — 아래 연결-끊김 가지와 **같은 것**을
               //  부른다. 종전엔 이 가지만 `act.clearWorking` 을 따라 「작업 중」을 껐다.
               if (arrivalOutcome(reached).normal) return { ok: true };
@@ -690,7 +723,7 @@
           //   **모른다**"*. 같은 불확실성이 10초 안쪽에도 있는데 거기서만 «안다» 고
           //   단정하고 있었다. 이제 **시간으로 가르지 않고 사실을 확인한다.**
           const arrived = upload ? await confirmUploadArrival(upload) : await messageReachedServer(sentTo, text, t0);
-          if (upload ? arrived !== null : true) settleAdmission(false);
+          settleAfterArrivalCheck(arrived);
           // ★서버가 받았으면 **평범한 전송과 결과가 같다** — 되돌리지도, 알리지도 않는다
           //  (2026-09-22: 창을 닫으려다 만 것만으로도 이 안내가 떴다. 잘 된 일에 말을
           //   거는 것이라 소음이다). 「작업 중」은 그대로 켜 두므로 화면은 계속 말해 준다.

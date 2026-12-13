@@ -824,7 +824,7 @@ export const check: RegressionCheck = {
       const admit = (m: Rec): Promise<unknown> => tl.admitTurn(m, {
         steeringEnabled: false, steerable: () => true, channels: new Map(), onSteered: () => undefined,
         onQueued: (q: Rec) => { const n = tl.queuedMessageNotice(q); a.say(String(n.payload["threadKey"]), "", n.ts, n.payload, n.type); },
-        onSkipped: () => undefined, enqueue: () => Promise.resolve(), run: () => Promise.resolve(),
+        onSkipped: () => undefined, enqueue: () => Promise.resolve(), queuedBehind: () => true, run: () => Promise.resolve(),
       });
       await admit({ channel: "telegram", threadKey: "t1", text: "", synthetic: true, receivedAt: Date.now() });
       await admit({ channel: "telegram", threadKey: "t1", text: "/model", receivedAt: Date.now() });
@@ -838,7 +838,7 @@ export const check: RegressionCheck = {
       out.push(assert(
         "★Y2r(c) 끼워넣기를 받지 않는 턴의 줄 선 말 → 도착 알림으로 대기가 끝난다(합성·명령·다른 대화로는 안 끝남) · 알림엔 본문이 없다 · src/index.ts 의 `onQueued` 가 그 알림을 낸다",
         still && r !== null && textOf(r).includes("새 메시지") && a.mains().length === 0 && n.type === "channel.message.queued" && n.ts === 5678 &&
-          n.payload["receivedAt"] === 1234 && n.payload["text"] === undefined && /onQueued: \(m\) => \{[\s\S]{0,400}bus\.publish\(queuedMessageNotice\(m\)\)/.test(srcIdx),
+          n.payload["receivedAt"] === 1234 && n.payload["text"] === undefined && /onQueued: \(m, behind\) => \{[\s\S]{0,400}bus\.publish\(queuedMessageNotice\(m\)\)/.test(srcIdx),
         r === null ? "안 끝남" : { still, n, t: textOf(r).slice(0, 100) }));
       await a.plugin.stop();
     }

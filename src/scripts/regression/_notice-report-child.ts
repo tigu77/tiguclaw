@@ -39,7 +39,7 @@ const turns: Msg[] = [];
 //  ★진입점 고유의 것(사본 좌표·제안 설정·로그)만 대역이다 — 사본·제안은 횟수만 센다.
 const { admitTurn, openTurnSteering, endTurn } = await import("../../core/entry/turn-lifecycle.js");
 const { finishTurnOutput: finishOut, deliverTurnReply } = await import("../../core/entry/reply-command.js");
-const { enqueueThreadTurn } = wj;
+const { enqueueThreadTurn, threadHasQueuedTurn } = wj;
 const steerChans = new Map();
 const inflight = new Map<string, object>();
 const ctr = { steered: 0, fanOut: 0, suggest: 0, omitted: 0, delivered: 0 };
@@ -57,6 +57,7 @@ const realishHandler = (m: never): Promise<unknown> =>
     onQueued: () => undefined,
     onSkipped: (x) => { turns.push({ threadKey: x.threadKey, text: "(skipped)", turnOrigin: x.turnOrigin, reportDefault: x.reportDefault }); },
     enqueue: enqueueThreadTurn,
+    queuedBehind: threadHasQueuedTurn,
     run: async (msg) => {
       turns.push({ threadKey: msg.threadKey, text: msg.text, turnOrigin: msg.turnOrigin, reportDefault: msg.reportDefault, synthetic: msg.synthetic, hasBeforeTurn: msg.beforeTurn !== undefined } as never);
       const ac = new AbortController();

@@ -61,7 +61,7 @@ export const check: RegressionCheck = {
       "virtualization.js": ["vtTsOf", "vtNewestTs", "vtIsStaleForAppend", "vtMakeItem", "vtAppend", "vtReposition", "confirmTurnGroupTs", "createTurnCard", "createDeltaGroup", "ensureReplyBubble"],
       "token-delta.js": ["renderDelta", "renderActivity", "interruptOpenTurn", "completeTurnGroup"],
       "axis1-options.js": ["queueOptimisticBubble", "addQueuedMarks", "foldQueuedEntry", "foldRejectedQueuedBubble", "cancelQueuedBubble"],
-      "reply.js": ["ORDER_HOLD_MAX_MS", "orderLanes", "orderWaiters", "turnStartWaiters", "unadmitted", "forgetUnadmitted", "noteMessageAccepted", "noteTurnStarted", "enterOrderLane", "waitOrderTurn", "sendChatMessage", "messageReachedServer"],
+      "reply.js": ["ORDER_HOLD_MAX_MS", "orderLanes", "orderWaiters", "turnStartWaiters", "unadmitted", "unadmittedBoot", "unadmittedArrived", "markArrived", "forgetUnadmitted", "noteMessageAccepted", "noteMessagePlaced", "noteTurnStarted", "enterOrderLane", "waitOrderTurn", "sendChatMessage", "messageReachedServer"],
       "util.js": ["sendRejectionAction", "arrivalOutcome"],
       "channel-hints.js": ["renderChannelMessage"],
       "sse.js": ["renderEvent"],

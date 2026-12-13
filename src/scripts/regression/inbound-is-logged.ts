@@ -36,8 +36,9 @@ const run = async (): Promise<Assertion[]> => {
         // 끼워넣기 수락·줄 적재의 갈림은 `admitTurn`(2026-11-01 진입점에서 옮김) — 갈래마다 진입점이 넘긴 기록 함수를 부른다.
         /onSteered: \(m\) => \{\s*console\.log\(inboundLine\(m, "steer"\)\)/.test(src) &&
         // 블록이어도(도착 알림 발행이 붙었다) 기록 한 줄이 **첫 문장**으로 그대로 남아야 한다 — 발행이 던져도 기록은 이미 나갔다.
-        /onQueued: \(m\) => (?:\{\s*)?console\.log\(inboundLine\(m, threadHasQueuedTurn\(m\.threadKey\) \? "queued" : "new"\)\)/.test(src) &&
-        /steerIntoTurn\(d\.channels, msg\)\) return Promise\.resolve\(d\.onSteered\(msg\)\);\s*[\s\S]{0,200}?d\.onQueued\(msg\);\s*return d\.enqueue\(/.test(readFileSync(new URL("../../core/entry/turn-lifecycle.ts", import.meta.url), "utf8")) &&
+        //  줄 갈래의 «앞 턴 뒤인가» 는 `admitTurn` 이 한 번 정해 넘긴다(2026-12-13 — 자리 확정 `onPlaced` 도 같은 값을 쓴다) · 진입점은 `threadHasQueuedTurn` 을 그 판정으로 준다.
+        /onQueued: \(m, behind\) => (?:\{\s*)?console\.log\(inboundLine\(m, behind \? "queued" : "new"\)\)/.test(src) && /queuedBehind: threadHasQueuedTurn,/.test(src) &&
+        /steerIntoTurn\(d\.channels, msg\)\) return Promise\.resolve\(d\.onSteered\(msg\)\);\s*[\s\S]{0,200}?const behind = d\.queuedBehind\(msg\.threadKey\);\s*d\.onQueued\(msg, behind\);\s*const queued = d\.enqueue\(/.test(readFileSync(new URL("../../core/entry/turn-lifecycle.ts", import.meta.url), "utf8")) &&
         /synthetic: msg\.synthetic === true,/.test(src) &&
         // 즉시 처리 명령 다섯 갈래 모두 — 큐를 안 타니 위 두 자리에 안 걸린다.
         (src.match(/console\.log\(inboundLine\(msg, "command"\)\);\s*publishInboundEcho\(msg\);/g) ?? []).length >= 5,

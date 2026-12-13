@@ -275,6 +275,8 @@
         // 수신 시각 갱신은 호출자(connectStream)가 이미 했으므로 여기선 **렌더 0**으로 즉시 반환
         // (이벤트 카운트·로그·채팅 어디에도 안 샘).
         if (ev && ev.type === "stream.heartbeat") return;
+        // 첨부 메시지의 자리 확정(브리지 — 2026-12-13 순서 `reply.js` `noteMessagePlaced`) — 순서 상태만 고치고 끝(이벤트 수·로그·개요에 안 샘).
+        if (ev && ev.type === "channel.message.placed") { if (typeof noteMessagePlaced === "function" && ev.payload) noteMessagePlaced(ev.payload.threadKey, ev.payload.correlationId); return; }
         if (firstEvent) {
           const logEmpty = document.getElementById("log-empty");
           if (logEmpty) logEmpty.remove();

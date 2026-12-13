@@ -37,6 +37,10 @@ export const check: RegressionCheck = {
     const echo = (t: T, tk: string, cid: string): void => {
       t.dash.run(`renderEvent({ type: "channel.message.in", ts: Date.now(), payload: { threadKey: ${JSON.stringify(tk)}, text: "", correlationId: ${JSON.stringify(cid)} } })`);
     };
+    /** 브리지가 그 상관 id 의 자리 확정(또는 끝남)을 알렸다 — `channel.message.placed`. */
+    const placed = (t: T, tk: string, cid: string): void => {
+      t.dash.run(`renderEvent({ type: "channel.message.placed", ts: Date.now(), payload: { threadKey: ${JSON.stringify(tk)}, correlationId: ${JSON.stringify(cid)} } })`);
+    };
     /** 그 대화의 턴이 시작됐다 — 어댑터가 내는 `llm.turn_meta`(끼워넣기 채널은 그보다 먼저 열린다). */
     const turnMeta = (t: T, tk: string): void => {
       t.dash.run(`renderEvent({ type: "llm.turn_meta", ts: Date.now(), payload: { threadKey: ${JSON.stringify(tk)}, adapter: "codex", model: "m" } })`);
@@ -93,8 +97,107 @@ export const check: RegressionCheck = {
         "★②-1 A 업로드 중 B 의 /messages 0(B 는 «대기 중» 버블·로컬 ✕) → A 업로드 끝 → A 만 → A 의 접수 echo 만으로는 B 0(턴 시작 준비 중) → 그 대화의 turn_meta 에 B 정확히 1회(A 응답은 아직 붙잡힘 — 답변 완료까지 줄 세우지 않는다) · B 는 `orderAfter`=A 를 싣는다(echo 가 그 값보다 늦을 수 있는 브리지 쪽 순서 보장)",
         duringUpload === 0 && heldBubble && JSON.stringify(afterUpload) === JSON.stringify(["A 이 사진 봐줘"]) &&
           echoOnly === 1 && JSON.stringify(afterEcho) === JSON.stringify(["A 이 사진 봐줘", "B 3절만 요약"]) && later === 2 && msgs(t).length === 2 &&
-          (bOrderAfter === undefined || JSON.stringify(bOrderAfter) === JSON.stringify([aCid])),
+          (bOrderAfter === undefined || JSON.stringify(bOrderAfter) === JSON.stringify([aCid])), // 턴 시작 뒤엔 A 가 자리를 잡았다 — 실어도·안 실어도 브리지는 곧바로 넘긴다(②-1c)
         show({ duringUpload, heldBubble, afterUpload, echoOnly, afterEcho, bOrderAfter, aCid, later, final: msgs(t).map((m) => m.text) }),
+      ));
+    }
+    // ── ② echo 만 받고(턴 시작 신호 없음) 10초 · A 가 응답 시한 504(running) — 둘 다 B 는 `orderAfter`=A 를 싣는다 (2026-12-13 GPT R2 #1) ──
+    //  echo 는 핸들러 진입일 뿐이다 — 브리지는 그 뒤 A 의 자리 확정(끼워넣기 채널이 열림)까지 B 를 붙든다. 싣지 않으면 B 가 A 의 턴 준비 사이에
+    //  닿아 다음 턴으로 줄 섰다. 504 running 도 핸들러는 아직 돈다.
+    {
+      const t = await boot();
+      const tk = t.dash.run("activeThreadKey") as string;
+      const { put } = await startAB(t);
+      put.resolve({ status: 200, body: { size: 3 } });
+      await t.clock.advance(20);
+      const aCid = String(msgs(t)[0]?.correlationId ?? "");
+      echo(t, tk, aCid);
+      await t.clock.advance(9_000);
+      const at9s = msgs(t).length;
+      await t.clock.advance(1_100);
+      const bAfter = msgs(t)[1]?.orderAfter;
+      const bArrived = msgs(t)[1]?.orderAfterArrived;
+      const t2 = await boot();
+      const { put: put2, aHeld: aHeld2 } = await startAB(t2);
+      put2.resolve({ status: 200, body: { size: 3 } });
+      await t2.clock.advance(20);
+      const a2Cid = String(msgs(t2)[0]?.correlationId ?? "");
+      aHeld2.resolve({ status: 504, body: { error: "timeout", accepted: true, running: true } });
+      await t2.clock.advance(20);
+      const b2After = msgs(t2)[1]?.orderAfter;
+      const b2Arrived = msgs(t2)[1]?.orderAfterArrived;
+      // A 하나만(뒤 메시지의 응답이 A 를 빼는 길을 막고) 504 running → echo 만이면 다음 C 가 A 를 싣는다 · 같은 대화의 턴 시작(재연결이 다시 보낸 옛 턴
+      //  신호일 수 있다)으로는 빼지 않는다 — D 도 싣는다 · 브리지의 그 id 자리 확정 알림(`channel.message.placed`)에만 뺀다 — E 는 싣지 않고 추적 상태 0
+      const t3 = await boot();
+      const tk3 = t3.dash.run("activeThreadKey") as string;
+      t3.queue([["a.png", "image/png", 3]]);
+      t3.srv.onMessages = (b) => (Array.isArray(b.uploads) ? { status: 504, body: { error: "timeout", accepted: true, running: true } } : hangReply()) as never;
+      await t3.submit("A3 시한");
+      await t3.clock.advance(50);
+      const a3Cid = String(msgs(t3)[0]?.correlationId ?? "");
+      echo(t3, tk3, a3Cid);
+      await t3.submit("C3 echo 뒤");
+      await t3.clock.advance(20);
+      const c3 = msgs(t3).find((m) => m.text === "C3 echo 뒤");
+      turnMeta(t3, tk3); // 옛 턴 신호의 재생일 수 있다 — A 의 자리 증거가 아니다
+      await t3.submit("D3 턴 신호 뒤");
+      await t3.clock.advance(20);
+      const d3s = msgs(t3).filter((m) => m.text === "D3 턴 신호 뒤");
+      placed(t3, "dashboard:other-thread", a3Cid); // 다른 대화의 같은 상관 id — 이 대화의 A 는 그대로
+      await t3.submit("D3b 다른 대화 알림 뒤");
+      await t3.clock.advance(20);
+      const d3b = msgs(t3).filter((m) => m.text === "D3b 다른 대화 알림 뒤");
+      const evCountBefore = t3.dash.run(`evCount`) as number;
+      placed(t3, tk3, a3Cid);
+      const evCountAfter = t3.dash.run(`evCount`) as number; // 순서 신호는 이벤트 수에 안 샌다
+      await t3.submit("E3 자리 확정 뒤");
+      await t3.clock.advance(20);
+      const e3s = msgs(t3).filter((m) => m.text === "E3 자리 확정 뒤");
+      const left3 = t3.dash.run(`unadmittedArrived.size > 0 || unadmittedBoot.size > 0 || (unadmitted.get(${JSON.stringify(tk3)}) || []).length > 0`) as boolean;
+      // 자리 확정 알림으로 먼저 뺀 A 에 늦은 504 가 와도 도착 표시·목록을 되살리지 않는다
+      const t7 = await boot();
+      const tk7 = t7.dash.run("activeThreadKey") as string;
+      t7.queue([["a.png", "image/png", 3]]);
+      const a7Held = deferred<{ status: number; body?: unknown }>();
+      t7.srv.onMessages = (b) => (Array.isArray(b.uploads) ? a7Held.promise : { status: 200, body: { replyText: "" } }) as never;
+      await t7.submit("A7 늦은 504");
+      await t7.clock.advance(50);
+      const a7Cid = String(msgs(t7)[0]?.correlationId ?? "");
+      echo(t7, tk7, a7Cid);
+      placed(t7, tk7, a7Cid);
+      a7Held.resolve({ status: 504, body: { error: "timeout", accepted: true, running: true } });
+      await t7.clock.advance(50);
+      const late504 = t7.dash.run(`unadmittedArrived.has(${JSON.stringify(a7Cid)}) || (unadmitted.get(${JSON.stringify(tk7)}) || []).includes(${JSON.stringify(a7Cid)})`) as boolean;
+      // 첨부 + 턴 없는 명령 · echo 두 번 · 자리 확정 알림 · 응답 유실(502) → release 관측 consumed — 뒤 메시지 없이도 추적 상태 0
+      const t8 = await boot();
+      const tk8 = t8.dash.run("activeThreadKey") as string;
+      t8.queue([["a.png", "image/png", 3]]);
+      const a8Held = deferred<{ status: number; body?: unknown }>();
+      t8.srv.onMessages = (b) => (Array.isArray(b.uploads) ? a8Held.promise : { status: 200, body: { replyText: "" } }) as never;
+      t8.srv.onRelease = () => ({ status: 200, body: { boot: "same", results: { u1: "consumed" } } });
+      await t8.submit("/clear 첨부 응답 유실");
+      await t8.clock.advance(50);
+      const a8Cid = String(msgs(t8)[0]?.correlationId ?? "");
+      echo(t8, tk8, a8Cid);
+      echo(t8, tk8, a8Cid);
+      placed(t8, tk8, a8Cid);
+      a8Held.resolve({ status: 502, body: { error: "bridge unreachable" } });
+      await t8.clock.advance(300);
+      const left8 = t8.dash.run(`unadmittedArrived.size > 0 || unadmittedBoot.size > 0 || (unadmitted.get(${JSON.stringify(tk8)}) || []).length > 0`) as boolean;
+      out.push(assert(
+        "★②-1c A 504 running 뒤 echo 만이면 다음 C 는 `orderAfter`=A·`orderAfterArrived`=A · 같은 대화의 턴 신호(옛 신호 재생일 수 있다)로는 안 뺌 — D 도 `orderAfter`=A · 다른 대화의 같은 id 알림으로는 안 뺌 · 브리지의 그 대화·그 id 자리 확정 알림(`channel.message.placed`)에만 뺌(이벤트 수에 안 샘) — E 는 정확히 1건·`orderAfter` 없음·추적 상태 0 · 알림 뒤 늦은 504 는 되살리지 않음 · 턴 없는 첨부 명령은 echo 두 번+알림+응답 유실(consumed)에도 추적 상태 0",
+        a3Cid !== "" && JSON.stringify(c3?.orderAfter) === JSON.stringify([a3Cid]) && JSON.stringify(c3?.orderAfterArrived) === JSON.stringify([a3Cid]) &&
+          d3s.length === 1 && JSON.stringify(d3s[0]!.orderAfter) === JSON.stringify([a3Cid]) &&
+          d3b.length === 1 && JSON.stringify(d3b[0]!.orderAfter) === JSON.stringify([a3Cid]) && evCountAfter === evCountBefore &&
+          e3s.length === 1 && e3s[0]!.orderAfter === undefined && e3s[0]!.orderAfterArrived === undefined && !left3 &&
+          a7Cid !== "" && late504 === false && a8Cid !== "" && left8 === false,
+        show({ a3Cid, c3, d3s, d3b, evCountBefore, evCountAfter, e3s, left3, late504, left8 }),
+      ));
+      out.push(assert(
+        "★②-1b A 의 echo 만 받고 턴 시작 신호가 없으면 9초엔 B 0 → 10초에 B 1회 `orderAfter`=A(echo 로 A 를 빼지 않는다)·`orderAfterArrived`=A(echo = 도착 증거) · A 가 504 running 이면(echo 없이도) B 는 곧바로 나가되 `orderAfter`=A·`orderAfterArrived`=A",
+        at9s === 1 && msgs(t).length === 2 && JSON.stringify(bAfter) === JSON.stringify([aCid]) && JSON.stringify(bArrived) === JSON.stringify([aCid]) &&
+          msgs(t2).length === 2 && JSON.stringify(b2After) === JSON.stringify([a2Cid]) && JSON.stringify(b2Arrived) === JSON.stringify([a2Cid]),
+        show({ at9s, bAfter, bArrived, aCid, n2: msgs(t2).length, b2After, b2Arrived, a2Cid }),
       ));
     }
     // ── ② echo 를 못 받아도(SSE 끊김) — A 응답이 오면 그때, 응답도 없으면 10초 뒤 B 1회 · 접수를 모르는 동안 뒤 메시지는 `orderAfter`=A ──
@@ -121,7 +224,7 @@ export const check: RegressionCheck = {
       await t2.submit("D 하나 더");
       await t2.clock.advance(20);
       const dOrder = msgs(t2).at(-1)?.orderAfter !== undefined;
-      echo(t2, t2.dash.run("activeThreadKey") as string, a2Cid); // 늦게라도 접수를 알면 그다음부터는 싣지 않는다.
+      echo(t2, t2.dash.run("activeThreadKey") as string, a2Cid); // 늦은 echo — 이미 D 앞에서 빠졌으니 E 도 싣지 않는다(echo 자체는 빼는 근거가 아니다 — ②-1b).
       await t2.submit("E 마지막");
       await t2.clock.advance(20);
       const eOrder = msgs(t2).at(-1)?.orderAfter;
@@ -147,13 +250,54 @@ export const check: RegressionCheck = {
       const cWhileChecking = JSON.stringify(msgs(t).find((m) => m.text === "C 확인 중에 보냄")?.orderAfter) === JSON.stringify([aCid]);
       rel.resolve({ status: 200, body: { boot: "same", results: { u1: "consumed" } } });
       await t.clock.advance(50);
+      const resurrected = t.dash.run(`unadmittedArrived.has(${JSON.stringify(aCid)})`) as boolean; // C 의 응답으로 이미 뺀 A — 늦은 consumed 가 되살리지 않는다
       await t.submit("D 확인 뒤");
       await t.clock.advance(20);
-      const dAfter = msgs(t).find((m) => m.text === "D 확인 뒤")?.orderAfter;
+      const ds = msgs(t).filter((m) => m.text === "D 확인 뒤");
+      const dAfter = ds.length === 1 ? ds[0]!.orderAfter : "D 가 정확히 1건이 아님";
       out.push(assert(
-        "★②-2b A /messages 502(수락 불명) → release 관측이 끝나기 전 보낸 C 는 `orderAfter`=A(브리지가 A 의 넘김까지 기다리게) · 확인이 끝난 뒤 D 는 싣지 않음",
-        aCid !== "" && cWhileChecking && dAfter === undefined,
+        "★②-2b A /messages 502(수락 불명) → release 관측이 끝나기 전 보낸 C 는 `orderAfter`=A(브리지가 A 의 넘김까지 기다리게) · C 가 핸들러까지 간 응답을 받은 뒤 D 는 싣지 않음 · 그 뒤 늦은 consumed 가 A 의 도착 표시를 되살리지 않음",
+        aCid !== "" && cWhileChecking && dAfter === undefined && resurrected === false,
         show({ aCid, posts: msgs(t).map((m) => `${m.text}|${JSON.stringify(m.orderAfter ?? "")}`), dAfter }),
+      ));
+      // ★«넘김»(consumed — 핸들러에 넘겼다)은 자리 확정이 아니다(GPT R3 #1): 그 뒤 처음 보낸 D2 는 `orderAfter`=A2 · 그 첨부의 브리지 수명(`orderAfterBoots`)도 싣는다.
+      //  «안 넘김»(released)이면 뺀다 — 그 뒤 E3 는 싣지 않는다.
+      const t2 = await boot();
+      t2.queue([["a.png", "image/png", 3]]);
+      t2.srv.onMessages = (b) => (Array.isArray(b.uploads) ? { status: 502, body: { error: "bridge unreachable" } } : { status: 200, body: { replyText: "", steered: true } });
+      t2.srv.onRelease = () => ({ status: 200, body: { boot: "same", results: { u1: "consumed" } } });
+      await t2.submit("A2 불명");
+      await t2.clock.advance(200);
+      await t2.submit("D2 넘김 확인 뒤");
+      await t2.clock.advance(20);
+      const a2Cid = String(msgs(t2)[0]?.correlationId ?? "");
+      const d2 = msgs(t2).find((m) => m.text === "D2 넘김 확인 뒤");
+      const t3 = await boot();
+      t3.queue([["a.png", "image/png", 3]]);
+      t3.srv.onMessages = (b) => (Array.isArray(b.uploads) ? { status: 502, body: { error: "bridge unreachable" } } : { status: 200, body: { replyText: "", steered: true } });
+      t3.srv.onRelease = () => ({ status: 200, body: { boot: "same", results: { u1: "released" } } });
+      await t3.submit("A3 불명");
+      await t3.clock.advance(200);
+      await t3.submit("E3 안 넘김 확인 뒤");
+      await t3.clock.advance(20);
+      const e3 = msgs(t3).find((m) => m.text === "E3 안 넘김 확인 뒤");
+      // 연결 예외 가지(응답 자체가 없음 — «Failed to fetch»)도 같다: «넘김» 이면 남긴다
+      const t4 = await boot();
+      t4.queue([["a.png", "image/png", 3]]);
+      t4.srv.onMessages = (b) => (Array.isArray(b.uploads) ? "throw" : { status: 200, body: { replyText: "", steered: true } }) as never;
+      t4.srv.onRelease = () => ({ status: 200, body: { boot: "same", results: { u1: "consumed" } } });
+      await t4.submit("A4 끊김");
+      await t4.clock.advance(200);
+      await t4.submit("D4 넘김 확인 뒤");
+      await t4.clock.advance(20);
+      const a4Cid = String(msgs(t4)[0]?.correlationId ?? "");
+      const d4 = msgs(t4).find((m) => m.text === "D4 넘김 확인 뒤");
+      out.push(assert(
+        "★②-2c 응답 유실 뒤 release 관측 «넘김»(consumed)이면 A 는 남아 다음 D 가 `orderAfter`=A·`orderAfterBoots`={A:첨부의 bootId} · «안 넘김»(released)이면 다음 E 는 싣지 않음 · 연결 예외 가지도 «넘김» 이면 남김",
+        a2Cid !== "" && JSON.stringify(d2?.orderAfter) === JSON.stringify([a2Cid]) && JSON.stringify(d2?.orderAfterBoots) === JSON.stringify({ [a2Cid]: "B1" }) &&
+          JSON.stringify(d2?.orderAfterArrived) === JSON.stringify([a2Cid]) &&
+          msgs(t3).filter((m) => m.text === "E3 안 넘김 확인 뒤").length === 1 && e3 !== undefined && e3.orderAfter === undefined && a4Cid !== "" && JSON.stringify(d4?.orderAfter) === JSON.stringify([a4Cid]),
+        show({ d2, e3, d4 }),
       ));
     }
     // ── ② A 업로드 실패 · 로컬 ✕ · 4xx — B 는 1회, A 는 복원 · 4xx 는 회수 ──

@@ -21,7 +21,7 @@ import {
 import { formatResetAt, parseCooldownMs } from "./core/llm-runtime/rate-limit.js";
 import { signInGuideFor } from "./core/llm-runtime/sign-in-guide.js";
 import { flushEnvLoadLog } from "./core/load-env.js";
-import { admitTurn, endTurn, openTurnSteering, queuedMessageNotice, refuseWhileClosing } from "./core/entry/turn-lifecycle.js";
+import { admitTurn, endTurn, isSteerableMessage, openTurnSteering, placeUnsteerable, queuedMessageNotice, refuseWhileClosing } from "./core/entry/turn-lifecycle.js";
 import { repairRipgrepAtBoot } from "./core/ripgrep.js";
 import "./core/net-config.js"; // ★네트워크 전 — IPv4 우선(IPv6 블랙홀 환경서 텔레그램 전멸 방지).
 import os from "node:os";
@@ -1505,16 +1505,11 @@ bus.subscribe((event) => {
   }
 });
 
-// mid-turn steering 개입 판정(ADR 2026-07-16 §5) — steer 대상 = 일반 사용자 대화 메시지만.
-//  - 슬래시(`/…`)는 제어 명령(out-of-band /stop·/restart·/update 는 위에서 이미 처리, in-band
-//    /clear·/model 등은 큐로) → steering 대상 아님.
-//  - 합성(synthetic) turn(매니저 완료 재주입 등)은 사용자 메시지가 아니고 자체 프롬프트를 turn 으로
-//    처리해야 하므로 제외(steering 으로 새면 완료 통지 유실) — publishInboundEcho 스킵 대상과 정합.
+// mid-turn steering 개입 판정(ADR 2026-07-16 §5) — 판정은 `isSteerableMessage`(turn-lifecycle) 한 곳. 입구의 자리 확정(`placeUnsteerable`)도 같은 것을 쓴다.
 /** 이 대화가 띄워 아직 도는 백그라운드 작업 수 — `/stop` 이 끊지 않고 알린다. */
 const continuingJobs = (threadKey: string): number => listJobs({ runningOnly: true, ownerThreadKey: threadKey }).length;
 
-const steerable = (msg: IncomingMessage): boolean =>
-  msg.synthetic !== true && !msg.text.trim().startsWith("/");
+const steerable = (msg: IncomingMessage): boolean => isSteerableMessage(msg);
 
 // steering framing 과 채널 메시지 → 중립 SteeringInput 변환은 `core/steering.ts`(toSteeringInput)가 한다 — 답글 원문까지
 //  한 곳에서 싣고 회귀가 순수 함수로 재게 하려고 옮겼다(2026-10-06).
@@ -1733,12 +1728,13 @@ const queueHandler: MessageHandler = (msg) => {
       //  `{steered:true}` 를 답해 대시보드가 작업 중을 유지한다(2026-07-20). 비-대시보드 채널은 반환값을 안 쓴다.
       return STEERED_TURN_RESULT as unknown as void;
     },
-    onQueued: (m) => {
-      console.log(inboundLine(m, threadHasQueuedTurn(m.threadKey) ? "queued" : "new"));
+    onQueued: (m, behind) => {
+      console.log(inboundLine(m, behind ? "queued" : "new"));
       // 도착 알림 — 진행 중 도구가 «그 대화에 사람이 말을 걸었다» 를 줄 선 말의 턴 시작 전에 알게(§17 R1-1 · `queuedMessageNotice`).
       bus.publish(queuedMessageNotice(m));
     },
     onSkipped: (m, skip) => console.log(`${inboundLine(m, "skipped")} — ${skip}`),
+    queuedBehind: threadHasQueuedTurn,
     enqueue: enqueueThreadTurn,
     run: (m) => {
       // ★재개 턴이 **실제로 시작됐다** — 차례의 `beforeTurn` 이 통과한 바로 다음(한도 자동 이어가기 §3.4 «울렸다» 의 정의).
@@ -1760,7 +1756,7 @@ const queueHandler: MessageHandler = (msg) => {
 
 // 채널·재주입이 받는 입구 — 종료 중이면 맨 앞에서 거절한다(2026-10-09 적대 검토: 종료 중 도착한 메시지가 새 턴을
 //  열어 셸·잡을 만들다 force-exit 에 잘렸고, 종료 통지는 이미 지나가 그 턴은 아무에게도 «중단» 을 말하지 못했다).
-const serializedHandler: MessageHandler = refuseWhileClosing(() => shuttingDown, queueHandler);
+const serializedHandler: MessageHandler = refuseWhileClosing(() => shuttingDown, placeUnsteerable(queueHandler));
 
 // 완료 재주입(onWorkerComplete)이 메인 핸들러를 재진입할 수 있게 등록 (W-I1 단일 인격).
 // 재주입도 직렬 큐를 타도록 serializedHandler 를 넘긴다(완료-turn ↔ 유저 turn 직렬).

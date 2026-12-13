@@ -28,6 +28,8 @@ const SKIP_TYPES = new Set<string>([
   "llm.tool_call_delta",
   "channel.message.in",
   "channel.message.out",
+  // 첨부 메시지의 자리 확정 알림(2026-12-13) — 화면의 전송 순서용 실시간 신호. 감사 가치 0(대화 기록·전송 결과가 이미 남는다).
+  "channel.message.placed",
   // ★`endpoint.call` 은 2026-08-01 에 SKIP 에서 **뺐다**(= 영속한다).
   //  종전 사유: "라이브 SSE 로만 전달 / 영속 시 300자 절단 + events 비대 / 전문은
   //  transcripts 에 이미 영속". 전문이 transcripts 에 있는 건 사실이지만 **엔드포인트 뷰가

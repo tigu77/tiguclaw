@@ -105,7 +105,8 @@ export const check: RegressionCheck = {
     // ── ③ 배선 — 모든 입구가 문을 지나고, finally 가 출구를 부른다 ─────────────────────
     {
       const w = await sourceHas("../../index.ts", [
-        /const serializedHandler: MessageHandler = refuseWhileClosing\(\(\) => shuttingDown, queueHandler\)/,
+        // 입구 = 종료 문 → 끼워넣기 대상이 아닌 메시지의 자리 확정(2026-12-13 `placeUnsteerable`) → 직렬 줄
+        /const serializedHandler: MessageHandler = refuseWhileClosing\(\(\) => shuttingDown, placeUnsteerable\(queueHandler\)\)/,
         /await ch\.start\(serializedHandler\)/,
         /registerWorkerHandler\(serializedHandler\)/,
         /shuttingDown = true;/,

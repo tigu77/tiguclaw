@@ -21,19 +21,41 @@ export const turnTakesSteering = (msg: Pick<IncomingMessage, "turnOrigin" | "rep
   msg.turnOrigin !== "fork-carry" && msg.reportDefault !== "omit";
 
 /**
+ * **이 메시지를 진행 턴에 끼울 수 있나** — 끼워넣기 대상 = 일반 사용자 대화 메시지만(ADR 2026-07-16 §5). 진입점에서 옮겼다(2026-12-13 — 자리 확정과
+ *  검사가 같은 판정을 쓰게).
+ *  - 슬래시(`/…`)는 제어 명령(큐 밖 `/stop`·`/restart`·`/update` 등 · 큐 안 `/clear`·`/model` 등) → 끼워넣기 대상 아님.
+ *  - 합성(synthetic) 턴(매니저 완료 재주입 등)은 사용자 메시지가 아니고 자체 프롬프트를 턴으로 처리해야 하므로 제외(끼워넣기로 새면 완료 통지 유실).
+ */
+export const isSteerableMessage = (msg: Pick<IncomingMessage, "synthetic" | "text">): boolean =>
+  msg.synthetic !== true && !msg.text.trim().startsWith("/");
+
+/**
+ * **끼워넣기 대상이 아닌 메시지는 들어오는 즉시 자리를 확정한다**(`IncomingMessage.onPlaced`, 2026-12-13) — 제어 명령은 큐 안에서든 밖에서든
+ *  (`/compact`·`/mcp_login`·`/logs` …) 끼워넣기 채널 없이 끝까지 갈 수 있다. 붙들면 그 뒤 메시지가 코어 줄에 못 서 큐 취소가 안 되고,
+ *  명령이 끝나야 핸들러에 닿았다(GPT R1 #3·R2 #3). 확정은 비동기로 풀리므로 이 메시지가 줄에 서는 것(같은 동기 구간)이 먼저다.
+ */
+export const placeUnsteerable = (inner: MessageHandler): MessageHandler => (msg) => {
+  if (!isSteerableMessage(msg)) msg.onPlaced?.();
+  return inner(msg);
+};
+
+/**
  * 이 턴의 끼워넣기 채널을 연다 — 받지 않는 턴(`turnTakesSteering`)이거나 기능이 꺼져 있으면 **열지 않는다**(`undefined`).
  *  연 채널은 대화 키로 지도에 걸리고, `/stop` 뒤엔 닫힌다(`closeWhenStopped`). 진입점 클로저에서 뽑았다(2026-11-01 — 실행으로 잰다).
  */
 export const openTurnSteering = (
-  msg: Pick<IncomingMessage, "turnOrigin" | "reportDefault" | "threadKey">,
+  msg: Pick<IncomingMessage, "turnOrigin" | "reportDefault" | "threadKey" | "onPlaced">,
   channels: Map<string, SteeringChannel>,
   signal: AbortSignal,
   enabled: boolean,
 ): SteeringChannel | undefined => {
-  if (!enabled || !turnTakesSteering(msg)) return undefined;
-  const ch = createSteeringChannel();
-  channels.set(msg.threadKey, ch);
-  closeWhenStopped(ch, signal);
+  const ch = enabled && turnTakesSteering(msg) ? createSteeringChannel() : undefined;
+  if (ch !== undefined) {
+    channels.set(msg.threadKey, ch);
+    closeWhenStopped(ch, signal);
+  }
+  // 이 메시지가 연 턴의 자리가 정해졌다 — 채널을 연 뒤라야 뒤 메시지가 이 턴에 끼워진다(`IncomingMessage.onPlaced`).
+  msg.onPlaced?.();
   return ch;
 };
 
@@ -72,6 +94,9 @@ export const queuedMessageNotice = (
  *  트리거가 단 `beforeTurn` 을 마지막으로 물은 뒤(문자열이면 모델 없이 건너뜀) 턴을 돌린다(2026-11-01 진입점 인입 분기에서 뽑음 — 실행으로 잰다).
  * ★줄에 세우는 것은 **들어온 그 메시지**다 — 앞 턴(예: 보고 기본 생략 작업자 알림 턴)의 `reportDefault`·`beforeTurn` 이 옮겨 붙을 자리가 없다.
  * 끼워넣기를 받은 메시지는 `onSteered` 의 반환값으로 끝난다(진입점은 대시보드 «작업 중» 유지용 표식을 돌려준다).
+ * ★자리 확정(`msg.onPlaced`): 앞 턴 뒤 줄에 섰거나 끼워넣기가 꺼져 있으면 여기서 부른다(끼워넣기 대상이 아닌 메시지는 입구
+ *  `placeUnsteerable`). 곧바로 자기 턴이 되면(앞에 아무것도 없음) 그 턴이 끼워넣기 채널을 열 때(`openTurnSteering`) 부른다 — 그 사이에 놓인 뒤 메시지는 다음 턴으로 줄 섰다(2026-12-13 격리 실측). 끼움은 곧바로
+ *  끝나므로(반환) 부르지 않는다 — 채널이 핸들러 종료로 놓는다.
  */
 export const admitTurn = <S>(
   msg: IncomingMessage,
@@ -80,17 +105,21 @@ export const admitTurn = <S>(
     steerable: (m: IncomingMessage) => boolean;
     channels: Map<string, SteeringChannel>;
     onSteered: (m: IncomingMessage) => S;
-    onQueued: (m: IncomingMessage) => void;
+    /** `behind` = 그 대화에 앞서 돌거나 줄 선 턴이 있다(이 메시지는 그 뒤에 선다) · 거짓이면 곧바로 이 메시지의 턴이 된다. */
+    onQueued: (m: IncomingMessage, behind: boolean) => void;
     onSkipped: (m: IncomingMessage, reason: string) => void;
     enqueue: (threadKey: string, task: () => Promise<void>, opts?: { id?: string; onCancel?: () => void }) => Promise<void>;
+    /** 그 대화에 돌거나 줄 선 턴이 있나(진입점 = `threadHasQueuedTurn`). */
+    queuedBehind: (threadKey: string) => boolean;
     run: (m: IncomingMessage) => Promise<void>;
     queueOpts?: { id?: string; onCancel?: () => void };
   },
 ): Promise<void | S> => {
   if (d.steeringEnabled && d.steerable(msg) && steerIntoTurn(d.channels, msg)) return Promise.resolve(d.onSteered(msg));
   // 미적재(채널 없음 = 진행 턴 없음·받지 않는 턴 / 닫힘 = 결과 뒤 꼬리 창) → 새 턴.
-  d.onQueued(msg);
-  return d.enqueue(
+  const behind = d.queuedBehind(msg.threadKey);
+  d.onQueued(msg, behind);
+  const queued = d.enqueue(
     msg.threadKey,
     () => {
       const skip = msg.beforeTurn?.() ?? null;
@@ -102,6 +131,10 @@ export const admitTurn = <S>(
     },
     d.queueOpts,
   );
+  // 앞 턴 뒤에 섰다 — 뒤 메시지도 이 뒤에 선다(받지 않는 턴의 줄 · 큐 취소 대상 그대로). 끼워넣기가 꺼져 있으면 기다릴 채널이 없다 —
+  //  지금 놓는다(GPT R2 #2). 끼워넣기 대상이 아닌 메시지는 입구(`placeUnsteerable`)가 이미 놓았다. 그 밖에 곧바로 자기 턴이면 `openTurnSteering` 이 부른다.
+  if (behind || !d.steeringEnabled) msg.onPlaced?.();
+  return queued;
 };
 
 /**

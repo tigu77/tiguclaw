@@ -207,17 +207,29 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
       ...(opts?.caption !== undefined ? { caption: opts.caption } : {}),
     });
   // ★같은 대화의 접수 순서(2026-12-13 — `message-order.ts`). 이 메시지의 도착을 알리고, 화면이 «이 메시지 다음» 이라고 실은
-  //  앞 메시지(`orderAfter`)가 핸들러에 넘어가거나 거절될 때까지 기다린다 — 앞 첨부 메시지가 첨부를 옮기는 사이 추월하지 않게.
-  //  답변 완료는 기다리지 않는다(앞 턴이 진행 중이면 이 메시지는 그 턴에 끼워질 수 있다). `admitted` 는 핸들러에 넘긴 직후와
-  //  넘기지 못하고 빠지는 모든 길에서 부른다(여러 번 불러도 한 번).
+  //  앞 메시지(`orderAfter`)의 자리가 정해지거나 거절될 때까지 기다린다 — 앞 첨부 메시지가 첨부를 옮기는 사이 추월하지 않게.
+  //  답변 완료는 기다리지 않는다(앞 턴이 진행 중이면 이 메시지는 그 턴에 끼워질 수 있다). `admitted` 는 코어가 이 메시지의 자리를
+  //  정한 순간(`onPlaced` — 앞 턴 뒤 줄·명령이 연 턴·이 메시지가 연 턴의 끼워넣기 채널이 열림)과, 핸들러가 실제로 끝나거나 넘기지 못하고 빠지는 모든 길에서
+  //  부른다(여러 번 불러도 한 번). ★핸들러에 넘긴 직후에 놓으면 이르다 — 새 턴이 준비하는 사이 닿은 뒤 메시지가 다음 턴으로 줄 섰다
+  //  (2026-12-13 격리 실측: 첨부 이동 13초 → 화면 10초 시한으로 먼저 나온 B 가 A 핸들러 진입 5ms 뒤 닿아 «앞 턴 뒤에 대기»).
   const promptAnswerId = typeof body.promptId === "string" && body.promptId !== "" ? body.promptId : undefined;
-  const admitted = correlationId !== "" ? messageOrder.arrive(threadKey, correlationId) : () => {};
-  if (admitted === null) {
+  const settleOrder = correlationId !== "" ? messageOrder.arrive(threadKey, correlationId) : () => {};
+  if (settleOrder === null) {
     // 이 메시지가 늦게 왔다 — 그 사이 «이 메시지 다음» 인 메시지가 기다리다 먼저 진행했다. 받으면 순서가 뒤집히므로 받지 않는다(4xx = 안 받음 → 화면이 되돌린다).
     if (promptAnswerId !== undefined) reopenPromptAnswer(promptAnswerId);
     writeJson(res, 409, { error: translate("srv.chat.orderExpired"), code: "order-expired" });
     return;
   }
+  // 정리 + **그 상관 id 로 알림**(`channel.message.placed`) — 화면은 이 이벤트로만 그 id 를 뒤 메시지의 `orderAfter` 에서 뺀다. 같은 대화의 턴 시작
+  //  신호로 추론하면 재연결이 다시 보낸 옛 턴 신호에 일찍 지우거나, 그 신호를 놓치면 끝나도 못 지웠다(GPT R8). 여러 번 불러도 한 번.
+  let placedOnce = false;
+  const admitted = (): void => {
+    if (placedOnce) return;
+    placedOnce = true;
+    settleOrder();
+    // 화면이 추적하는 앞 메시지는 첨부 메시지뿐이다 — 그것만 알린다(모든 메시지마다 내지 않는다).
+    if (correlationId !== "" && uploadIds.length > 0) bus?.publish({ type: "channel.message.placed", ts: Date.now(), payload: { channel: ctx.channelName, threadKey, correlationId } });
+  };
   // `orderAfter` = 앞 메시지 상관 id 하나 또는 목록(아직 접수를 모르는 앞 첨부 전부 — 뒤 첨부가 브리지에 못 닿아도 그 앞을 기다리게).
   const orderAfter = (Array.isArray(body.orderAfter) ? body.orderAfter : [body.orderAfter])
     .filter((c): c is string => typeof c === "string" && c.trim() !== "" && c.trim() !== correlationId)
@@ -228,7 +240,16 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
     writeJson(res, 400, { error: "invalid orderAfter: too many", code: "invalid-order-after" });
     return;
   }
-  if (orderAfter.length > 0) await Promise.all(orderAfter.map((c) => messageOrder.after(threadKey, c)));
+  // 화면이 이 브리지 수명이 아닌 업로드라고 표시한 앞 메시지는 **도착을 기다리지 않는다**(도착 대기 0) — 재시작 뒤 화면이 남겨 둔 앞 id 로
+  //  첫 메시지가 도착 시한을 통째로 기다리던 것(GPT R3 #2). ★표시만 믿지 않는다(GPT R4 #1): 이미 도착한 앞 메시지는 종전대로 접수·거절까지
+  //  기다리고, 도착하지 않은 것을 건너뛸 때도 «건너뜀» 이 기록돼 늦게 오면 받지 않는다(`order-expired`) — 표시가 틀려도 추월은 없다.
+  const boots = typeof body.orderAfterBoots === "object" && body.orderAfterBoots !== null ? (body.orderAfterBoots as Record<string, unknown>) : {};
+  const liveBoot = ctx.uploads?.bootId;
+  const otherBoot = (c: string): boolean => typeof boots[c] === "string" && liveBoot !== undefined && boots[c] !== liveBoot;
+  // 화면이 «도착은 확인됐다»(504 running · 응답 유실 뒤 `consumed`)고 표시한 앞 메시지도 도착을 새로 기다리지 않는다 — 기록이 있으면 자리 확정까지
+  //  기다리고(위와 같다), 없으면 이미 끝나 정리된 것이다(GPT R5 #2 — 확정 기록은 6시간·2,000건으로 정리된다).
+  const arrived = new Set(Array.isArray(body.orderAfterArrived) ? body.orderAfterArrived.filter((c): c is string => typeof c === "string") : []);
+  if (orderAfter.length > 0) await Promise.all(orderAfter.map((c) => messageOrder.after(threadKey, c, otherBoot(c) || arrived.has(c) ? 0 : undefined)));
   // ★업로드 확정 — **기존 판정을 전부 지난 뒤, 핸들러 직전**(설계 §2-2). 핸들러를 부르지 못하고 빠지는 길은
   //  업로드를 되돌리고(이동 실패 → 원위치) 소비한 선택지 답도 다시 연다 — 확정 실패가 «답할 권리» 를 먹지 않게.
   let committed: { consume: () => void } | undefined;
@@ -283,6 +304,7 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
     },
     sendAttachment,
     presentOptions,
+    ...(correlationId !== "" ? { onPlaced: admitted } : {}),
   };
 
   // ★**시한이 무한이면 시계를 아예 안 만든다** (2026-09-16). `setTimeout(fn, Infinity)` 는
@@ -293,8 +315,17 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
   const bounded = Number.isFinite(HANDLER_TIMEOUT_MS);
   // 넘김 — 묘비(`consumed`)와 핸들러 호출이 **같은 동기 구간**이다(기다리는 것은 그 뒤).
   committed?.consume();
-  const racers: Promise<unknown>[] = [ctx.channelHandler(msg)];
-  admitted(); // 핸들러가 이 메시지를 받았다(끼움·줄 세움·새 턴은 그 안에서 동기로 정해진다) — 뒤 메시지를 놓는다.
+  let handled: Promise<unknown>;
+  try {
+    handled = ctx.channelHandler(msg);
+  } catch (e) {
+    admitted(); // 핸들러가 Promise 를 내기 전에 던졌다 — 기다리던 뒤 메시지를 놓는다(이 요청은 종전처럼 바깥 오류 처리로).
+    throw e;
+  }
+  // 자리 확정 신호 없이 핸들러가 끝나면(끼움·명령·훅 차단·시작 중 멈춤·큐 취소·오류) 그때 놓는다. ★HTTP 응답 시한(504)이 아니라
+  //  **핸들러의 실제 종료**다 — 시한에 응답만 끝나고 A 가 아직 준비 중일 때 놓으면 B 가 다시 다음 턴으로 빠졌다(GPT R1 #1).
+  void handled.then(admitted, admitted);
+  const racers: Promise<unknown>[] = [handled];
   if (bounded) {
     racers.push(
       new Promise<never>((_, reject) => {

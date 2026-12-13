@@ -91,7 +91,8 @@ export const check: RegressionCheck = {
       assert(
         "④ ★메인 규약 종전 그대로 — 손자 label 전달 · 다른 대화 job_id 전달 · 다른 대화 동명은 안내만 · «사용자 추가 지시» 머리 · from 없음",
         mn.grandchild === 1 && mn.otherSessionId === 1 && mn.otherSessionLabel === true && mn.otherLeak === 0 &&
-          mn.gHead === "[사용자 추가 지시] " && mn.gFrom === null && (mn.events as R[]).every((e) => e.from === null),
+          mn.gHead === "[사용자 추가 지시] " && mn.gFrom === null && (mn.events as R[]).every((e) => e.from === null) &&
+          mn.gFromThread === mn.S && mn.xFromThread === mn.S,
         show(mn),
       ),
       ...(["late", "lateRotated", "lateFailed"] as const).map((k) => {

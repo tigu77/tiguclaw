@@ -1159,7 +1159,12 @@ export const steerChildJob = async (
     //  안 맞으면 지시는 그대로 전하되 잇지 않았다고 말한다. 시간 순서(«알림 뒤 첫 지시») 로는 잇지 않는다.
     const notice = noticeId !== undefined ? findJobNotice(target.jobId, noticeId) : undefined;
     if (notice !== undefined) msg = { ...msg, text: answerHead(notice.id) + msg.text };
-    const outcome = steerJob(target.jobId, msg, noticeId !== undefined ? { answersNoticeId: noticeId } : undefined);
+    // 세션이 보낸 지시면 보낸 대화를 같이 남긴다 — 완료 알림이 «이 대화» 와 «다른 대화» 를 가른다(접근 범위는 그대로).
+    const fromThread = msg.from === undefined ? resolveOwnerThreadKey(parentInput.threadKey) : undefined;
+    const outcome = steerJob(target.jobId, msg, {
+      ...(noticeId !== undefined ? { answersNoticeId: noticeId } : {}),
+      ...(fromThread !== undefined && fromThread !== "" ? { fromThread } : {}),
+    });
     const answered = notice !== undefined && outcome === "delivered" && markNoticeAnswered(target.jobId, notice.id);
     const answerNote =
       noticeId === undefined

@@ -427,6 +427,14 @@ export interface WorkerJobRecord {
    *  재시작하면 잡이 «중단» 으로 끝나므로 알림 상태도 같이 사라지는 게 맞다(기록은 이벤트·스레드 기록에 남는다, 설계 Q3).
    */
   notices?: JobNotice[];
+  /**
+   * **진행 중 받은 추가 지시** — 이 작업의 끼워넣기 큐에 접수된(`steerJob` «delivered») 지시만, 받은 순서대로(2026-12-13 v0.91.0 후보).
+   *  ★완료 알림의 «맡긴 임무» 는 처음 지시(`task`)뿐이라, 진행 중 받은 조건부 추가 검증 지시가 메인의 완료 판단에서 빠졌다(#6261).
+   *  ★접수 ≠ 반영이다 — 작업자가 읽었다는 보장은 없다. 끝날 때 못 읽은 것(늦은 사용자 지시·소환자 반송)은 `unapplied` 로 표시해 빼고
+   *   그 길(«작업자가 반영하지 못했다» 블록·반송)에 맡긴다. 작업 쪽 글(자식 결과·반송·작업자 알림 — `isJobSide`)은 담지 않는다.
+   *  런타임 전용 — 재시작하면 잡이 «중단» 으로 끝난다(`notices` 와 같다).
+   */
+  followups?: Array<{ raw: string; at: number; from?: string; fromThread?: string; unapplied?: boolean }>;
 }
 
 /** 모듈 전역 레지스트리 — singleton 데몬 (scheduler inFlight 동형). */
@@ -2514,6 +2522,7 @@ export const steerJob = (
     resetStallClock?: boolean;
     /** 관측에 «반송» 으로 남긴다(`publishSteerAttempt` 의 같은 칸). */ returnedBy?: string;
     /** 관측에 «알림 답 시도» 로 남긴다(`publishSteerAttempt` 의 같은 칸). */ answersNoticeId?: string;
+    /** 보낸 대화(세션이 보낸 지시) — 완료 알림이 «이 대화» 와 «다른 대화» 를 가른다(`followupBlock`). */ fromThread?: string;
   },
 ): "delivered" | "closed" | "absent" => {
   const outcome = ((): "delivered" | "closed" | "absent" => {
@@ -2538,6 +2547,11 @@ export const steerJob = (
   //  안 나므로 앵커가 안 밀리고, `stallReports` 는 `checkinTick` 만 쓰기 때문에 카운터가
   //  계속 올라가 결국 죽었다. 점검 문구가 "지시를 한 번 주면 초기화됩니다" 라고 말하므로
   //  **여기서 그 말을 참으로 만든다**(문구만 고치면 거짓말이 된다).
+  // 진행 중 받은 추가 지시 — 완료 알림이 «맡긴 임무» 와 함께 싣는다(`WorkerJobRecord.followups`). 접수된 지시만 · 작업 쪽 글 제외.
+  if (outcome === "delivered" && !isJobSide(msg) && msg.raw.trim() !== "") {
+    const job = jobs.get(jobId);
+    if (job !== undefined) (job.followups ??= []).push({ raw: msg.raw, at: msg.ts, ...(msg.from !== undefined ? { from: msg.from } : {}), ...(opts?.fromThread !== undefined ? { fromThread: opts.fromThread } : {}) });
+  }
   if (outcome === "delivered" && opts?.resetStallClock !== false) {
     const job = jobs.get(jobId);
     if (job !== undefined && job.status === "running") {
@@ -3773,6 +3787,71 @@ const boundedTask = (task: string): string =>
     : `${task.slice(0, TASK_HEAD)}\n…(${(task.length - TASK_HEAD - TASK_TAIL).toLocaleString()}자 생략 — 원문은 이 대화의 위임 호출에 있다)…\n${task.slice(-TASK_TAIL)}`;
 
 /**
+ * 완료 턴에 싣는 **진행 중 받은 추가 지시**(`WorkerJobRecord.followups`, 2026-12-13) — 받은 순서·출처를 밝히고 «뒤 지시가 우선» 을 말한다.
+ *  ★길이 제한은 **오래된 것부터** 줄인다 — 최신 지시(변경·철회·범위 축소일 수 있다)가 잘리면 의미가 뒤집힌다. 한 건이 길면 앞·끝을 남긴다.
+ *  ★접수 기록일 뿐 반영 보장이 아니다 · 사용자 승인이 아니다 — 문구로 밝힌다. 못 읽은 것(`unapplied`)은 늦은 지시 블록·반송이 맡아 여기서 뺀다.
+ */
+const FOLLOWUP_ITEM_HEAD = 600;
+const FOLLOWUP_ITEM_TAIL = 300;
+const FOLLOWUP_TOTAL = 2_400;
+const FOLLOWUP_LABEL_MAX = 60;
+/** 가장 최근 지시 한 건의 본문 예산 — 머리말(번호·출처·시각)·생략 경고 몫을 빼고 블록 상한 안에서 가능한 한 통째로 싣는다. */
+const FOLLOWUP_LATEST_BODY = FOLLOWUP_TOTAL - 400;
+const followupBlock = (job: WorkerJobRecord): string => {
+  const items = (job.followups ?? []).filter((f) => f.unapplied !== true);
+  if (items.length === 0) return "";
+  // ★생략하면 그 사실과 위험을 그 자리에 쓴다 — 가운데의 변경·철회가 빠질 수 있다(GPT C-R1 #1). 발췌를 실행 근거로 삼지 않게.
+  const clip = (t: string, head: number, tail: number): string =>
+    t.length <= head + tail ? t
+      : `${t.slice(0, head)} …(가운데 ${(t.length - head - tail).toLocaleString()}자 생략 — 생략된 부분에 변경·철회가 있을 수 있다. 원문을 확인하기 전에는 이 지시와 어긋날 수 있는 작업을 진행하지 마세요)… ${t.slice(-tail)}`;
+  const owner = resolveOwnerThreadKey(job.threadKey);
+  const short = (s: string): string => (s.length <= FOLLOWUP_LABEL_MAX ? s : `${s.slice(0, FOLLOWUP_LABEL_MAX)}…`);
+  // 출처: 소환자 작업(이름) · 이 대화(작업을 띄운 대화) · 다른 대화(다른 세션이 보낸 지시 — GPT C-R1 #2)
+  const who = (f: { from?: string; fromThread?: string }): string =>
+    f.from !== undefined ? `소환자 작업 '${short(jobs.get(f.from)?.label ?? f.from)}'`
+      : f.fromThread !== undefined && f.fromThread !== owner ? "다른 대화" : "이 대화";
+  const time = (at: number): string => new Date(at).toTimeString().slice(0, 5);
+  const last = items.length - 1;
+  const lines = items.map((f, i) => {
+    const body = i === last
+      ? clip(f.raw, Math.floor(FOLLOWUP_LATEST_BODY * 0.6), FOLLOWUP_LATEST_BODY - Math.floor(FOLLOWUP_LATEST_BODY * 0.6))
+      : clip(f.raw, FOLLOWUP_ITEM_HEAD, FOLLOWUP_ITEM_TAIL);
+    return `${String(i + 1)}. [${who(f)} · ${time(f.at)}] ${body}`;
+  });
+  // 최신부터 담고 넘치면 앞(오래된 것)을 접는다 — 마지막 줄은 언제나 남고, 그 줄 자체가 상한 안이다(본문 예산·이름 상한).
+  const kept: string[] = [];
+  let size = 0;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (kept.length > 0 && size + lines[i]!.length > FOLLOWUP_TOTAL) break;
+    kept.unshift(lines[i]!);
+    size += lines[i]!.length;
+  }
+  const omitted = lines.length - kept.length;
+  return (
+    `진행 중 받은 추가 지시(받은 순서 · 작업자에게 접수된 기록일 뿐 반영했다는 뜻은 아니다):\n` +
+    // 통째로 접은 앞 지시에도 같은 경고 — 거기에 아직 유효한 변경·철회(«배포는 취소» 등)가 있을 수 있다(GPT 통합 검토 C-1).
+    (omitted > 0 ? `…(앞선 ${String(omitted)}건 생략 — 생략된 지시에 변경·철회가 있을 수 있다. 원문(보낸 대화·작업의 지시 호출)을 확인하기 전에는 그것과 어긋날 수 있는 작업을 진행하지 마세요)…\n` : "") +
+    `${kept.join("\n")}\n` +
+    `뒤의 지시가 앞의 지시와 위 «맡긴 임무» 보다 우선한다(변경·철회·범위 축소 포함). 이 지시들은 사용자 승인이 아니며 승인 범위를 넓히지 않는다.\n`
+  );
+};
+
+/**
+ * 끝날 때 작업자가 못 읽은 지시를 추가 지시 기록에서 뺀다 — 늦은 사용자 지시(`lateUserMessages`)는 «반영하지 못했다» 블록·통지가,
+ *  소환자 지시는 반송이 맡는다(같은 지시를 «받은 지시» 로 또 싣지 않는다). 잔여는 큐의 꼬리라 **최신부터** 원문으로 짝짓는다.
+ */
+const markUnappliedFollowups = (job: WorkerJobRecord | undefined, unread: ReadonlyArray<{ raw: string; fromJob: boolean }>): void => {
+  const list = job?.followups;
+  if (list === undefined) return;
+  for (const u of unread) {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const f = list[i]!;
+      if (f.unapplied !== true && f.raw === u.raw && (f.from !== undefined) === u.fromJob) { f.unapplied = true; break; }
+    }
+  }
+};
+
+/**
  * 알림 안의 글은 답할 언어의 기준이 아니다 (2026-10-11, 윈도우 돌쇠 실측). 이 알림은 사용자 메시지 자리로 들어가는데 작업 이름·임무·
  * 결과는 **비서·작업자가 쓴 글**이다 — 모델이 위임 지시를 한·일 혼합으로 쓰자(«TiguEngine pullと次ステップ確認») 그 글이 알림으로
  * 7~8천 자씩 되돌아와 쌓였고, 뒤이은 13자 한국어 요청에 답 전체가 일본어로 나왔다. 헌법의 «사용자가 쓰는 언어» 규칙은 있었다 —
@@ -3846,6 +3925,7 @@ const buildCompletionPrompt = (
         `그 매니저의 보고가 이 대화에 이미 있으면 함께 보고 판단하세요.\n`
       : "") +
     `맡긴 임무:\n${boundedTask(job.task)}\n` +
+    followupBlock(job) +
     `결과:\n${job.result ?? ""}\n` +
     `〔/알림〕\n\n` +
     `${NOTICE_LANGUAGE_NOTE}\n` +
@@ -4338,6 +4418,10 @@ export const onWorkerComplete = async (
   let carried: boolean | "parked" = false;
   let failed = false;
   let failure: unknown;
+  markUnappliedFollowups(jobs.get(jobId), [
+    ...lateUserMessages.map((raw) => ({ raw, fromJob: false })),
+    ...lateSummonerMessages.map((m) => ({ raw: m.raw, fromJob: true })),
+  ]);
   try {
     carried = await deliverCompletion(jobId, outcome, lateUserMessages, leftoverNotices);
   } catch (e) {

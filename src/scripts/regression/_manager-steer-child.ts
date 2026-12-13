@@ -158,6 +158,8 @@ const out: Record<string, unknown> = {};
     grandchild: gGot.length, gHead: gGot[0]?.text.slice(0, 12), gFrom: gGot[0]?.from ?? null, g: g.slice(0, 30),
     otherSessionId: xGot.length, x: x.slice(0, 30),
     otherSessionLabel: other.includes("다른 대화"), otherLeak: otherGot.length,
+    // 완료 알림의 출처 표기 재료 — 세션이 보낸 지시는 보낸 대화를 남긴다(2026-12-13 완료 알림 추가 지시)
+    gFromThread: wj.getJob(G)?.followups?.[0]?.fromThread ?? null, xFromThread: wj.getJob(X)?.followups?.[0]?.fromThread ?? null, S,
     events: steered.map((p) => ({ outcome: p.outcome, from: p.fromJobId ?? null })),
   };
 }

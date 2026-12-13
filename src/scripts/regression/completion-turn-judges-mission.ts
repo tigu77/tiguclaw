@@ -19,7 +19,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { registerChannelOutbound } from "../../core/channel-outbound.js";
 import { replyCommand } from "../../core/entry/reply-command.js";
-import { __resetJobsForTest, markCancelled, markDone, onWorkerComplete, registerJob, registerWorkerHandler } from "../../core/worker-jobs.js";
+import { __resetJobsForTest, getSteerChannel, markCancelled, markDone, onWorkerComplete, registerJob, registerWorkerHandler, setSteerChannel, steerJob } from "../../core/worker-jobs.js";
+import { createSteeringChannel, type SteeringInput } from "../../core/steering.js";
 import type { IncomingMessage } from "../../channels/types.js";
 import { RESULT_JUDGMENT_GUIDANCE, RESULT_JUDGMENT_LINE } from "../../core/result-judgment.js";
 import { createSpawnAgentMcpServer } from "../../core/llm-runtime/capabilities/agent-registry.js";
@@ -42,7 +43,12 @@ const drive = async (opts: {
   before?: () => void;
   error?: string;
   cancel?: boolean;
-}): Promise<Run> => {
+  /** 진행 중 지시 — 실제 `steerJob` 으로 넣는다(`absent` = 채널을 걸기 전에 넣어 부재로 끝나는 것). `lateSummoner` = 끝날 때 못 읽은 소환자 지시. */
+  steers?: Array<Partial<SteeringInput> & { raw: string; absent?: boolean; fromThread?: string }>;
+  lateSummoner?: string[];
+  /** 끝난 뒤(채널 닫힘·잡 끝) 넣는 지시 — `closed` 로 끝나야 하고 완료 알림에 실리면 안 된다. */
+  closedSteer?: string;
+}): Promise<Run & { closedOutcome?: string }> => {
   __resetJobsForTest();
   const raws: string[] = [];
   // 메인의 답장도 같은 채널로 나간다 — 안전망 통지만 센다(답장 표식은 거른다).
@@ -55,8 +61,25 @@ const drive = async (opts: {
   opts.before?.();
   const jobId = registerJob({ label: "회귀 위키 정리", task: opts.task ?? TASK, threadKey: opts.threadKey ?? `${CH}:1`, channel: CH, channelUserId: "regr-user" });
   if (opts.cancel === true) markCancelled(jobId, "사용자 요청");
-  await onWorkerComplete(jobId, opts.error !== undefined ? { error: opts.error } : { result: RESULT }, opts.late ?? []);
-  return { prompt, raws };
+  const sent: SteeringInput[] = [];
+  let ts = Date.UTC(2026, 11, 13, 5, 0, 0);
+  for (const s of (opts.steers ?? []).filter((x) => x.absent === true)) steerJob(jobId, { text: s.raw, ts: (ts += 60_000), ...s } as SteeringInput);
+  if ((opts.steers ?? []).some((x) => x.absent !== true)) setSteerChannel(jobId, createSteeringChannel());
+  for (const s of (opts.steers ?? []).filter((x) => x.absent !== true)) {
+    const { fromThread, ...rest } = s;
+    const m = { text: s.raw, ts: (ts += 60_000), ...rest } as SteeringInput;
+    sent.push(m);
+    steerJob(jobId, m, fromThread !== undefined ? { fromThread } : undefined);
+  }
+  let closedOutcome: string | undefined;
+  if (opts.closedSteer !== undefined) {
+    markDone(jobId, RESULT); // 잡이 끝났고
+    getSteerChannel(jobId)?.close(); // 그 턴의 채널도 닫혔다 — 이제 넣는 지시는 `closed`
+    closedOutcome = steerJob(jobId, { text: opts.closedSteer, raw: opts.closedSteer, ts: (ts += 60_000) } as SteeringInput);
+  }
+  const lateSummoner = sent.filter((m) => (opts.lateSummoner ?? []).includes(m.raw));
+  await onWorkerComplete(jobId, opts.error !== undefined ? { error: opts.error } : { result: RESULT }, opts.late ?? [], lateSummoner);
+  return { prompt, raws, ...(closedOutcome !== undefined ? { closedOutcome } : {}) };
 };
 
 export const check: RegressionCheck = {
@@ -203,6 +226,95 @@ export const check: RegressionCheck = {
     out.push(
       assert("★늦게 온 지시가 완료 턴에 실린다(«먼저 따르라») · 메인이 답하면 «반영 안 됨» 통지는 따로 안 간다", late.prompt.includes("회귀-늦은-지시") && late.prompt.includes("먼저 따르세요") && late.raws.length === 0, { raws: late.raws, tail: late.prompt.slice(-200) }),
     );
+    // ★진행 중 받은 추가 지시 (2026-12-13 — #6261: 조건부 추가 검증 지시가 «맡긴 임무» 에 없어 메인이 «임무 완료» 로 판단).
+    {
+      const only = await drive({ onTurn: async (m) => { await m.reply("회귀-답장"); } });
+      let sup = "";
+      // 소환자 잡은 drive 의 초기화 뒤(before)에 등록된다 — `from` 은 drive 가 펼칠 때 읽는다(getter)
+      const withSteers = await drive({
+        before: () => { sup = registerJob({ label: "회귀 소환자 매니저", task: "x", threadKey: `${CH}:sup`, channel: CH, channelUserId: "regr-user" }); },
+        steers: [
+          { raw: "회귀-부재-지시(접수 안 됨)", absent: true },
+          { raw: "회귀-추가1: 불명인 경우만 격리된 최소 표적 A/B 도 하라", fromThread: `${CH}:1` },
+          { raw: "회귀-다른대화-지시: 다른 세션이 보낸 말", fromThread: "dashboard:regr-other-session" },
+          { raw: "회귀-자식-결과(작업 쪽 글)", source: "job" },
+          { raw: "회귀-작업자-알림", source: "job", noticeOf: { jobId: "c1", noticeId: "n1" } },
+          { raw: "회귀-추가2: 범위 축소 — A/B 는 하지 말고 정적 대조만", get from(): string { return sup; } },
+          { raw: "회귀-늦은-추가3: 커밋은 하지 마" },
+          { raw: "회귀-반송될-소환자지시", get from(): string { return sup; } },
+        ],
+        late: ["회귀-늦은-추가3: 커밋은 하지 마"],
+        lateSummoner: ["회귀-반송될-소환자지시"],
+        closedSteer: "회귀-닫힌뒤-지시(접수 안 됨)",
+        onTurn: async (m) => { await m.reply("회귀-답장"); },
+      });
+      const p = withSteers.prompt;
+      const i1 = p.indexOf("회귀-추가1");
+      const i2 = p.indexOf("회귀-추가2");
+      const iTask = p.indexOf("맡긴 임무:");
+      const iRes = p.indexOf("결과:\n");
+      out.push(
+        assert(
+          "★진행 중 받은 추가 지시: 원래 임무만이면 블록 없음 · 접수된 지시만 받은 순서·출처(이 대화/소환자 작업 이름)로 «맡긴 임무» 와 «결과» 사이에 · «뒤 지시 우선(변경·철회·축소)» · «접수 기록일 뿐 반영 아님» · «사용자 승인 아님» · 다른 세션이 보낸 지시는 «다른 대화» · 부재·닫힘(closed)·자식 결과·작업자 알림 제외",
+          !only.prompt.includes("진행 중 받은 추가 지시") && only.prompt.includes(TASK) &&
+            iTask >= 0 && iTask < i1 && i1 < i2 && i2 < iRes && p.includes("[이 대화 · ") && p.includes("[소환자 작업 '회귀 소환자 매니저' · ") &&
+            p.includes("뒤의 지시가 앞의 지시와 위 «맡긴 임무» 보다 우선한다(변경·철회·범위 축소 포함)") && p.includes("접수된 기록일 뿐 반영했다는 뜻은 아니다") &&
+            p.includes("사용자 승인이 아니며 승인 범위를 넓히지 않는다") &&
+            /\[다른 대화 · \d\d:\d\d\] 회귀-다른대화-지시/.test(p) && /\[이 대화 · \d\d:\d\d\] 회귀-추가1/.test(p) &&
+            withSteers.closedOutcome === "closed" && !p.includes("회귀-닫힌뒤-지시") &&
+            !p.includes("회귀-부재-지시") && !p.includes("회귀-자식-결과") && !p.includes("회귀-작업자-알림"),
+          p.slice(Math.max(0, iTask), iRes + 40),
+        ),
+        assert(
+          "★끝날 때 못 읽은 지시는 추가 지시에서 빠진다 — 늦은 사용자 지시는 «반영하지 못했다» 블록에만 한 번 · 소환자 반송분은 안 실림",
+          p.split("회귀-늦은-추가3").length - 1 === 1 && p.indexOf("회귀-늦은-추가3") > p.indexOf("〔작업자가 끝난 뒤 도착한 사용자 지시") && !p.includes("회귀-반송될-소환자지시"),
+          p.slice(-500),
+        ),
+      );
+      // 길이 제한 — 오래된 것부터 접고 최신 제한은 남는다(한 건이 길면 앞·끝)
+      const many = Array.from({ length: 12 }, (_v, i) => ({ raw: `회귀-옛-지시${String(i)} ${"다".repeat(500)}` }));
+      const longOne = { raw: `회귀-최종-제한-앞: ${"라".repeat(3_000)} 회귀-최종-제한-끝: 커밋·푸시 금지` };
+      const capped = await drive({ steers: [...many, longOne], onTurn: async (m) => { await m.reply("회귀-답장"); } });
+      // 최신 지시의 **가운데** 철회 — 블록 예산 안이면 통째로 남는다 · 예산을 넘으면 생략 자리에 «변경·철회가 있을 수 있다 · 원문 확인 전 진행 금지»
+      const midOne = { raw: `회귀-인용: ${"마".repeat(700)} 회귀-가운데-철회: 위 실행안은 취소한다 ${"바".repeat(700)} 회귀-부록끝` };
+      const mid = await drive({ steers: [{ raw: "회귀-앞선-지시" }, midOne], onTurn: async (m) => { await m.reply("회귀-답장"); } });
+      const hugeOne = { raw: `회귀-거대-앞 ${"사".repeat(3_000)} 회귀-거대-가운데-철회 ${"아".repeat(3_000)} 회귀-거대-끝` };
+      const huge = await drive({ steers: [hugeOne], onTurn: async (m) => { await m.reply("회귀-답장"); } });
+      // 소환자 이름이 아주 길어도 블록 상한(이름 줄임)
+      let supLong = "";
+      const longLabel = await drive({
+        before: () => { supLong = registerJob({ label: `회귀-긴이름-${"자".repeat(5_000)}`, task: "x", threadKey: `${CH}:sup2`, channel: CH, channelUserId: "regr-user" }); },
+        steers: [{ raw: "회귀-짧은-소환자지시", get from(): string { return supLong; } }],
+        onTurn: async (m) => { await m.reply("회귀-답장"); },
+      });
+      const blockOf = (pp: string): string => pp.slice(pp.indexOf("진행 중 받은 추가 지시"), pp.indexOf("결과:\n"));
+      const dropped = await drive({
+        steers: [{ raw: "회귀-배포-철회: 배포는 취소하고 검증만" }, ...Array.from({ length: 12 }, (_v, i) => ({ raw: `회귀-검증항목-${String(i)} ${"차".repeat(400)}` }))],
+        onTurn: async (m) => { await m.reply("회귀-답장"); },
+      });
+      out.push(assert(
+        "★한 지시의 가운데 철회: 블록 예산 안이면 그대로 남음 · 넘으면 생략 자리에 «변경·철회가 있을 수 있다 · 원문 확인 전 진행 금지» 경고 · 소환자 이름이 아주 길어도 줄여 블록 상한 안",
+        blockOf(mid.prompt).includes("회귀-가운데-철회: 위 실행안은 취소한다") && !blockOf(mid.prompt).includes("자 생략") &&
+          blockOf(huge.prompt).includes("생략된 부분에 변경·철회가 있을 수 있다") && blockOf(huge.prompt).includes("회귀-거대-앞") && blockOf(huge.prompt).includes("회귀-거대-끝") &&
+          blockOf(huge.prompt).length < 3_400 && blockOf(longLabel.prompt).includes("회귀-짧은-소환자지시") && blockOf(longLabel.prompt).length < 3_400 &&
+          // 통째로 접힌 앞 지시(유효한 철회일 수 있다)에도 같은 경고 — 남긴 지시는 하나도 안 잘린 경우(GPT 통합 검토 C-1)
+          !blockOf(dropped.prompt).includes("회귀-배포-철회") &&
+          // 같은 «앞선 N건 생략» 줄에 변경·철회 가능성 + 원문 확인 조건 + 진행 금지가 함께 있다(재검토 — 진행 금지만 빠져도 잡게)
+          /…\(앞선 \d+건 생략 — 생략된 지시에 변경·철회가 있을 수 있다\. 원문\(보낸 대화·작업의 지시 호출\)을 확인하기 전에는 그것과 어긋날 수 있는 작업을 진행하지 마세요\)…/.test(blockOf(dropped.prompt)) &&
+          !blockOf(dropped.prompt).includes("가운데") && blockOf(dropped.prompt).includes("회귀-검증항목-11"),
+        { mid: blockOf(mid.prompt).length, huge: blockOf(huge.prompt).slice(0, 160), hugeLen: blockOf(huge.prompt).length, longLen: blockOf(longLabel.prompt).length },
+      ));
+      const cp = capped.prompt;
+      const block = cp.slice(cp.indexOf("진행 중 받은 추가 지시"), cp.indexOf("결과:\n"));
+      out.push(
+        assert(
+          "★길이 제한 속 최신 제한 보존: 오래된 지시부터 «앞선 N건 생략» · 최신 지시는 앞·끝(«커밋·푸시 금지») 남음 · 블록 크기 상한",
+          block.includes("회귀-최종-제한-앞") && block.includes("회귀-최종-제한-끝: 커밋·푸시 금지") && /앞선 \d+건 생략/.test(block) &&
+            !block.includes("회귀-옛-지시0 ") && block.length < 3_400,
+          { len: block.length, head: block.slice(0, 200) },
+        ),
+      );
+    }
     const lateSilent = await drive({ late: ["회귀-늦은-지시2"], onTurn: async () => {} });
     out.push(assert("완료 턴이 침묵하면 raw 안전망이 결과와 함께 늦은 지시도 «반영 안 됨» 으로 **한 번** 알린다", lateSilent.raws.length === 1 && lateSilent.raws[0]!.includes(RESULT) && lateSilent.raws[0]!.includes("회귀-늦은-지시2"), lateSilent.raws));
     // 메인 완료 턴으로 안 가는 길(실패 직행) — 늦은 지시는 여기서 따로 통지된다(종전엔 레지스트리 두 곳이 각자 했다)

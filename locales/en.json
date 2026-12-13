@@ -906,7 +906,7 @@
   "srv.update.state.depsNotRestored": "The code was rolled back to the previous version, but its dependencies could not be restored (the reinstall or the native module check failed) — the daemon may fail to start the next time it restarts (it was not restarted). Run `tiguclaw update` in a terminal to repair it. The rollback error is in the logs (`/logs`).",
   "srv.update.state.notRolledBack": "The update stopped partway, and no rollback was attempted — it isn't confirmed which version will run the next time it starts, or whether it will start. Run `tiguclaw update` in a terminal.",
   "srv.update.state.rollbackSkipped": "Tracked files have uncommitted changes, so the rollback was skipped to avoid erasing them — the code is still in the new version's state, so the daemon may fail to start the next time it restarts (it was not restarted). Commit or revert the files listed in the logs (`/logs`), then run `tiguclaw update` in a terminal.",
-  "srv.update.state.rolledBack": "The changes were rolled back automatically, and the daemon is still running normally.",
+  "srv.update.state.rolledBack": "The changes were rolled back: the code is back at the commit it was on before the update, and if the dependencies had changed, the previous ones were reinstalled and the native module was confirmed to load.",
   "srv.update.state.running": "The daemon is still running normally.",
   "srv.update.upToDate": "Already up to date. Nothing changed, so there's no restart.",
   "srv.cmd.desc.agents": "Background tasks in progress (managers and subagents)",

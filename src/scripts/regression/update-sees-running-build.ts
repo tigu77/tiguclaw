@@ -332,11 +332,46 @@ export const check: RegressionCheck = {
     });
     out.push(
       assert(
-        "★네이티브 실패 뒤 정상 복원(restored)은 «정상» 다음에 재시작 실패를 예고하지 않는다 — 원인은 새 버전의 과거 실패·빌드 도구·원 오류만(한영) · 슬래시 = 도구",
-        says(nat, "srv.update.state.rolledBack", { has: ["check-native.cjs"] }) && !restartWord.test(nat.slash.split("\n")[0] ?? "") && nativeCause.every((c) => c.ok),
+        "★네이티브 실패 뒤 정상 복원(restored) — 원인 문구는 새 버전의 과거 실패·빌드 도구·원 오류만(한영 카탈로그) · 슬래시 = 도구",
+        says(nat, "srv.update.state.rolledBack", { has: ["check-native.cjs"] }) && nativeCause.every((c) => c.ok),
         `${show(nat)} | ${nativeCause.map((c) => `${c.l}:${c.ok}`).join(" ")}`,
       ),
     );
+    // ★최종 출력을 **한영 각각** 실제로 렌더해 본다(2026-12-13 후속) — 실행 환경 언어 하나로만 보던 종전 단언은 한국어 상태 문장 변이를 못 잡았다.
+    //  restored 상태 줄은 확인한 복원 사실만 — «정상» 도, 재시작 이야기도 없다(살아 있는 프로세스·재시작 결과를 보증하지 않는다).
+    //  deps-failed 는 재시작 위험 경고·`tiguclaw update` 가 남는다. 둘 다 최초 원인(새 버전 네이티브 실패 문구·빌드 도구·원 오류)이 남는다.
+    //  금지어와 복원 사실(코드 = 업데이트 전 커밋 · 재설치·로드 확인은 의존성이 바뀐 경우만 — 안 바뀐 경로도 같은 문장)은
+    //  카탈로그와 독립인 글자로 잰다(카탈로그 문구 자체가 바뀌어도 잡히게 — 기대 문장을 같은 카탈로그에서 읽으면 변이와 함께 바뀐다).
+    const normalWord = /정상|normally/i;
+    const restoredFacts = { ko: ["업데이트 전 커밋", "의존성이 바뀌었던 경우"], en: ["before the update", "if the dependencies had changed"] } as const;
+    for (const l of ["ko", "en"] as const) {
+      const cat = JSON.parse(readFileSync(path.join(REPO, "locales", `${l}.json`), "utf8")) as Record<string, string>;
+      const causeHead = (cat["srv.update.err.nativeModule"] ?? "").split("{error}")[0] ?? "";
+      const causeOk = (r: Row): boolean =>
+        r.causeKept === true && causeHead !== "" && r.slash.includes(causeHead) && r.slash.includes("build-essential") && r.slash.includes("check-native.cjs");
+      const ok = by(`native-fails-${l}`);
+      const okState = ok.slash.split("\n")[0] ?? "";
+      out.push(
+        assert(
+          `★[${l}] 네이티브 실패 뒤 정상 복원의 최종 출력 — 상태 줄은 확인한 복원 사실뿐(코드 시작점 · 재설치·로드 확인은 조건부 · «정상»·재시작 단어 없음) · 최초 원인 보존 · 슬래시 = 도구 · 재시작 0`,
+          ok.status === "failed" && ok.rollback === "restored" && ok.restarted === 0 && ok.slash === ok.tool &&
+            okState.includes(cat["srv.update.state.rolledBack"] ?? "\u0000") && restoredFacts[l].every((f) => okState.includes(f)) &&
+            !normalWord.test(okState) && !restartWord.test(okState) && causeOk(ok),
+          show(ok),
+        ),
+      );
+      const bad = by(`native-fails-deps-restore-fails-${l}`);
+      const badState = bad.slash.split("\n")[0] ?? "";
+      out.push(
+        assert(
+          `★[${l}] 네이티브 실패 뒤 의존성 복원 실패의 최종 출력 — 재시작 위험 경고·\`tiguclaw update\` 유지 · «정상» 없음 · 최초 원인 보존 · 슬래시 = 도구`,
+          bad.status === "failed" && bad.rollback === "deps-failed" && bad.restarted === 0 && bad.slash === bad.tool &&
+            badState.includes(cat["srv.update.state.depsNotRestored"] ?? "\u0000") && restartWord.test(badState) && !normalWord.test(badState) &&
+            bad.slash.includes("`tiguclaw update`") && causeOk(bad) && !bad.slash.includes("npm-fail-call-3"),
+          show(bad),
+        ),
+      );
+    }
     const disk = by("disk-stale-rebuild-fails");
     out.push(
       assert(

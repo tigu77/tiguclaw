@@ -15,7 +15,7 @@ import { BUILD_COMMIT_FILE, UPDATE_PENDING_MARKER, endBootUpdateResults, formatS
 import { renderResult } from "../../core/llm-runtime/capabilities/update-self-mcp.js";
 // 이 자식은 데몬 부팅이 아니다 — 부팅 결과 처리 구간(기본 «처리 중», §15)을 먼저 끝낸다.
 endBootUpdateResults();
-import { translate } from "../../core/i18n.js";
+import { translate, withViewerLanguage } from "../../core/i18n.js";
 
 const NO_SUPERVISOR_KEY = "srv.update.err.staleNoSupervisor";
 
@@ -156,6 +156,9 @@ try {
     keepAlive?: boolean;
     /** 원격에 새 커밋을 올린 뒤 부른다(HEAD 가 움직이는 정상 업데이트). */
     pullNew?: boolean;
+    /** 이 사례만 이 언어로 — 설치 중 원인 번역부터 최종 렌더까지(`withViewerLanguage`, 파일 쓰기 없음). 생략 = 실행 환경 언어.
+     *  홈 설정에 `locale` 이 있으면 그것이 이긴다 — 회귀 홈은 새로 만든 빈 홈이라 없고, 있으면 부모 단언이 언어 불일치로 빨개진다. */
+    locale?: "ko" | "en";
   };
   // ripgrep 확보 시도 — ensureRipgrepBestEffort 가 남기는 로그 줄로 센다(최신 경로·안내 경로 둘 다 돌아야 한다).
   const rgLines: string[] = [];
@@ -166,6 +169,7 @@ try {
     origLog(...a);
   };
   const run = async (s: Spec): Promise<Record<string, unknown>> => {
+    const inLocale = <T>(fn: () => T): T => (s.locale === undefined ? fn() : withViewerLanguage(s.locale, fn));
     rmSync(npmLog, { force: true });
     rmSync(tscLog, { force: true });
     rmSync(marker, { force: true });
@@ -201,16 +205,18 @@ try {
     }
     rgLines.length = 0;
     let restarted = 0;
-    const r = await runSelfUpdate({
-      cwd: app,
-      restart: () => {
-        restarted++;
-        return true;
-      },
-      restartDelayMs: 10,
-      ...(s.running !== undefined ? { runningBuild: s.running } : {}),
-      keepAlive: s.keepAlive ?? true,
-    });
+    const r = await inLocale(() =>
+      runSelfUpdate({
+        cwd: app,
+        restart: () => {
+          restarted++;
+          return true;
+        },
+        restartDelayMs: 10,
+        ...(s.running !== undefined ? { runningBuild: s.running } : {}),
+        keepAlive: s.keepAlive ?? true,
+      }),
+    );
     await new Promise((res) => setTimeout(res, 150));
     const out = {
       name: s.name,
@@ -221,9 +227,12 @@ try {
       rollback: r.rollback,
       error: (r.error ?? "").slice(0, 160),
       // 사용자가 보는 두 출력 — 슬래시(/update)와 비서 도구(update_self). 최초 원인이 둘 다에 남는가.
-      slash: formatSelfUpdateResult(r),
-      tool: renderResult(r),
-      causeKept: r.error !== undefined && r.error !== "" ? formatSelfUpdateResult(r).includes(r.error) && renderResult(r).includes(r.error) : null,
+      slash: inLocale(() => formatSelfUpdateResult(r)),
+      tool: inLocale(() => renderResult(r)),
+      causeKept:
+        r.error !== undefined && r.error !== ""
+          ? inLocale(() => formatSelfUpdateResult(r)).includes(r.error) && inLocale(() => renderResult(r)).includes(r.error)
+          : null,
       restarted,
       npm: lines(npmLog),
       tsc: lines(tscLog),
@@ -287,6 +296,11 @@ try {
     { name: "latest-unsupervised", runtime: "built", running: h, disk: h, keepAlive: false },
     // 범위 밖 확인: HEAD 가 움직이는 정상 업데이트는 측정과 무관하게 종전 계약(재빌드로 간다 — 여기선 빌드 실패로 롤백).
     { name: "pull-unsupervised", runtime: "built", running: h, disk: h, tsc: "none", keepAlive: false, pullNew: true },
+    // 네이티브 실패 뒤 되돌리기 — 한영 각각 최종 출력(정상 복원 · 의존성 복원 실패). 실행 환경 언어와 무관하게 두 언어를 다 본다.
+    { name: "native-fails-ko", runtime: "built", running: null, disk: h, native: 2, locale: "ko" },
+    { name: "native-fails-en", runtime: "built", running: null, disk: h, native: 2, locale: "en" },
+    { name: "native-fails-deps-restore-fails-ko", runtime: "built", running: null, disk: h, native: 2, npmFailAt: [3], locale: "ko" },
+    { name: "native-fails-deps-restore-fails-en", runtime: "built", running: null, disk: h, native: 2, npmFailAt: [3], locale: "en" },
     // 설치·빌드·교체를 마친 뒤 재시작 예약만 실패(새 dist 가 자리에 남는다 — 그래서 성공 바로 앞).
     { name: "restart-schedule-fails", runtime: "built", running: c0, disk: c0, tsc: "emit", timerFails: true },
     { name: "running-stale-success", runtime: "built", running: c0, disk: c0, tsc: "emit" },

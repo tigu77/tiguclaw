@@ -309,7 +309,7 @@
         if (ev.type === "llm.turn_meta") {
           const tk = ev.payload && ev.payload.threadKey;
           if (typeof tk === "string") {
-            setTurnMeta(tk, ev.payload); handleJobTurnMeta(ev.payload);
+            setTurnMeta(tk, ev.payload); handleJobTurnMeta(ev.payload, ev.ts);
             // 턴이 시작됐다(끼워넣기를 받을 수 있다) — 그 대화에서 앞 첨부 메시지를 기다리던 뒤 메시지를 놓는다(2026-12-13 순서 — `reply.js`).
             if (typeof noteTurnStarted === "function") noteTurnStarted(tk);
           }

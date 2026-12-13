@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - When a model from OpenAI or an OpenAI-compatible provider rejected a request because it doesn't support tools, the answer it gave when asked again without tools was shown with no notice. That answer now carries a one-time notice that it was made without tools.
 - When such a model rejected tools after it had already run a read-only tool or started writing, the original request was asked again without tools, and the new answer, which left out the tool results or text produced so far, was shown as a normal answer. The request is no longer run again, and the run ends as a failure. In conversations, you're told why and any text already written is kept; for scheduled runs and file watches that run in their own session, and for HTTP endpoints, the failure result contains only the model's original error.
+- Fixed background manager and sub-agent cards losing their reasoning effort after a usage or summary update, a refresh, or a reconnect. They now keep showing the model the job requested and the effort it actually sent.
 
 ## [0.90.1] - 2026-12-09
 

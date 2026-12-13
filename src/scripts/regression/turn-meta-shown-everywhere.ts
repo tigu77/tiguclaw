@@ -395,13 +395,15 @@ export const check: RegressionCheck = {
         /buildHistoryTurnEl\(u\.acts, u\.reasoning\)/.test(history) && /renderModelLabel\(modelEl, mLast, reasoning\)/.test(history) &&
         /if \(isOut && entry\.spend\) \{\s*const line = costLine\(entry\.spend,[\s\S]{0,200}if \(line !== null\) \{[\s\S]{0,300}head\.appendChild\(cEl\);/.test(history),
       live: /setTurnEffort\(tk, ev\.payload \|\| \{\}\);/.test(sse) &&
-        /if \(ev\.type === "llm\.turn_meta"\) \{[\s\S]{0,160}setTurnMeta\(tk, ev\.payload\); handleJobTurnMeta\(ev\.payload\);/.test(sse),
+        /if \(ev\.type === "llm\.turn_meta"\) \{[\s\S]{0,160}setTurnMeta\(tk, ev\.payload\); handleJobTurnMeta\(ev\.payload, ev\.ts\);/.test(sse),
       // 턴 시작 알림은 **보낼 변수 그대로** — 세 어댑터가 같은 함수로.
       turnMeta: /publishTurnMeta\(\{[^}]*adapter: "codex", model, reasoning: turnReasoning \}\)/.test(codex) &&
         /publishTurnMeta\(\{[^}]*adapter: "claude", model: input\.model, reasoning: shownEffort \}\)/.test(claude) &&
         /publishTurnMeta\(\{[^}]*adapter: "openai", model: input\.model, reasoning: reasoningEffort \}\)/.test(openai),
       job: /u\.reasoning = payload\.reasoning;[\s\S]{0,200}u\.reasoningModel = payload\.model;[\s\S]{0,200}\} else \{\s*delete u\.reasoning;\s*delete u\.reasoningModel;/.test(jobs) &&
-        /entry\.usage = u;[\s\S]{0,400}setJobModel\(entry, undefined, typeof u\.reasoning === "string" \? u\.reasoning : "", u\.reasoningModel\);/.test(drawer),
+        // 잡 카드 강도의 원천은 턴 경계 하나(`applyJobEffort` — 실시간 턴 시작 · 서버 스냅샷 `effort`) · 합계(`usage`)로는 안 정한다(2026-12-13 — `bg-job-effort-kept`)
+        /if \(p\.effort && typeof p\.effort === "object"\) applyJobEffort\(entry, p\.effort\.model, p\.effort\.reasoning, p\.effort\.at\);/.test(drawer) &&
+        /applyJobEffort\(entry, p\.model, p\.reasoning, ts\);/.test(drawer) && !/setJobModel\(entry, undefined, typeof u\.reasoning/.test(drawer),
     };
     out.push(assert("★세 어댑터·답변 이벤트·기록 카드·실시간·잡 카드가 같은 값과 같은 함수를 쓴다", Object.values(wired).every(Boolean), wired));
     return out;

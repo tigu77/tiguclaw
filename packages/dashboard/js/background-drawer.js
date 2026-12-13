@@ -599,7 +599,7 @@
       //  남긴다(폴백을 지우지 않는다). 매니저·서브에이전트는 사용자가 안 보는 동안 도는 것이라
       //  "어느 모델로 돌았나" 가 사후에 더 중요하다.
       /**
-       * @param reasoning 서버 잡 합계의 최근 강도 · @param reasoningModel 그 강도를 보낸 모델.
+       * @param reasoning 그 턴에 실제로 보낸 강도(턴 시작 · 서버 스냅샷 `effort` — `applyJobEffort`) · @param reasoningModel 그 강도를 보낸 모델.
        * ★강도는 **그 강도를 보낸 모델과 짝일 때만** 붙인다 (2026-09-29 적대 검토 P3) — 잡 안에서 폴백(codex→claude)이
        *  나면 «claude-opus-5 · 강도 high» 처럼 다른 모델의 강도가 붙었다. 합계가 모델보다 먼저 와도(하이드레이션)
        *  강도를 버리지 않고 쥐고 있다가, 모델이 오면 짝을 맞춰 본다.
@@ -623,6 +623,18 @@
         el.style.display = "";
         renderModelLabel(el, m, paired ? entry.reasoningSeen : undefined); // 현재 모델만(전환 표기 없음 — 채팅 setTurnModel 과 같은 규칙).
         el.title = i18n("bg.model.title");
+      };
+
+      /**
+       * 잡 카드의 «현재 모델·강도» — 턴 경계(실시간 `llm.turn_meta` · 서버 스냅샷 `effort` = 가장 최근 턴 시작·끝)에서만 정한다(2026-12-13).
+       * ★더 새 시각만 받는다 — 새로고침·재연결이 다시 보낸 옛 턴 시작이 새 값을 덮지 않게. 강도가 없으면 «모름»(안 붙인다, 앞 강도를 물려받지 않는다).
+       */
+      const applyJobEffort = (entry, model, reasoning, at) => {
+        if (!entry || typeof model !== "string" || model.trim() === "") return;
+        const t = Number(at) || 0;
+        if (t < (entry.effortAt || 0)) return;
+        entry.effortAt = t;
+        setJobModel(entry, model, typeof reasoning === "string" ? reasoning : "", model);
       };
 
       const applyDurationBadge = (el, ms) => {
@@ -1518,9 +1530,8 @@
         if ((Number(entry.usage?.unreportedRequests) || 0) > missingRequests) return;
         if ((Number(entry.usage?.summary?.executions) || 0) > executions) return;
         entry.usage = u;
-        // 가장 최근 턴에 실제로 보낸 추론 강도 — 단조 가드 **뒤에서**(replay 의 옛 합계가 새 강도를 덮지 않게).
-        //  강도가 없는 합계는 «없음» 으로 갱신한다(그 턴은 강도를 안 보냈다 — 옛 강도를 계속 달지 않는다).
-        setJobModel(entry, undefined, typeof u.reasoning === "string" ? u.reasoning : "", u.reasoningModel);
+        // ★강도는 합계로 정하지 않는다(2026-12-13) — 합계는 요약 실행만으로도 생겨(`turns` 0) 강도가 없을 수 있어, 실시간 턴 시작이 붙인 강도를
+        //  지웠다. 강도의 원천은 턴 경계(`applyJobEffort` — 실시간 `llm.turn_meta` · 서버 스냅샷 `effort`) 하나다.
         const summaryText = executions > 0 ? (summary.unreported === executions && !summary.inputTokens && !summary.outputTokens
           ? i18n("bg.usage.summaryUnknown", { n: summary.unreported }) : i18n("bg.usage.summary", {
           n: executions,
@@ -1576,6 +1587,7 @@
         // 토큰 합계는 상태 단조 가드보다 **앞**에서 — 끝난 카드에 온 스냅샷도 반영해야 한다
         //  (합계 자체가 단조라 옛 값은 setJobUsage 가 거른다).
         if (p.usage) setJobUsage(entry, p.usage);
+        if (p.effort && typeof p.effort === "object") applyJobEffort(entry, p.effort.model, p.effort.reasoning, p.effort.at);
         // 서버가 실어 준 할 일(하이드레이션 경로). 값이 없으면 **덮지 않는다** — SSE 로 이미 채워진 것을 빈 값으로 지우면
         //  새로고침만 못해진다. («지금 무엇을 하는 중» 한 줄은 상태가 정해진 **뒤**에 반영한다 — 아래.)
         if (p.activity && typeof p.activity === "object" && Array.isArray(p.activity.todos)) {
@@ -1965,12 +1977,12 @@
       };
 
       /** 잡 좌표의 턴 시작 «모델 · 강도»(`llm.turn_meta`) — 긴 턴 하나로 도는 잡도 시작부터 강도가 보인다. 카드가 있을 때만. */
-      const handleJobTurnMeta = (p) => {
+      const handleJobTurnMeta = (p, ts) => {
         const tk = p && typeof p.threadKey === "string" ? p.threadKey : "";
         const m = /^(?:worker|agent):(.+)$/.exec(tk);
         const entry = m ? jobCards.get(m[1]) : undefined;
-        if (!entry || typeof p.model !== "string") return;
-        setJobModel(entry, p.model, typeof p.reasoning === "string" ? p.reasoning : "", p.model);
+        if (!entry) return;
+        applyJobEffort(entry, p.model, p.reasoning, ts);
       };
 
       const handleWorkerActivity = (p, ts) => {
@@ -1995,7 +2007,10 @@
         }
         // 실제 모델 — dedup(아래) *앞*에서 반영한다. 재전송된 스텝이라도 모델 정보는 유효하고,
         //  폴백이 늦은 스텝에서 일어나면 그 스텝이 dedup 에 걸려도 전환은 남아야 한다.
-        setJobModel(entry, p.model);
+        //  ★턴 시작 정보(`applyJobEffort` — 요청 모델·전송 강도)가 있으면 활동의 모델로는 배지를 안 바꾼다 — 활동엔 SDK 가 보고한 식별자가
+        //   실려 요청 별칭과 달라 강도가 떨어졌고, 재생된 옛 활동은 옛 턴의 모델로 되돌렸다(GPT D-R1 #3 · 통합 검토 D-1). 실제 모델 전환(폴백)은
+        //   새 턴 시작이 알린다. 턴 시작 정보가 아직 없는 카드에서만 활동 모델을 대체 표시로 쓴다. 스텝 복원은 그대로.
+        if (!(entry.effortAt > 0)) setJobModel(entry, p.model);
         // ★dedup — SSE replay(새로고침 시 재연결) 가 버퍼 이벤트를 재전송하면 같은 매니저 스텝이
         // 매번 다시 append 돼 "무한 반복"처럼 보였다(2026-07-03 실측). seq(어댑터 단조) 로 판정,
         // seq 없으면 label␟detail 로 폴백. 이미 그린 스텝이면 건너뛴다.

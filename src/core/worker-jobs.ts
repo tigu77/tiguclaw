@@ -108,6 +108,7 @@ const publishWorkerLifecycle = (
     modelTier?: string;
     cwd?: string;
     usage?: JobUsage;
+    effort?: { model: string; reasoning?: string; at: number };
   },
   extra?: { error?: string; errorName?: string; task?: string; result?: string },
 ): void => {
@@ -143,6 +144,7 @@ const publishWorkerLifecycle = (
         ...(job.cwd !== undefined && job.cwd !== "" ? { cwd: job.cwd } : {}),
         // 토큰 합계 — 끝난 카드가 replay 로만 서도 비용이 보이게 종료 이벤트에 싣는다.
         ...(job.usage !== undefined ? { usage: { ...job.usage } } : {}),
+        ...(job.effort !== undefined ? { effort: { ...job.effort } } : {}),
         // task(무슨 작업이었나) + result(결과)도 실어 카드가 도구 스텝 없어도 내용을
         // 보여주게 한다. 길이 컷(이벤트/버퍼 바운드 — 전체 result 는 채널 재주입이 보유).
         ...(extra?.error !== undefined ? { error: extra.error.slice(0, 300) } : {}),
@@ -435,6 +437,13 @@ export interface WorkerJobRecord {
    *  런타임 전용 — 재시작하면 잡이 «중단» 으로 끝난다(`notices` 와 같다).
    */
   followups?: Array<{ raw: string; at: number; from?: string; fromThread?: string; unapplied?: boolean }>;
+  /**
+   * 이 잡의 **가장 최근 턴 시작(`llm.turn_meta`)의 요청 모델·실제 전송 강도**와 그 이벤트 시각 — 카드의 모델 배지
+   *  옆 강도의 원천(2026-12-13 v0.91.0 후보). ★합계(`usage`)는 요약 실행만으로도 생겨 강도가 없을 수 있고 진행 중 첫 턴은 아직 안 세므로,
+   *  화면이 합계로 강도를 덮으면 실시간 강도가 지워지고 새로고침하면 빠졌다. 강도가 없으면 «모름»(화면은 안 붙인다) · «안 보냄» 은 표식 그대로.
+   *  런타임 전용(재시작하면 잡이 끝난다).
+   */
+  effort?: { model: string; reasoning?: string; at: number };
 }
 
 /** 모듈 전역 레지스트리 — singleton 데몬 (scheduler inFlight 동형). */
@@ -865,6 +874,8 @@ export const getJob = (jobId: string): WorkerJobRecord | undefined =>
  * ★진행 중 판정·취소·합류엔 쓰지 마라 — 그쪽 근거는 메모리다(끝난 저장 행을 섞으면 «목록에 없는 running = 끝남» 판정이 무너진다).
  */
 export interface ReadableJob {
+  /** 마지막 턴 시작의 모델·강도 — 메모리 잡만(`WorkerJobRecord.effort`). */
+  effort?: { model: string; reasoning?: string; at: number };
   jobId: string;
   label: string;
   status: PersistedJobStatus;
@@ -919,6 +930,8 @@ export const getJobForRead = (jobId: string): ReadableJob | undefined => {
       ...(m.result !== undefined ? { result: m.result } : {}),
       ...(m.error !== undefined ? { error: m.error } : {}),
       ...(m.errorName !== undefined ? { errorName: m.errorName } : {}),
+      // 카드 강도 — 재연결 뒤 끝난 잡을 단건으로 복구할 때도 마지막 턴의 모델·강도가 선다(GPT D-R1 #2). 메모리에 있을 때만(영속 안 함).
+      ...(m.effort !== undefined ? { effort: { ...m.effort } } : {}),
       fromStore: false,
     };
   }
@@ -1072,15 +1085,27 @@ export const recordJobTurnUsage = (payload: Record<string, unknown>): void => {
   u.outputTokens += ok(s.output) ? s.output : 0;
 };
 
+/** 턴 시작 하나를 그 좌표의 잡의 «현재 모델·강도» 로 — 모델이 없으면(모름) 건드리지 않는다 · 더 옛 시각이면 무시. */
+const recordJobEffort = (payload: Record<string, unknown>, at: number): void => {
+  const id = typeof payload.threadKey === "string" ? parentJobIdOf(payload.threadKey) : undefined;
+  const job = id === undefined ? undefined : jobs.get(id);
+  const model = typeof payload.model === "string" ? payload.model.trim() : "";
+  if (job === undefined || model === "" || (job.effort !== undefined && job.effort.at > at)) return;
+  job.effort = { model, ...(typeof payload.reasoning === "string" && payload.reasoning !== "" ? { reasoning: payload.reasoning } : {}), at };
+};
+
 let usageLedgerOn = false;
 /** 합계 구독 — 멱등, 첫 잡 등록 때 켠다(버스는 싱글턴). 점검 시계와 따로 둔다(점검은 꺼질 수 있다). */
 const ensureUsageLedger = (): void => {
   if (usageLedgerOn) return;
   usageLedgerOn = true;
   getEventBus().subscribe((ev) => {
-    if (ev.type !== "llm.turn_done" && ev.type !== "llm.turn_error" && ev.type !== "llm.auxiliary_usage") return;
+    if (ev.type !== "llm.turn_done" && ev.type !== "llm.turn_error" && ev.type !== "llm.auxiliary_usage" && ev.type !== "llm.turn_meta") return;
     const p = ev.payload as Record<string, unknown> | undefined;
     if (p === undefined) return;
+    // 턴 시작의 **요청 모델**·실제 전송 강도(어댑터가 보낼 변수 그대로 — `turn-meta.ts`). 턴 끝(`turn_done`)은 쓰지 않는다 — 거기 모델은
+    //  SDK 가 보고한 응답 식별자라 요청 별칭과 다를 수 있다(GPT D-R1 #1). 요약 실행·실패 시도도 안 바꾼다.
+    if (ev.type === "llm.turn_meta") { recordJobEffort(p, ev.ts); return; }
     if (ev.type === "llm.turn_done") recordJobTurnUsage(p);
     else {
       const id = typeof p.threadKey === "string" ? parentJobIdOf(p.threadKey) : undefined;

@@ -875,7 +875,7 @@
   "srv.update.err.entryNotBuiltTail": "entry point not built: dist(staging)/src/index.js\ncause (last tsc output):\n{tail}",
   "srv.update.err.filesAndMore": "{files} (+{count} more)",
   "srv.update.err.handoff": "Couldn't hand off the automatic update ({error}) — run `tiguclaw update` in a terminal.",
-  "srv.update.err.nativeModule": "The native module (better-sqlite3) won't load in the new version — restarting like this would make the daemon crash on every start. Build tools may be needed (Windows: VS Build Tools C++, Linux: build-essential + python3). Original error: {error}",
+  "srv.update.err.nativeModule": "During the update, the new version's native module (better-sqlite3) could not be loaded. Build tools may be needed (Windows: VS Build Tools C++, Linux: build-essential + python3). Original error: {error}",
   "srv.update.err.npmInstall": "npm install failed: {error}",
   "srv.update.err.pluginsMissing": "staging/plugins is missing (mirroring plugins failed)",
   "srv.update.err.rebuild": "Rebuild failed (the old build is kept and there's no restart): {error}",

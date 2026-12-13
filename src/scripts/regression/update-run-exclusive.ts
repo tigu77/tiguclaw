@@ -369,6 +369,16 @@ export const check: RegressionCheck = {
       out.push(assert("★도구·HTTP 실제 렌더: busy 사유·unconfirmed 가 슬래시와 같은 문장 · HTTP 는 busy·unconfirmed 에만 message",
         tb === translate("srv.update.busyResults") && tu === translate("srv.update.handoffUnconfirmed") && hb.message === translate("srv.update.busyUndelivered") && hu.message === translate("srv.update.handoffUnconfirmed") && hok.message === undefined,
         JSON.stringify({ tb, tu, hb, hu, hok })));
+      // 배포된 HTTP 응답의 종전 키 `rolledBack`(정의: 코드 reset 여부)이 `rollback` 과 함께 남는다 — 거짓과 키 없음을 가른다(2026-12-13).
+      //  종전에도 키가 없던 «되돌리기 미시도»·«손대기 전 실패» 는 없음 · 의존성/빌드 복원 실패도 코드는 되돌렸으니 참(종전 값).
+      const legacyWant: [string | undefined, boolean | undefined][] = [["restored", true], ["deps-failed", true], ["build-failed", true], ["code-failed", false], ["skipped", false], ["not-attempted", undefined], [undefined, undefined]];
+      const legacyGot = await Promise.all(legacyWant.map(async ([rb]) => JSON.parse(JSON.stringify(await selfUpdateHttpBody({ status: "failed", error: "E", ...(rb ? { rollback: rb } : {}) }))) as Record<string, unknown>));
+      const legacyBad = legacyWant.filter(([rb, want], i) => {
+        const b = legacyGot[i]!;
+        return (want === undefined ? "rolledBack" in b : b.rolledBack !== want) || b.rollback !== rb || b.error !== "E" || "message" in b;
+      });
+      out.push(assert("HTTP 실패 응답은 종전 `rolledBack`(코드 reset 여부)을 `rollback` 과 함께 싣는다 — 갈래별 참/거짓 · 미시도·손대기 전은 키 없음",
+        legacyBad.length === 0, JSON.stringify({ legacyBad, legacyGot })));
       const chipRaw = readFileSync(path.join(REPO, "packages/dashboard/js/update-chip.js"), "utf8");
       const from = chipRaw.indexOf("      const selfUpdateToast = ");
       const fn = chipRaw.slice(from, chipRaw.indexOf("\n      };", from) + "\n      };".length);

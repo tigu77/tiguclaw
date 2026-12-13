@@ -34,6 +34,7 @@ import {
   STAGED_MESSAGE_MAX,
 } from "./attachments.js";
 import type { RouteCtx } from "./route-ctx.js";
+import type { SelfUpdateRollback } from "../../src/core/self-update.js";
 
 export const handleHealth = async (ctx: RouteCtx): Promise<void> => {
   const { res } = ctx;
@@ -134,11 +135,27 @@ export const handleUpdateChangelog = async (ctx: RouteCtx): Promise<void> => {
  * `/api/self-update` 응답 본문 — 거절(busy)·미확인(unconfirmed)은 사유 문장(`message`)을 싣는다(2026-11-27 §15). 칩이 «이미 다른 업데이트가
  *  진행 중» 하나로 덮던 사유를 서버 문구(슬래시와 같은 렌더)로 띄운다. 그 밖은 결과 그대로.
  */
-export const selfUpdateHttpBody = async (result: { status: string }): Promise<Record<string, unknown>> => {
+export const selfUpdateHttpBody = async (result: { status: string; rollback?: SelfUpdateRollback }): Promise<Record<string, unknown>> => {
   const { formatSelfUpdateResult } = await import("../../src/core/self-update.js");
+  const legacy = result.rollback === undefined ? undefined : LEGACY_ROLLED_BACK[result.rollback];
+  const body = legacy === undefined ? { ...result } : { ...result, rolledBack: legacy };
   return result.status === "busy" || result.status === "unconfirmed"
-    ? { ...result, message: formatSelfUpdateResult(result as Parameters<typeof formatSelfUpdateResult>[0]) }
-    : { ...result };
+    ? { ...body, message: formatSelfUpdateResult(result as Parameters<typeof formatSelfUpdateResult>[0]) }
+    : body;
+};
+
+/**
+ * 종전 응답 키 `rolledBack` — 정의는 그대로 «실패 뒤 코드를 이전 커밋으로 reset 했나»(2026-12-13). 결과 객체가 `rollback` 으로 바뀌며 이
+ *  배포된 admin 응답에서 키가 사라지던 것을 이 경계에서만 잇는다. 의존성·이전 빌드 복원까지의 판정은 `rollback` 이고, 여기서 참이어도
+ *  «정상» 이 아니다(deps-failed·build-failed 도 코드는 되돌렸다 — 종전 값과 같다). 되돌리기를 시도하지 않은 실패는 종전처럼 키가 없다.
+ */
+const LEGACY_ROLLED_BACK: Record<SelfUpdateRollback, boolean | undefined> = {
+  restored: true,
+  "deps-failed": true,
+  "build-failed": true,
+  "code-failed": false,
+  skipped: false,
+  "not-attempted": undefined,
 };
 
 export const handleSelfUpdate = async (ctx: RouteCtx): Promise<void> => {

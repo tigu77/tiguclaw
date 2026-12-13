@@ -321,6 +321,22 @@ export const check: RegressionCheck = {
         show(nat),
       ),
     );
+    // 네이티브 원인 문구는 **실패한 새 버전의 과거 사실**만 말한다 — 지금 상태·재시작 위험은 상태 문장 몫(2026-12-13 후속).
+    //  종전 «이 상태로 재시작하면 데몬이 시작할 때마다 죽습니다» 가 restored 의 «그대로 정상» 바로 뒤에 붙어 복원된 지금을 가리켰다.
+    //  실행 언어 하나만 도는 자식 대신 두 카탈로그를 직접 읽어 한영 모두 본다(빌드 도구 안내·원 오류 자리는 남는다). 렌더에선 상태 줄만 본다 —
+    //  원인 줄의 원 오류(경로 포함)는 보존 대상이라 금지어 검사에 섞지 않는다(원인 보존은 `says` 의 causeKept·표식).
+    const restartWord = /재시작|다시 시작|restart/i;
+    const nativeCause = (["ko", "en"] as const).map((l) => {
+      const s = (JSON.parse(readFileSync(path.join(REPO, "locales", `${l}.json`), "utf8")) as Record<string, string>)["srv.update.err.nativeModule"] ?? "";
+      return { l, s, ok: !restartWord.test(s) && s.includes("better-sqlite3") && s.includes("build-essential") && s.includes("{error}") };
+    });
+    out.push(
+      assert(
+        "★네이티브 실패 뒤 정상 복원(restored)은 «정상» 다음에 재시작 실패를 예고하지 않는다 — 원인은 새 버전의 과거 실패·빌드 도구·원 오류만(한영) · 슬래시 = 도구",
+        says(nat, "srv.update.state.rolledBack", { has: ["check-native.cjs"] }) && !restartWord.test(nat.slash.split("\n")[0] ?? "") && nativeCause.every((c) => c.ok),
+        `${show(nat)} | ${nativeCause.map((c) => `${c.l}:${c.ok}`).join(" ")}`,
+      ),
+    );
     const disk = by("disk-stale-rebuild-fails");
     out.push(
       assert(

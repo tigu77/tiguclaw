@@ -875,7 +875,7 @@
   "srv.update.err.entryNotBuiltTail": "진입점이 만들어지지 않았습니다: dist(staging)/src/index.js\n원인(tsc 마지막 출력):\n{tail}",
   "srv.update.err.filesAndMore": "{files} 외 {count}개",
   "srv.update.err.handoff": "자동 업데이트를 넘기지 못했습니다({error}) — 터미널에서 `tiguclaw update` 를 실행하세요.",
-  "srv.update.err.nativeModule": "네이티브 모듈(better-sqlite3)이 새 버전에서 열리지 않습니다 — 이 상태로 재시작하면 데몬이 시작할 때마다 죽습니다. 빌드 도구가 필요할 수 있습니다(윈도우: VS Build Tools C++, 리눅스: build-essential + python3). 원문: {error}",
+  "srv.update.err.nativeModule": "업데이트 중 새 버전의 네이티브 모듈(better-sqlite3)을 불러오지 못했습니다. 빌드 도구가 필요할 수 있습니다(윈도우: VS Build Tools C++, 리눅스: build-essential + python3). 원문: {error}",
   "srv.update.err.npmInstall": "npm install 실패: {error}",
   "srv.update.err.pluginsMissing": "staging/plugins 가 없습니다(플러그인 미러 실패)",
   "srv.update.err.rebuild": "재빌드 실패(옛 빌드를 유지하고 재시작하지 않습니다): {error}",

@@ -89,7 +89,7 @@ const addScheduleTool = (turnSession: TurnSession) => tool(
     "**'once' = 한 번 울리는 타이머**(«10분 뒤 확인해 줘», «3시에 알려 줘») — `in_minutes`(1 이상) 또는 `run_at`(ISO 시각, 지금부터 1분 이상 뒤). 울리면 지워진다. " +
     "간격 반복 종류는 없다 — «5분마다 확인하다 끝나면 알려 줘» 는 once 타이머를 걸고, 울린 턴에서 아직이면 다음 once 를 다시 건다. 끝없이 도는 반복은 cron. " +
     "★스케줄·타이머는 **이 대화에서 처리된다**(울리면 이 대화에 차례가 들어와 맥락을 알고 판단한다). 사람의 대화가 아닌 자리에서 등록하면 전용 세션에서 돈다. " +
-    "timezone (IANA, 기본 Asia/Seoul), prompt (영역 A 가상 사용자 prompt — ★스케줄러가 이 turn 의 *답* 을 dest_channel 로 자동 전달한다. timezone (IANA, 기본 Asia/Seoul), prompt (영역 A 가상 사용자 prompt — ★스케줄러가 이 turn 의 *답* 을 dest_channel 로 자동 전달한다. 그러니 사용자가 '이런 알림 보내줘 <문구>' 처럼 고정 문구 통지를 요청하면 prompt 를 정확히 이 틀로 써라: `다음 문구로만 짧게 정확히 답하라: '<문구>'`. 이러면 turn 이 그 문구만 답하고 스케줄러가 전달한다. '<채널>로 보내라' 같은 *능동 발송* 지시로 쓰지 마라 — 그러면 비서가 외부발송 확인 게이트에 걸려 확인 질문을 하거나 매니저로 우회하고, '전송 완료' 같은 완료 보고까지 함께 전달돼 알림이 지저분해진다), dest_channel (telegram/cli/http-bridge 등), dest_target (채널별 — telegram chatId 등).",
+    "timezone (IANA, 기본 Asia/Seoul), prompt (발화 때 사용자 메시지처럼 들어갈 prompt — ★스케줄러가 이 turn 의 *답* 을 dest_channel 로 자동 전달한다. 그러니 사용자가 '이런 알림 보내줘 <문구>' 처럼 고정 문구 통지를 요청하면 prompt 를 정확히 이 틀로 써라: `다음 문구로만 짧게 정확히 답하라: '<문구>'`. 이러면 turn 이 그 문구만 답하고 스케줄러가 전달한다. '<채널>로 보내라' 같은 *능동 발송* 지시로 쓰지 마라 — 그러면 비서가 외부발송 확인 게이트에 걸려 확인 질문을 하거나 매니저로 우회하고, '전송 완료' 같은 완료 보고까지 함께 전달돼 알림이 지저분해진다), dest_channel (telegram/cli/http-bridge 등), dest_target (채널별 — telegram chatId 등).",
   {
     label: z.string().min(1).max(120),
     trigger_type: z.enum(["cron", "reboot", "once"]).optional(),

@@ -10,7 +10,7 @@
  * ★조건(`if (pathname === …)`)은 `index.ts` 에 남겼다. 본문의 `return;` 을 한 글자도
  *  안 건드리려는 것이다(자세한 이유는 `routes-gateway.ts` 머리말).
  */
-import { setDashboardTitle, setLocale, setTheme } from "../../src/core/settings.js";
+import { compactionSettings, setDashboardTitle, setLocale, setTheme } from "../../src/core/settings.js";
 import { listOutboundChannels } from "../../src/core/channel-outbound.js";
 import { resolveModelProfiles, setResolvedProfileColor } from "../../src/core/llm-runtime/builtin-profiles.js";
 import { writeJson } from "../../src/core/net/write-json.js";
@@ -460,4 +460,13 @@ export const handleGetProviders = async (ctx: RouteCtx): Promise<void> => {
     writeSettingsFailure(ctx, e);
   }
   return;
+};
+
+export const handleCompaction = async ({ req, res }: RouteCtx): Promise<void> => {
+  try {
+    const body = await readJsonBody(req);
+    writeJson(res, 200, compactionSettings(body));
+  } catch (e) {
+    writeJson(res, bodyErrorStatus(e), { error: "Check adapter, provider:model, token window and percentage" });
+  }
 };

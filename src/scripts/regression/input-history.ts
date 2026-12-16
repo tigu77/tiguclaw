@@ -175,7 +175,7 @@ export const check: RegressionCheck = {
     const order = await sourceOrder("../../../packages/dashboard/js/perf.js", [
       /if \(slashKeydown\(e\)\) return;/,
       /if \(historyKeydown\(e, input\)\) return;/,
-      /e\.key === "Enter"/,
+      /if \(enterKeySends\(e\)\)/, // Enter 전송 분기(2026-12-15 — 판정이 util.js `enterKeySends(e)` 하나로 모였다)
     ]);
     out.push(
       assert(

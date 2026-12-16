@@ -237,7 +237,8 @@ export const check: RegressionCheck = {
     //  ★실제 동작은 헤드리스 Chrome(CDP 키 이벤트 · fetch 로 /stop 가로채 기록만 · 채팅 뷰 활성 + 포커스 흉내)으로 확인했다(10-05): 빈 입력 엔터 → /stop 0건·줄바꿈 없음 ·
     //   버튼 클릭 → 1건 · 대조(확인 줄이 버튼을 못 찾게 하면) 엔터 → 1건. 이 검사는 소스 모양이라 그 실측의 대신이 아니라 경보다.
     const perf = read("packages/dashboard/js/perf.js");
-    const enterBranch = /if \(e\.key === "Enter" && !e\.shiftKey[\s\S]*?\n {8}\}/.exec(perf)?.[0] ?? "";
+    //  (2026-12-15) 엔터 «보내기» 판정이 util.js `enterKeySends(e)` 하나로 모였다 — 분기 머리가 그 호출이다.
+    const enterBranch = /if \(enterKeySends\(e\)\) \{[\s\S]*?\n {8}\}/.exec(perf)?.[0] ?? "";
     const guardAt = enterBranch.search(/dataset\.mode === "stop"\) return;/);
     const submitAt = enterBranch.indexOf("form.requestSubmit()");
     out.push(

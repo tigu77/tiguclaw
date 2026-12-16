@@ -576,7 +576,7 @@
       const CHAT_PLACEHOLDER_SHORT = () => i18n("chat.ph.short");
 
       // 주 포인터가 터치인가 — **전송 동작 판정과 같은 기준**이어야 한다(안내문이 그
-      // 동작을 설명하므로). perf.js 의 Enter 전송 분기가 이 함수를 쓴다.
+      // 동작을 설명하므로). Enter 전송 판정은 아래 `enterSends()`(자동 모드)가 이 함수를 쓴다.
       const isTouchPrimary = () =>
         typeof window.matchMedia === "function" &&
         window.matchMedia("(pointer: coarse)").matches;
@@ -585,16 +585,77 @@
         typeof window.matchMedia === "function" &&
         window.matchMedia("(max-width: 900px)").matches;
 
+      // Enter 키 처리 방식은 입력 설정을 따른다.
+      //  설정 «Enter 키» 3모드: auto(기본 — 터치 주입력이면 줄바꿈, 아니면 전송) · send · newline.
+      //  ★메인 입력(perf.js)·선택지 직접 입력(prompt-options.js)·안내문(computeChatPlaceholder)이
+      //   **모두 `enterSends()` 하나**를 읽는다 — 안내문이 동작을 설명하므로 갈리면 화면이 거짓말을 한다.
+      //  ★값의 주인은 이 변수다. localStorage 는 영속 사본일 뿐 — 저장이 막힌 브라우저(사파리 개인 모드·
+      //   차단·쿼터)에서도 고른 값은 이 페이지에 적용된다. 알 수 없는 값·없는 값은 auto(기존 동작).
+      const ENTER_MODE_LS = "dash.enterMode.v1";
+      /** 고를 수 있는 모드 — 정규화와 설정 선택지가 이 목록 하나에서 나온다. 첫째가 기본. */
+      const ENTER_MODES = ["auto", "send", "newline"];
+      const normalizeEnterMode = (v) => (ENTER_MODES.includes(v) ? v : ENTER_MODES[0]);
+      let enterMode = ENTER_MODES[0];
+      /** 저장에 실패해 «이 화면에만 적용» 중인가 — 그동안 이 화면의 값이 저장소 값보다 최신이다(아래 storage 처리기). */
+      let enterModeLocalOnly = false;
+      try { enterMode = normalizeEnterMode(localStorage.getItem(ENTER_MODE_LS)); } catch { /* 못 읽음 — 자동 */ }
+      const getEnterMode = () => enterMode;
+      /** Enter(Shift·조합 없이)가 «보내기» 인가. */
+      const enterSends = () => (enterMode === "auto" ? !isTouchPrimary() : enterMode === "send");
+      /**
+       * 이 keydown 이 «보내기» 인가 — 메인 입력(perf.js)·선택지 직접 입력(prompt-options.js)이 **이것 하나만** 쓴다.
+       * ★IME 조합 확정 Enter 는 보내지 않는다. Chrome 은 조합 중 Enter 에 `isComposing:true` 를 주지만, Safari 류는
+       *  확정 Enter 를 `isComposing:false, keyCode:229` 로 보낸다 — `isComposing` 만 보면 확정과 동시에 전송된다.
+       */
+      const plainEnter = e => e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229;
+      const enterKeySends = e => plainEnter(e) && enterSends();
+      const queueKeyRequested = e => plainEnter(e) && e.ctrlKey && !e.altKey;
+      /** 모드를 바꾸고 안내문을 즉시 갱신한다. 반환 = 이 브라우저에 저장됐는가(false 면 이 페이지에만 적용 — 기존 저장값은 그대로 둔다). */
+      const setEnterMode = (v) => {
+        enterMode = normalizeEnterMode(v);
+        let saved = true;
+        try { localStorage.setItem(ENTER_MODE_LS, enterMode); } catch { saved = false; }
+        enterModeLocalOnly = !saved;
+        refreshChatPlaceholder();
+        return saved;
+      };
+      // 다른 탭에서 바꾸면 따라간다 — 안 따라가면 그 탭은 새로고침 전까지 옛 모드로 보낸다.
+      //  ★열려 있는 설정 «Enter 키» 선택 상자도 맞춘다 — 그 행은 그릴 때 한 번 읽어서, 안 맞추면 옛 값이 보이고
+      //   같은 값을 다시 골라도 change 가 안 나 되돌릴 수 없다.
+      //  ★값은 이벤트가 아니라 **저장소의 지금 값**에서 읽는다(변경·삭제·전체 비움 모두) — 이벤트는 늦게 처리될 수 있어,
+      //   그 사이 이 탭이 더 최근 값을 저장했으면 `e.newValue` 가 그것을 옛 값으로 덮는다. 못 읽을 때만 이벤트 값(전체 비움은 null).
+      //  ★저장에 실패해 «이 화면에만 적용» 중이면 따라가지 않는다 — 그때 저장소엔 이 화면의 선택이 없어, 다시 읽으면
+      //   늦게 온 이벤트가 방금 고른 값을 덮는다. 대가: 그동안은 다른 탭의 새 변경도 안 따른다(이미 «저장 못 함» 안내를 받았다).
+      //   다시 골라 저장되거나 새로고침하면 정상 동기화로 돌아온다.
+      try {
+        window.addEventListener("storage", (e) => {
+          if (e.storageArea && e.storageArea !== localStorage) return; // sessionStorage 등 — 이 설정과 무관
+          if (e.key !== null && e.key !== ENTER_MODE_LS) return; // null = 저장소 전체 비움
+          if (enterModeLocalOnly) return;
+          let next = e.key === null ? null : e.newValue;
+          try { next = localStorage.getItem(ENTER_MODE_LS); } catch { /* 못 읽음 — 이벤트 값 */ }
+          enterMode = normalizeEnterMode(next);
+          refreshChatPlaceholder();
+          const row = document.querySelector('[data-settings-row="enter-key"]');
+          const sel = row && row.querySelector("select");
+          if (sel) sel.value = enterMode;
+        });
+      } catch { /* 이벤트 미지원 — 새로고침 때 반영 */ }
+
       let chatGhostShowing = false;
       const computeChatPlaceholder = () => {
         // 고스트가 같은 자리를 쓴다 — 둘 다 그리면 글자가 겹쳐 못 읽는다.
         if (chatGhostShowing) return "";
         if (isNarrowScreen()) return CHAT_PLACEHOLDER_SHORT();
-        return isTouchPrimary() ? CHAT_PLACEHOLDER_BUTTON() : CHAT_PLACEHOLDER_ENTER();
+        return enterSends() ? CHAT_PLACEHOLDER_ENTER() : CHAT_PLACEHOLDER_BUTTON();
       };
       const refreshChatPlaceholder = () => {
         const el = document.getElementById("chat-input");
-        if (el) el.setAttribute("placeholder", computeChatPlaceholder());
+        if (!el) return;
+        el.setAttribute("placeholder", computeChatPlaceholder());
+        // 소프트 키보드 Enter 표시 — «Enter로 전송» 을 고른 때만 «보내기» 로. 자동·줄바꿈은 속성을 두지 않는다(기존 화면 그대로).
+        if (enterMode === "send") el.setAttribute("enterkeyhint", "send");
+        else el.removeAttribute("enterkeyhint");
       };
       /** 고스트 표시 상태 전달 — 값 자체는 여기서만 정한다(호출부는 사실만 알린다). */
       const setChatGhostShowing = (on) => {

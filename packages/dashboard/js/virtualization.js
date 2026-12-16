@@ -487,6 +487,7 @@
           vtObserver.unobserve(it.node);
           vtIndex.delete(it.node);
           vtItems.shift();
+          if (it.node.dataset?.restoreKey) renderedPromptOptionKeys.delete(it.node.dataset.restoreKey);
           if (it.node.dataset && it.node.dataset.ts) {
             const t = parseInt(it.node.dataset.ts, 10);
             const ty = it.node.dataset.type || "";

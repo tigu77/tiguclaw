@@ -107,8 +107,10 @@ const scheduleDispatchRetry = (
   schedule: ScheduleRow,
   text: string,
   bus: EventBus,
+  threadKey: string | null,
   deps: RunnerDeps,
 ): void => {
+  // 재전송 대상 유효성은 최신 행으로, 알림 귀속은 발화 당시 대화로 판단한다.
   const timer = setTimeout(() => {
     void (async () => {
       try {
@@ -164,6 +166,7 @@ const scheduleDispatchRetry = (
           ts: Date.now(),
           payload: {
             scheduleId: schedule.id,
+            threadKey,
             label: schedule.label,
             destChannel: schedule.destChannel,
             destTarget: schedule.destTarget,
@@ -183,6 +186,7 @@ const scheduleDispatchRetry = (
           ts: Date.now(),
           payload: {
             scheduleId: schedule.id,
+            threadKey,
             phase: "dispatch_retry",
             destChannel: schedule.destChannel,
             error: reason,
@@ -287,13 +291,16 @@ export const runScheduleFiring = async (
         //  "무엇으로 문구를 만들었나" 와 무관하다. 직송은 오히려 더 안전하다 — 문구가
         //  고정이라 재전송이 원문 그대로다(LLM 재실행처럼 내용이 달라질 여지가 없다).
         const willRetry = loadSchedulerRetryEnabled(deps.cwd);
-        if (willRetry) scheduleDispatchRetry(schedule, text, bus, deps);
+        if (willRetry) scheduleDispatchRetry(schedule, text, bus, schedule.originThreadKey, deps);
         try {
           bus.publish({
             type: "scheduler.error",
             ts: Date.now(),
             payload: {
               scheduleId: schedule.id,
+              threadKey: schedule.originThreadKey,
+              phase: "dispatch",
+              destChannel: schedule.destChannel,
               label: schedule.label,
               error: reason,
               // 재전송을 예약했으면 이 실패는 **아직 확정이 아니다** — 관측자가 성급히
@@ -339,7 +346,7 @@ export const runScheduleFiring = async (
           const error = translate("srv.schedule.originGone", { origin });
           console.error(`${tag} ${error}`);
           record({ ok: false, error });
-          bus.publish({ type: "scheduler.error", ts: Date.now(), payload: { scheduleId: schedule.id, phase: "origin", error, label: fresh.label, destTarget: fresh.destTarget, willRetry: false } });
+          bus.publish({ type: "scheduler.error", ts: Date.now(), payload: { scheduleId: schedule.id, phase: "origin", error, destChannel: fresh.destChannel, label: fresh.label, destTarget: fresh.destTarget, willRetry: false } });
           return;
         }
         if (out.skipped === "not-run") {
@@ -367,7 +374,7 @@ export const runScheduleFiring = async (
         if (failed !== undefined) {
           console.error(`${tag} 만든 대화(${origin})에서 실패: ${failed.slice(0, 200)}`);
           record({ ok: false, error: `runClaude: ${failed.slice(0, 500)}` });
-          bus.publish({ type: "scheduler.error", ts: Date.now(), payload: { scheduleId: schedule.id, phase: "runClaude", error: failed.slice(0, 500), label: fresh.label, destChannel: used.channel, destTarget: used.target, willRetry: false } });
+          bus.publish({ type: "scheduler.error", ts: Date.now(), payload: { scheduleId: schedule.id, threadKey: origin, phase: "runClaude", error: failed.slice(0, 500), label: fresh.label, destChannel: used.channel, destTarget: used.target, willRetry: false } });
           return;
         }
         console.log(`${tag} 만든 대화(${origin})에서 처리 · 답 ${out.inOrigin?.replied ?? 0}자 → ${used.channel}:${used.target ?? "-"}`);
@@ -387,7 +394,7 @@ export const runScheduleFiring = async (
         const reason = e instanceof Error ? e.message : String(e);
         console.error(`${tag} 만든 대화(${origin}) 실행 실패: ${reason}`);
         record({ ok: false, error: `origin: ${reason}` });
-        bus.publish({ type: "scheduler.error", ts: Date.now(), payload: { scheduleId: schedule.id, phase: "origin", error: reason, label: fresh.label, destTarget: fresh.destTarget, willRetry: false } });
+        bus.publish({ type: "scheduler.error", ts: Date.now(), payload: { scheduleId: schedule.id, threadKey: origin, phase: "origin", error: reason, destChannel: fresh.destChannel, label: fresh.label, destTarget: fresh.destTarget, willRetry: false } });
       }
       return;
     }
@@ -553,7 +560,7 @@ export const runScheduleFiring = async (
       // 자동 재전송 예약(설정으로 끌 수 있음). 예약했으면 이 실패는 **아직 확정이 아니다** —
       // willRetry 로 그 사실을 이벤트에 실어 관측자가 성급히 "유실됐다" 고 알리지 않게 한다.
       const willRetry = loadSchedulerRetryEnabled(deps.cwd);
-      if (willRetry) scheduleDispatchRetry(schedule, resultText, bus, deps);
+      if (willRetry) scheduleDispatchRetry(schedule, resultText, bus, null, deps);
       bus.publish({
         type: "scheduler.error",
         ts: Date.now(),

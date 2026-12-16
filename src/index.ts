@@ -21,7 +21,9 @@ import {
 import { formatResetAt, parseCooldownMs } from "./core/llm-runtime/rate-limit.js";
 import { signInGuideFor } from "./core/llm-runtime/sign-in-guide.js";
 import { flushEnvLoadLog } from "./core/load-env.js";
-import { admitTurn, endTurn, isSteerableMessage, openTurnSteering, placeUnsteerable, queuedMessageNotice, refuseWhileClosing } from "./core/entry/turn-lifecycle.js";
+import { installNextRequests, nextRequests } from './core/next-requests.js';
+import { onSessionArchived, sessionArchived } from './store/channel-session.js';
+import { markAsked, withTurnSettle, admitTurn, endTurn, isSteerableMessage, openTurnSteering, placeUnsteerable, queuedMessageNotice, refuseWhileClosing } from "./core/entry/turn-lifecycle.js";
 import { repairRipgrepAtBoot } from "./core/ripgrep.js";
 import "./core/net-config.js"; // ★네트워크 전 — IPv4 우선(IPv6 블랙홀 환경서 텔레그램 전멸 방지).
 import os from "node:os";
@@ -144,11 +146,12 @@ import { chatRowCoords } from "./store/chat-log.js";
 import {
   enqueueThreadTurn,
   registerWorkerHandler,
+  registerWorkerEgress,
   recoverInterruptedJobs,
   listJobs,
   getJobActivity,
   STEERED_TURN_RESULT,
-  threadHasQueuedTurn,
+  threadHasQueuedTurn, onThreadIdle,
   failureKind,
 } from "./core/worker-jobs.js";
 import {
@@ -675,6 +678,7 @@ const publishInboundEcho = (
     text: string;
     attachments?: IncomingMessage["attachments"];
     correlationId?: string;
+    nextRequest?: IncomingMessage["nextRequest"];
     channelMessageRef?: IncomingMessage["channelMessageRef"];
     replyToText?: string;
     replyToRef?: IncomingMessage["replyToRef"];
@@ -720,6 +724,7 @@ const publishInboundEcho = (
       channel: msg.channel,
       threadKey: msg.threadKey,
       text: msg.text.slice(0, EVENT_TEXT_MAX),
+      ...(msg.nextRequest ? { nextRequest: true } : {}),
       // 채널 메시지 id(텔레그램 등) — 적재가 이 행에 묶어, 나중에 이 메시지에 단 답글이 원문을 정확히 짚는다(2026-10-19).
       ...channelRefsField(msg.channel, msg.channelMessageRef),
       // 답글 표시(2026-10-23) — 카드 위 «↩ 원문 앞부분» 의 재료. 화면과 대화 기록(`chat_log.data.replyTo`)에만 간다(모델 무관).
@@ -807,14 +812,14 @@ const maybeSuggestNextMessage = (
 };
 
 /** 이 턴의 답을 «함께 보낼» 좌표 — 서버 설정 ∪ 메시지가 실어온 것(보내는 쪽이 `noEgress` 로 끌 수 있다). 근거는 핸들러의 egress 주석. */
-const resolveTurnEgress = (msg: IncomingMessage): ReturnType<typeof resolveTurnEgressTargets> =>
+const resolveTurnEgress = (msg: Parameters<typeof resolveTurnEgressTargets>[0]): ReturnType<typeof resolveTurnEgressTargets> =>
   resolveTurnEgressTargets(msg, () => readEgressChannels(), {
     getOutbound: getChannelOutbound,
     getSessionMeta: (threadKey) =>
       getSessionChannelMeta(SESSION_STORAGE_CHANNEL, threadKey),
   });
 
-const handler: MessageHandler = async (msg) => {
+const handler: MessageHandler = withTurnSettle(async (msg, mark) => {
   // ★인증값은 **입구에서** 따라간다 (2026-09-29 전체 검토) — `runRegionA` 입구만으로는 그보다 먼저 자격을 읽는 곳
   //  (라우터의 모델 풀 조립·`/compact`)이 재발급 전 값을 봤다. 바뀐 자격의 쉼도 여기서 같이 풀린다.
   followHomeCredentials();
@@ -859,6 +864,7 @@ const handler: MessageHandler = async (msg) => {
   //  이름·모델 override·탭뿐이고, 그걸 **명령 한 줄로 되돌릴 수 없게 지우는 것**은 이 레포의
   //  유지 철학(정리≠삭제)과 반대다. 대화를 치우고 싶으면 **보관**(archive)이 있다.
   if (trimmed === "/clear") {
+    mark.kind = "cleared";
     // 세 걸음(이어가기 끊기 → 경계 → 요약 삭제)은 한 함수다 — 스케줄 이력 정책과 같이 쓴다.
     const had = resetThreadContext(sidChannel, msg.threadKey);
     await replyCommand(
@@ -1100,6 +1106,7 @@ const handler: MessageHandler = async (msg) => {
     if (dispatched.kind === "handled") return;
     if (dispatched.kind === "prompt") effectiveText = dispatched.text;
   }
+  mark.kind = "model";
   // V7.4.a — UserPromptSubmit 훅 (데몬에서 강제, 채널 입구 단일 지점 = LLM-agnostic).
   // 슬래시 확장 후의 실효 prompt 기준. exit 2 → 차단, exit 0 stdout → 컨텍스트 prepend.
   // hook 0개면 오버헤드 0. hook 실패는 격리 (데몬 생존, 원칙 3).
@@ -1116,6 +1123,7 @@ const handler: MessageHandler = async (msg) => {
   // 멈춤 요청이 **훅 차단 판정보다 먼저**다 — 사용자가 먼저 멈췄으니 차단 안내도 안 나간다. 등록된 턴의 `/stop` 과 같은 출구:
   //  egress 에 «멈춤» · 실패 표식 없음 · 모델 호출 0(`/stop` 답은 `/stop` 이 이미 냈다).
   if (stoppedWhileStarting) {
+    mark.kind = "stopped";
     await fanOutEgress(await resolveTurnEgress(msg), STOPPED_NOTICE(), bus, msg.threadKey);
     return;
   }
@@ -1194,7 +1202,7 @@ const handler: MessageHandler = async (msg) => {
   // 정책·폴백은 전부 core/prompt-options-egress.ts — 여기선 좌표와 배달 통로만 준다.
   // ★관측은 코어 래퍼가 한 번 낸다(2026-10-26) — 어느 채널에서 시작한 턴이든 그 턴의 답이 보이는 세션(`msg.threadKey`)에
   //  `prompt.options` 1건. 종전엔 http-bridge 가 직접 그릴 때만 떠서 텔레그램발 턴의 선택지가 대시보드에 0건이었다.
-  const presentOptionsForTurn = withPromptOptionsObservation(
+  const presentOptionsForTurn = markAsked(withPromptOptionsObservation(
     withEgressPromptOptions(
       msg.presentOptions,
       egressTargets,
@@ -1216,7 +1224,7 @@ const handler: MessageHandler = async (msg) => {
     ),
     // 대화 밖(스케줄) 작업 턴은 목적지 대화에 보이고 답은 실행 스레드로(2026-10-28 B4) — 판정은 `promptObservationSeat` 한 곳.
     { channel: msg.channel, ...promptObservationSeat(msg), bus },
-  );
+  ), mark);
   // mid-turn steering 채널 등록(ADR 2026-07-16 §5) — flag on 일 때만 생성·등록·주입한다.
   // ★flag off = steeringCh 미생성 + steering 필드 미주입 = route input 현행 동일(회귀 0).
   // 개입점(serializedHandler)이 진행 턴을 감지하면 steeringChannels.get(threadKey).push 로 이
@@ -1295,6 +1303,7 @@ const handler: MessageHandler = async (msg) => {
           suggest: () => maybeSuggestNextMessage(msg, out.nextSuggestion),
         }),
     });
+    mark.kind = "ok";
     if (fate === "omitted") {
       console.log(`[report] ${msg.threadKey} 작업자 알림 턴 — 내부 처리, 사용자 보고 생략(최종 글 ${out.text.length}자는 모델 대화 기록에만)`);
     }
@@ -1304,6 +1313,7 @@ const handler: MessageHandler = async (msg) => {
     if (
       stoppedByUser(turnAc.signal)
     ) {
+      mark.kind = "stopped";
       // egress 에도 알린다 — 활동 표시만 떴다 사라지고 아무 말이 없으면 유령이다.
       await fanOutEgress(egressTargets, STOPPED_NOTICE(), bus, msg.threadKey);
       return;
@@ -1315,6 +1325,7 @@ const handler: MessageHandler = async (msg) => {
     // '취소' 표시되므로, 부모 턴엔 에러(⚠️)가 아닌 짧은 중립 통지만 보낸다(작업중 인디케이터도
     // 이 out 으로 꺼짐). 내부 토큰("모델 거부 아님") 노출 없이 깔끔히.
     if (e instanceof Error && e.name === "WorkerCancelledError") {
+      mark.kind = "stopped";
       // 실패 표식 — 완료 턴이 이어 하던 일이 중지되면 매니저 결과는 아직 안 전해졌다(raw 안전망이 대신 보낸다).
       const original = await replyCommand(msg, STOPPED_NOTICE(), { turnFailed: true });
       await fanOutEgress(egressTargets, STOPPED_NOTICE(), bus, msg.threadKey, original);
@@ -1376,7 +1387,7 @@ const handler: MessageHandler = async (msg) => {
       reinject: (m) => serializedHandler(m),
     });
   }
-};
+}, { begin: m => nextRequests.begin(m), settle: (key, mark) => nextRequests.settle(key, mark) });
 
 // 백그라운드 매니저 — thread 별 turn 직렬 큐로 채널 핸들러 래핑 (architect §4, W-I4).
 // 현 핸들러엔 turn 직렬화 락이 없어, 매니저 완료-turn 재주입이 유저 interim 메시지와 같은
@@ -1397,6 +1408,7 @@ const handler: MessageHandler = async (msg) => {
 //  생성 + ping 지연 + 숨김 스크립트)을 악성으로 막았다. 재기동 책임을 죽는 쪽에서 **살아
 //  있는 쪽**(감독자)으로 옮기자 그 갈래가 통째로 사라졌다. 여기서 코드가 줄어든 게 그 결과다.
 // 재시작 완료 알림은 reboot 스케줄(id=3)이 부팅 후 자동 발화.
+let restartAccepted = false;
 const restartDaemon = (source: string, beforeExit?: () => Promise<unknown>): boolean => {
   // ★재기동이 보장될 때만 죽는다 (2026-08-15). "spawn 실패해도 최소한 종료는 보장" 이라는
   //  종전 근거가 **거꾸로**였다: supervisor 가 있으면 확실한 종료가 곧 확실한 재기동이지만,
@@ -1411,6 +1423,7 @@ const restartDaemon = (source: string, beforeExit?: () => Promise<unknown>): boo
     );
     return false;
   }
+  restartAccepted = true;
   console.log(
     `daemon: restart requested (${source}) — graceful exit (` +
       (hasSupervisorRespawn()
@@ -1623,6 +1636,7 @@ const queueHandler: MessageHandler = (msg) => {
   // 옵션 c). 직렬 큐를 타면 앞 턴이 끝나야 실행돼 무의미하므로 /restart 동형 out-of-band. 중단 후
   // 이어서 새 메시지를 보내면 그게 새 턴으로 처리(멈추고 방향 틀기). 진행 턴 없으면 안내만.
   if (msg.text.trim() === "/stop") {
+    nextRequests.noteStop(msg.threadKey, "stopped");
     // 버그 픽스(2026-07-16) — 이 분기는 handler(in-band) 를 호출하지 않으므로 handler 의
     // channel.message.in echo 가 안 나가 대시보드 낙관적 "대기 중" 버블이 클리어 신호를
     // 영영 못 받아 스턱됐다(새로고침해야 사라짐). replyCommand(out) 전에 echo(in) 를 내
@@ -1717,7 +1731,7 @@ const queueHandler: MessageHandler = (msg) => {
   // 큐-취소(ADR 2026-07-15) — 클라 correlationId 를 큐 항목 식별 키로 전달. 미부여(텔레그램·cli·스케줄·합성 turn)는 익명 항목 = 취소 불가.
   return admitTurn(msg, {
     steeringEnabled: STEERING_ENABLED,
-    steerable,
+    steerable: m => steerable(m) && !nextRequests.divert(m.threadKey, m.seenNextStarts),
     channels: steeringChannels,
     onSteered: (m) => {
       console.log(inboundLine(m, "steer"));
@@ -1760,7 +1774,18 @@ const serializedHandler: MessageHandler = refuseWhileClosing(() => shuttingDown,
 
 // 완료 재주입(onWorkerComplete)이 메인 핸들러를 재진입할 수 있게 등록 (W-I1 단일 인격).
 // 재주입도 직렬 큐를 타도록 serializedHandler 를 넘긴다(완료-turn ↔ 유저 turn 직렬).
+installNextRequests({
+  busy: threadHasQueuedTurn, archived: sessionArchived, closing: () => shuttingDown || restartAccepted,
+  submit: serializedHandler,
+  changed: data => bus.publish({ type: 'next-requests.changed', ts: Date.now(), payload: { ...data, bootId: getUpdateBoot().bootId } }),
+});
+onThreadIdle(nextRequests.idle);
+onSessionArchived(key => nextRequests.noteStop(key, 'archived'));
 registerWorkerHandler(serializedHandler);
+// 핸들러를 안 거치는 잡 통지(실패 raw 통지·완료 안전망)의 egress 사본 — 완료 보고 합성 턴과 **같은 해석·발송**(2026-12-15).
+registerWorkerEgress(async (input, noticeText, copyOf) => {
+  await fanOutEgress(await resolveTurnEgress(input), noticeText, bus, input.threadKey, copyOf);
+});
 
 const shutdown = async (signal: string): Promise<void> => {
   if (shuttingDown) return;

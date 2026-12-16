@@ -8,6 +8,17 @@
 
 ## [Unreleased]
 
+## [0.92.0] - 2026-12-16
+
+### 추가
+- 대시보드에서 지금 하는 일을 방해하지 않고 다음 메시지를 대기열에 넣을 수 있습니다. 작업 중 일반 글을 입력하면 대기열 추가 버튼이 나타납니다. 명령·첨부·답글은 제외됩니다. 대기 중인 메시지는 제자리에서 고치거나 순서를 바꾸거나 삭제할 수 있습니다. 편집 중인 메시지는 자기 차례가 오면 기다립니다. 작업이 중단돼 남은 메시지가 보류되면 목록에서 재개할 수 있습니다. **데몬을 재시작하면 대기열은 사라지며 자동으로 다시 보내지 않습니다.**
+- 설정에서 Enter 키를 자동·전송·줄바꿈 중 하나로 선택할 수 있습니다. 이 브라우저의 채팅과 선택지 직접 입력에 적용됩니다. 기본값인 자동은 주로 터치로 입력하는 기기에서는 줄을 바꾸고, 그 밖에서는 전송합니다. 여러 줄을 쓸 때는 입력창만 늘어나고 버튼은 아래에 맞춰집니다.
+- Codex와 OpenAI(호환 서버 포함)에서 대화 압축에 쓸 창 크기와 압축 후 남길 이력의 목표 비율(1~99%)을 설정할 수 있습니다. 각 항목은 모델별 설정을 먼저 쓰고, 비워 두면 어댑터 설정을 따릅니다. 기본값은 자동 크기와 압축 기준선의 60%입니다. 실제 토큰 수를 보장하거나 서버 한도를 늘리지는 않습니다. 필수 입력이 한도를 넘으면 해당 요청을 보내지 않고 이유를 알립니다.
+
+### 수정
+- 백그라운드 작업 실패와 한도 안내가 현재 답변에 섞이거나 새로고침 전까지 보이지 않던 문제를 고쳤습니다. 예약 작업의 전송 재시도 알림은 예약이 실행된 시점의 대화를 기준으로 표시합니다.
+- Codex와 OpenAI에서 도구 승인을 기다리는 동안 작업을 취소하면 뒤늦게 승인이 나도 그 도구를 시작하지 않습니다. 이미 실행한 작업을 되돌리지는 않습니다.
+
 ## [0.91.0] - 2026-12-12
 
 ### 추가
@@ -3002,7 +3013,8 @@ First public release.
 - **HTTP bridge** — call the assistant from other local apps; data-driven custom endpoints and commands.
 - **Bilingual README** (English + 한국어) with step-by-step key/token guides and an uninstall guide.
 
-[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.91.0...HEAD
+[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.92.0...HEAD
+[0.92.0]: https://github.com/tigu77/tiguclaw/compare/v0.91.0...v0.92.0
 [0.91.0]: https://github.com/tigu77/tiguclaw/compare/v0.90.1...v0.91.0
 [0.90.1]: https://github.com/tigu77/tiguclaw/compare/v0.90.0...v0.90.1
 [0.90.0]: https://github.com/tigu77/tiguclaw/compare/v0.89.0...v0.90.0

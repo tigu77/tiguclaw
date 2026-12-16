@@ -320,7 +320,8 @@ export const check: RegressionCheck = {
     {
       const raw = await readFile(new URL("../../../packages/dashboard/js/sse.js", import.meta.url), "utf8");
       const a = raw.indexOf("const compactingTimers = new Map();");
-      const b = raw.indexOf("const renderEvent = (ev) =>");
+      const b = raw.indexOf("let seenScheduleNotices =", a);
+      if (a < 0 || b <= a) throw new Error("missing compaction VM boundary");
       const lines: { removed: boolean; badge: { removed: boolean } | null; el: Record<string, unknown> }[] = [];
       const mkEl = () => {
         const line: { removed: boolean; badge: { removed: boolean; textContent?: string; className?: string } | null; el: Record<string, unknown> } = { removed: false, badge: null, el: {} };

@@ -74,11 +74,34 @@ const run = async (): Promise<Assertion[]> => {
   });
 
   // 전송 동작과 안내문이 **같은 기준**을 쓴다 — 갈리면 화면이 거짓말을 한다.
-  const perf = await readFile(new URL("perf.js", JS_DIR), "utf8");
+  //  (2026-12-15) 기준이 설정 «Enter 키» 를 포함한 `enterSends()` 로 바뀌었고, keydown 판정은 그것을 부르는 `enterKeySends(e)` 하나다.
+  //  ★주석을 지우고 본다 — 설명문에 이름이 적혀 있어도 코드가 안 부르면 통과하던 것(R1). 동작 대조는 `enter-key-mode` 가 한다.
+  const code = (src: string): string =>
+    src.split("\n").map((l) => (l.trimStart().startsWith("//") ? "" : l.replace(/\s\/\/\s.*$/, ""))).join("\n");
+  const perf = code(await readFile(new URL("perf.js", JS_DIR), "utf8"));
+  const ks = /const enterKeySends = [\s\S]*?;\n/.exec(code(util))?.[0] ?? "";
   out.push({
-    name: "★전송 판정과 안내문이 같은 기준(isTouchPrimary)을 쓴다",
-    ok: perf.includes("isTouchPrimary()") && !perf.includes("const isTouchPrimary"),
-    got: `사용=${perf.includes("isTouchPrimary()")} 자체정의=${perf.includes("const isTouchPrimary")} (기대 사용만)`,
+    name: "★전송 판정과 안내문이 같은 기준을 쓴다(perf.js 는 enterKeySends(e) 만, 그 판정은 안내문과 같은 enterSends())",
+    ok: perf.includes("enterKeySends(e)") && !perf.includes("enterKeySends =") && !perf.includes("enterSends()") && !perf.includes("isTouchPrimary()") && ks.includes("enterSends()"),
+    got: `사용=${perf.includes("enterKeySends(e)")} 자체정의=${perf.includes("enterKeySends =")} 모드직접=${perf.includes("enterSends()")} 기기판정직접=${perf.includes("isTouchPrimary()")} 판정이모드를읽음=${ks.includes("enterSends()")} (기대 사용·판정이모드를읽음만)`,
+  });
+
+  // (R2) 나머지 두 소비처도 **본문**을 본다 — 안내문 함수가 모드 판정을 복제하거나, 선택지 직접 입력이 Enter 조건을 복제하면
+  //  동작이 지금 같아도 다음 변경 때 갈린다. 파일 전체가 아니라 그 함수·처리기 본문만(주석 제거 후).
+  const cp = /const computeChatPlaceholder = [\s\S]*?\n {6}\};/.exec(code(util))?.[0] ?? "";
+  const cpDup = ["isTouchPrimary(", "enterMode", "pointer"].filter((t) => cp.includes(t));
+  out.push({
+    name: "★안내문 판정(computeChatPlaceholder 본문)은 enterSends() 를 부르고 기기·모드 판정을 복제하지 않는다",
+    ok: cp !== "" && cp.includes("enterSends()") && cpDup.length === 0,
+    got: `본문찾음=${cp !== ""} enterSends()=${cp.includes("enterSends()")} 복제=[${cpDup.join(", ")}]`,
+  });
+  const po = code(await readFile(new URL("prompt-options.js", JS_DIR), "utf8"));
+  const poKey = /otherInput\.addEventListener\(\s*["']keydown["'][\s\S]*?\n\s*\}\);/.exec(po)?.[0] ?? "";
+  const poDup = ['"Enter"', "'Enter'", "shiftKey", "isComposing", "keyCode", "enterSends()", "isTouchPrimary("].filter((t) => poKey.includes(t));
+  out.push({
+    name: "★선택지 직접 입력 keydown 처리기는 enterKeySends(e) 를 쓰고 Enter 조건을 복제하지 않는다",
+    ok: poKey !== "" && poKey.includes("enterKeySends(e)") && poDup.length === 0,
+    got: `처리기찾음=${poKey !== ""} enterKeySends(e)=${poKey.includes("enterKeySends(e)")} 복제=[${poDup.join(", ")}]`,
   });
 
   return out;

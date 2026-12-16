@@ -270,6 +270,42 @@
         entry.el = el;
       };
 
+      // 전역 토스트는 채팅 밖의 Telegram 장애 대체 안내다. 본문은 저장하지 않는다.
+      let seenScheduleNotices = [];
+      try {
+        const saved = JSON.parse(sessionStorage.getItem("scheduleNotices") || "[]");
+        if (Array.isArray(saved)) seenScheduleNotices = saved.slice(-100);
+      } catch { /* 저장소 제한 시 페이지 안에서만 중복 방지 */ }
+      const scheduleAlerts = document.getElementById("schedule-alerts");
+      const rememberScheduleNotice = key => {
+        seenScheduleNotices.push(key);
+        if (seenScheduleNotices.length > 100) seenScheduleNotices.shift();
+        try { sessionStorage.setItem("scheduleNotices", JSON.stringify(seenScheduleNotices)); } catch { /* 메모리만 */ }
+      };
+      const scheduleNotice = (type, p) => {
+        const what = p.label ? `'${p.label}'` : i18n("sys.sched.fallbackLabel", { id: p.scheduleId ?? "?" });
+        if (type === "scheduler.recovered") return { kind: "info", text: i18n("sys.sched.recovered", { what }) };
+        const where = p.destChannel ? ` → ${p.destChannel}` : "";
+        const why = p.error ? ` (${String(p.error).slice(0, 120)})` : "";
+        const isDelivery = p.phase === "dispatch" || p.phase === "dispatch_retry";
+        // 자동 재전송이 예약된 실패는 **아직 확정이 아니다** — "유실됐다" 고 단정하지 않고
+        // 무엇이 예정돼 있는지 알린다(결과는 복구/최종실패로 다시 알림). 재전송이 꺼져
+        // 있거나 이미 재전송까지 실패한 건은 그대로 확정 실패.
+        const tail = p.willRetry === true
+          ? i18n("sys.deliver.retry")
+          : "";
+        const verb = p.phase === "dispatch_retry"
+          ? i18n("sys.sendFailedFinal")
+          : isDelivery
+            ? i18n("sys.sendFailed")
+            : i18n("sys.runFailed");
+        return { kind: p.willRetry === true ? "info" : "error", text: i18n("sys.sched.error", { verb, what, where, why, tail }) };
+      };
+      const buildScheduleNotice = (type, p, ts) => {
+        const notice = scheduleNotice(type, p);
+        return buildLocalChat(notice.kind, notice.text, ts);
+      };
+
       const renderEvent = (ev) => {
         // 전송 계층 하트비트(2026-07-26) — EventBus 이벤트가 아니라 SSE liveness 신호.
         // 수신 시각 갱신은 호출자(connectStream)가 이미 했으므로 여기선 **렌더 0**으로 즉시 반환
@@ -339,6 +375,7 @@
         // 엔드포인트·게이트웨이 = 같은 뷰(외부 호출 기록). kind 로 구분·필터한다.
         if (ev.type === "endpoint.call") { captureEndpointCall({ ...(ev.payload || {}), kind: "endpoint", ts: ev.ts }); return; }
         if (ev.type === "gateway.call") { captureEndpointCall({ ...(ev.payload || {}), kind: "gateway", ts: ev.ts }); return; }
+        if (ev.type === "next-requests.changed") { window.nextQueue?.changed(ev.payload); return; }
         if (ev.type === "channel.message.in" || ev.type === "channel.message.out") {
           const tk = ev.payload && ev.payload.threadKey;
           // 엔드포인트 turn(기계 API 호출)은 채팅서 제외 — 방어적(보통 endpoint 는 channel.message
@@ -386,7 +423,8 @@
             // echo 등) 텍스트-매칭 폴백(보존 §6). 낙관적 버블은 active 세션 DOM 에만 있으므로
             // active 일 때만 승격(pendingQueued 는 전환 시 비워짐).
             // ★시작 = 취소 불가 경계 — 그 상관 id 의 선택지 카드 되살림은 이제 쓸 일이 없다(2026-10-28 A2).
-            const inCid = ev.payload && ev.payload.correlationId;
+            const inCid = ev.payload && !ev.payload.nextRequest && ev.payload.correlationId;
+            if (inCid) window.nextQueue?.confirm(tk, inCid, "accepted");
             // ★접수 = 같은 대화에서 그 뒤에 보낸 메시지를 놓아도 된다(2026-12-13 순서 — `reply.js` `enterOrderLane`). 활성 탭 판정보다 먼저.
             if (inCid && typeof noteMessageAccepted === "function") noteMessageAccepted(inCid);
             if (inCid && typeof forgetPromptCardReopener === "function") forgetPromptCardReopener(inCid);
@@ -408,7 +446,7 @@
               if (pi === -1 && inCid) pi = pendingQueued.findIndex((p) => !p.queueKey && p.cid && p.cid === inCid);
               // 글 폴백은 첨부 없는 버블만 — 첨부만 있는 두 전송은 글이 둘 다 빈 값이라 남의 카드를 승격(주소 교체·폐기)할 수 있다(2026-12-12).
               // 아직 보내지 않은 버블(`local` — 업로드 중·앞 메시지 대기)도 제외 — 다른 곳에서 보낸 같은 글이 그 버블을 끌어가면 이 메시지는 나중에 따로 간다(2026-12-13).
-              if (pi === -1) pi = pendingQueued.findIndex((p) => !p.queueKey && !p.hasAtt && !p.local && p.text === inText);
+              if (pi === -1 && !inCid && !ev.payload?.nextRequest) pi = pendingQueued.findIndex((p) => !p.queueKey && !p.cid && !p.hasAtt && !p.local && p.text === inText);
               if (pi !== -1) {
                 const { el } = pendingQueued.splice(pi, 1)[0];
                 el.classList.remove("queued");
@@ -547,49 +585,35 @@
           draw();
           return;
         }
-        // 스케줄 실패 통보(2026-07-26) — 발화는 됐는데 **전달이 실패**하면 종전엔 로그·DB·
-        // 이벤트에만 남아 사용자가 유실을 몰랐다(아침 리포트 2건 실사고: 내용은 생성됐고
-        // transcripts 에 있는데 텔레그램 502 로 미도달). 텔레그램이 죽어도 대시보드는 살아
-        // 있으므로 **다른 전송로**인 여기에 사람이 읽을 수 있게 띄운다. 생성 단계 실패
-        // (phase!=="dispatch")도 같이 알린다 — 어느 쪽이든 사용자는 결과를 못 받았다.
-        if (ev.type === "scheduler.error") {
+        if (ev.type === "scheduler.error" || ev.type === "scheduler.recovered") {
           const p = ev.payload || {};
-          const what = p.label ? `'${p.label}'` : i18n("sys.sched.fallbackLabel", { id: p.scheduleId ?? "?" });
-          const where = p.destChannel ? ` → ${p.destChannel}` : "";
-          const why = p.error ? ` (${String(p.error).slice(0, 120)})` : "";
-          const isDelivery = p.phase === "dispatch" || p.phase === "dispatch_retry";
-          // 자동 재전송이 예약된 실패는 **아직 확정이 아니다** — "유실됐다" 고 단정하지 않고
-          // 무엇이 예정돼 있는지 알린다(결과는 복구/최종실패로 다시 알림). 재전송이 꺼져
-          // 있거나 이미 재전송까지 실패한 건은 그대로 확정 실패.
-          const tail = p.willRetry === true
-            ? i18n("sys.deliver.retry")
-            : isDelivery
-              ? i18n("sys.deliver.kept")
-              : "";
-          const verb = p.phase === "dispatch_retry"
-            ? i18n("sys.sendFailedFinal")
-            : isDelivery
-              ? i18n("sys.sendFailed")
-              : i18n("sys.runFailed");
-          renderLocalChat(
-            p.willRetry === true ? "info" : "error",
-            i18n("sys.sched.error", { verb, what, where, why, tail }),
-            { ts: ev.ts, key: "scheduler.error" },
-          );
-          return;
-        }
-        // 자동 복구 통보(2026-07-26) — 전달만 실패한 스케줄을 스케줄러가 5분 뒤 1회 자동
-        // 재전송해 되살렸다. 자동으로 **조치까지** 한 경우라 결과를 반드시 보인다: 사용자가
-        // "그러지 마" 할 수 있어야 자동화가 정당하다(settings.json
-        // scheduler.retryFailedDispatch=false 로 끈다).
-        if (ev.type === "scheduler.recovered") {
-          const p = ev.payload || {};
-          const what = p.label ? `'${p.label}'` : i18n("sys.sched.fallbackLabel", { id: p.scheduleId ?? "?" });
-          renderLocalChat(
-            "info",
-            i18n("sys.sched.recovered", { what }),
-            { ts: ev.ts, key: "scheduler.recovered" },
-          );
+          const tk = p.threadKey;
+          const here = !!tk && tk === activeThreadKey;
+          // 탭 이동은 채팅 dedup만 초기화한다. 전역 알림은 같은 브라우저 탭의 SSE 재생까지 한 번.
+          const key = scheduleNoticeKey(ev.type, ev.ts, p);
+          const fresh = !seenScheduleNotices.includes(key);
+          if (fresh && !here) {
+            const source = openTabs.find(t => t.threadKey === tk)?.name || tk;
+            const notice = scheduleNotice(ev.type, p);
+            const card = document.createElement("button");
+            card.textContent = `[${source ? source + " · " : ""}#${p.scheduleId ?? "?"}] ${notice.text}`;
+            card.title = i18n("common.close");
+            card.onclick = () => card.remove();
+            scheduleAlerts.appendChild(card);
+            // 대화 이력이 없는 실패는 이 카드가 유일한 안내다.
+            if (tk || ev.type === "scheduler.recovered") setTimeout(() => card.remove(), 15000);
+          }
+          if (fresh) rememberScheduleNotice(key);
+          if (!here) return;
+          const draw = () => {
+            if (tk !== activeThreadKey || vtIsStaleForAppend(ev.ts)) return;
+            const div = buildHistoryDiv({ kind: ev.type, data: p, threadKey: tk, ts: ev.ts });
+            if (!div) return;
+            localChatCount += 1;
+            refreshChatEmpty();
+            vtAppend(div);
+          };
+          if (!holdSseEventDuringHistory(ev.ts, draw)) draw();
           return;
         }
         // ★압축 고착 통지 (2026-07-30) — 발행은 했는데 **핸들러가 없어** 신호가 다시
@@ -814,6 +838,11 @@
         localChatCount += 1;
         refreshChatEmpty();
         if (currentView === "overview") setTimeout(showOverview, 0);
+        const div = buildLocalChat(kind, text, evTs);
+        vtAppend(div);
+        return div;
+      };
+      const buildLocalChat = (kind, text, evTs) => {
         const now = evTs !== null ? evTs : Date.now(); // 통지는 **발생 시각**으로 표기.
         const div = document.createElement("div");
         div.className = "ev local";
@@ -835,7 +864,6 @@
         // 봇 답변(reply)만 마크다운, 사용자/오류는 평문(SSE 권위본과 일관).
         setChatBody(msg, text, kind === "reply");
         div.appendChild(msg);
-        vtAppend(div);
         // ★엘리먼트를 돌려준다 — 호출부가 여기에 경과시간 표식을 달 수 있게(압축 등).
         //  종전엔 아무것도 안 돌려줘서 "붙인 뒤 찾아오기" 가 필요했다.
         return div;

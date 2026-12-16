@@ -41,7 +41,7 @@ function buildHistoryDiv(e){const n=new Node();n.className='ev local channel-cha
 
 let fetch=async()=>{throw Error("Unexpected fixture fetch")};
 let cidCounter=0;const self={crypto:{randomUUID:()=>"send-"+(++cidCounter)}};
-const activeTurns=new Set(["room"]),recordTypedTags=()=>{},setChatWorking=()=>{},renderLocalChat=()=>{},reopenPromptCard=()=>{};
+const activeTurns=new Set(["room"]),recordTypedTags=()=>{},setChatWorking=(on,tk)=>{if(window.nextQueue)on?activeTurns.add(tk):activeTurns.delete(tk)},renderLocalChat=()=>{},reopenPromptCard=()=>{};
 let firstEvent=false,evCount=0;const evCountEl=new Node(),fmtTime=x=>String(x),handleActivityLiveEvent=()=>{},markTurnDone=()=>{},holdSseEventDuringHistory=()=>false,bumpUnread=()=>{};
 const handleWorkerActivity=()=>false,setTurnPhase=()=>{};
 const window={},agentOfThread=()=>null,kindIcon=()=>'',buildActivityLine=()=>new Node(),annotateToolDuration=()=>{},sessionNameFor=()=>'';
@@ -175,6 +175,26 @@ export const check: RegressionCheck = {
       const intermediate=[pendingQueued.map(p=>p.cid),a.classList.contains('queued'),b.classList.contains('queued')];
       send('channel.message.in',110,{text:'same',correlationId:'a'});
       [intermediate,a.dataset.ts,b.dataset.ts,pendingQueued.length,vtItems.indexOf(vtIndex.get(a))<vtItems.indexOf(vtIndex.get(b))];`, [[["a"],true,false],"110","120",0,true]);
+    eq('ID 없는 타채널·다른 ID·다음 요청은 같은 글 취소권을 쓰지 않는다', `
+      reset();queueOptimisticBubble('same',{cid:'y',queued:true});
+      send('channel.message.in',150,{text:'same'});
+      send('channel.message.in',151,{text:'same',correlationId:'x'});
+      send('channel.message.in',152,{text:'same',nextRequest:true});
+      [pendingQueued[0]?.cid,!!pendingQueued[0]?.el.querySelector('.queued-cancel')];`,['y',true]);
+    const late = await run<Promise<unknown>>(`(async()=>{
+      reset();let warns=0,cancelled;const ids=[];
+      window.nextQueue={mark:()=>({bootId:'now',starts:1}),track:()=>({warn(){warns++},finish(){}}),confirm(){}};
+      fetch=async(url,o)=>{ids.push(JSON.parse(o.body).correlationId);return {ok:false,status:502,json:async()=>({})}};
+      for(let i=0;i<2;i++)await sendChatMessage('same',null,null,null,{mainInput:true});
+      const busy=activeTurns.has('room'),before=pendingQueued.length;
+      send('channel.message.in',160,{text:'same',correlationId:ids[0]});
+      const y=pendingQueued[0];
+      fetch=async(url,o)=>{cancelled=JSON.parse(o.body).correlationId;return {ok:true,json:async()=>({result:'cancelled'})}};
+      if(y)await cancelQueuedBubble(y,y.el.querySelector('.queued-cancel'));
+      delete window.nextQueue;
+      return [busy,before,warns,ids.length,y?.cid===ids[1],cancelled===ids[1],pendingQueued.length];
+    })()`);
+    out.push(assert('502 두 번 뒤 늦은 X · Y만 취소',JSON.stringify(late)==='[true,2,2,2,true,true,0]',late));
     for (const mode of ["cancelled", "already-started", "http-failure", "network-failure"]) {
       const actual = await run<Promise<unknown>>(`(async()=>{
         reset();send('llm.delta',100,{delta:'partial'});const old=cardByThread.get('room');

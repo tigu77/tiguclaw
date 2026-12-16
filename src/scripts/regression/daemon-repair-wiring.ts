@@ -75,6 +75,8 @@ export const check: RegressionCheck = {
         // Windows 문 — 플랫폼만 win32 로 보이게 하고, `powershell` 은 받은 스크립트를 보고 답하는 가짜. 호출을 적어 둔다.
         const fakeBin = path.join(tmp, "fakebin");
         mkdirSync(fakeBin);
+        // TMP가 ESM 패키지 안이어도 확장자 없는 가짜 실행 파일은 CommonJS다.
+        writeFileSync(path.join(fakeBin, "package.json"), '{"type":"commonjs"}');
         const calls = path.join(tmp, "ps-calls.jsonl");
         const ps = path.join(fakeBin, "powershell");
         writeFileSync(

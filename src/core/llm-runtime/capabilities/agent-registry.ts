@@ -751,6 +751,8 @@ export const createSpawnAgentMcpServer = (
           // 보고 좌표 — 매니저와 **같은 판정**(spawnNotifyDest). 빠져 있어 텔레그램에서 띄운
           //  서브의 결과 보고가 세션 id 를 chatId 로 써서 사라졌다(2026-09-26).
           notifyDest: spawnNotifyDest(parentInput),
+          // 띄운 턴의 egress 끔 — 이 서브의 보고도 따른다(매니저와 같다, 2026-12-15).
+          ...(parentInput.noEgress === true ? { noEgress: true as const } : {}),
           // 실행 축 — 재시작 복구가 "통지할 소환자가 있나" 를 이걸로 가른다(ADR Q0).
           detached: true, // 항상 비동기 — 기다리기는 `wait_for_worker` 가 한다.
         });

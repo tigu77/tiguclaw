@@ -46,6 +46,10 @@
       const chatKindBuilders = new Map();
       const registerChatKindBuilder = (kind, build) => { chatKindBuilders.set(kind, build); };
 
+      const scheduleNoticeKey = (type, ts, p) => `${type}|${ts}|${p.scheduleId}|${p.phase || ""}|${p.threadKey || ""}`;
+      registerChatKindBuilder("scheduler.error", (p, _, ts) => buildScheduleNotice("scheduler.error", p, ts));
+      registerChatKindBuilder("scheduler.recovered", (p, _, ts) => buildScheduleNotice("scheduler.recovered", p, ts));
+
       /** prompt.options dedup — 키 = 이벤트ts|세션. replay 가 같은 선택지를 다시 그리지 않게. */
       const renderedPromptOptionKeys = new Set();
       /** 로컬 통지 dedup — 키 = 종류|이벤트ts. 탭 전환 시 함께 비운다(tabs.js resetStreamState). */

@@ -118,6 +118,8 @@ export const check: RegressionCheck = {
         success: fanBy("text").map((a) => a[4] ?? null),
         successForwards: /const original = publishReplyOut\(t\.bus, \{[\s\S]*?\}(?:, answerAt)?\);\s*await t\.fanOut\(t\.replyText, original\);/.test(rc), // `answerAt` = 런타임 안내 행 뒤 시각(2026-12-11)
         failure: fanBy("shownFailure").map((a) => a[4] ?? null),
+        // 핸들러를 안 거치는 잡 통지(실패 raw·완료 안전망)의 사본 — 원본 발행 좌표(`copyOf`)를 넘긴다(2026-12-15).
+        jobNotice: fanBy("noticeText").map((a) => a[4] ?? null),
         stopped: fanBy("STOPPED_NOTICE()").map((a) => a[4] ?? null),
         publishBinds: (idx.match(/const original = publishReplyOut\(bus, \{/g) ?? []).length + (rc.match(/const original = publishReplyOut\(t\.bus, \{/g) ?? []).length,
         failurePresentation: /const shownFailure = presentFailure\(e, failText\);/.test(idx),
@@ -142,8 +144,9 @@ export const check: RegressionCheck = {
         assert("③ 반대 방향 — 원본 좌표 없는 사본에 단 답글은 종전처럼 좌표 없음(세션 라우팅은 그대로 원래 세션)",
           plain !== undefined && plain.threadKey === SESSION && plain.replyToRef === undefined,
           { tk: plain?.threadKey, ref: plain?.replyToRef ?? null }),
-        assert("④ 배선 — 성공·실패·작업취소는 원본 발행의 반환을 넘기고 멈춤 안내 두 곳은 안 넘긴다 · fanOutEgress 가 deliverOutbound 에 넘긴다",
+        assert("④ 배선 — 성공·실패·작업취소·잡 통지 사본은 원본 발행의 좌표를 넘기고 멈춤 안내 두 곳은 안 넘긴다 · fanOutEgress 가 deliverOutbound 에 넘긴다",
           JSON.stringify(wiring.success) === '["original"]' && wiring.successForwards && JSON.stringify(wiring.failure) === '["original"]' &&
+            JSON.stringify(wiring.jobNotice) === '["copyOf"]' &&
             wiring.stopped.filter((x) => x === "original").length === 1 && wiring.stopped.filter((x) => x === null).length === 2 &&
             wiring.publishBinds === 1 && wiring.failurePresentation && wiring.replyBinds === 2 && wiring.forwards,
           wiring),

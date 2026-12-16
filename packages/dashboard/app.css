@@ -1738,7 +1738,11 @@
       .slash-folder { color:var(--text-dim); font-size:0.71875rem; white-space:nowrap; }
       /* 설명은 줄바꿈해서 끝까지 — 좁은 화면(모바일)에서 커맨드 설명이 잘렸다(10-18). */
       .slash-desc { color:var(--text-mute); font-size:0.6875rem; min-width:0; white-space:normal; overflow-wrap:anywhere; }
-      #chat-form { display:flex; gap:8px; align-items:flex-end; }
+      #chat-form { display:flex; gap:8px; align-items:flex-end;
+        --input-size: .75rem; --input-leading: 1.45; --input-pad: 10px;
+        --input-row: calc(var(--input-size) * var(--input-leading) + 2 * (var(--input-pad) + 1px)); }
+      #chat-form > select { align-self:flex-end; text-overflow:ellipsis; }
+      #chat-form > button, #chat-form > select { box-sizing:border-box; height:var(--input-row); }
       /* CSS-only 자동 높이 — 매 키입력마다 height=auto + scrollHeight 읽기(강제 동기 리플로우,
          mount된 stream 크기에 비례: 실측 최대 ~15ms)를 없앤다. 보이지 않는 복제(::after)가 같은
          그리드 셀에서 입력 텍스트만큼 늘어나 높이를 정하고 textarea 는 그 셀을 채운다 → 레이아웃
@@ -1749,8 +1753,8 @@
       .grow-wrap::after { content:attr(data-replicated-value) " "; visibility:hidden; overflow:hidden; border-color:transparent; }
       .grow-wrap > #chat-input, .grow-wrap::after {
         grid-area:1 / 1 / 2 / 2; box-sizing:border-box; width:100%;
-        padding:10px 11px; border-width:1px; border-style:solid; border-radius:12px;
-        font-size:0.75rem; font-family:inherit; line-height:1.45; max-height:148px;
+        padding:var(--input-pad) 11px; border-width:1px; border-style:solid; border-radius:12px;
+        font-size:var(--input-size); font-family:inherit; line-height:var(--input-leading); max-height:148px;
         white-space:pre-wrap; overflow-wrap:anywhere; }
       #chat-input { background:var(--card); color:var(--text); border-color:var(--border); resize:none; overflow-y:auto; }
       /* 다음 메시지 제안 고스트 — textarea 와 **같은 격자칸·같은 글자 지표**로 겹친다.
@@ -1758,8 +1762,8 @@
          pointer-events:none — 클릭은 항상 textarea 로 간다(고스트는 보기만 하는 층). */
       .grow-wrap > #chat-ghost {
         grid-area:1 / 1 / 2 / 2; box-sizing:border-box; width:100%;
-        padding:10px 11px; border:1px solid transparent; border-radius:12px;
-        font-size:0.75rem; font-family:inherit; line-height:1.45; max-height:148px;
+        padding:var(--input-pad) 11px; border:1px solid transparent; border-radius:12px;
+        font-size:var(--input-size); font-family:inherit; line-height:var(--input-leading); max-height:148px;
         white-space:pre-wrap; overflow-wrap:anywhere; overflow:hidden;
         color:var(--text-mute); opacity:.62; pointer-events:none; user-select:none; }
       /* 제안 수락 버튼 — 입력창 오른쪽 끝. 고스트(pointer-events:none)와 달리 **누를 수
@@ -1780,18 +1784,18 @@
          ★id 가 아니라 **클래스**로 잡는다 — 설정 화면의 언어 선택도 같은 셀렉트다
          (2026-08-25). id 로 두면 두 번째 셀렉트가 브라우저 기본 흰 배경으로 떠서
          다크 테마에서 혼자 튄다(실제로 그랬다). 스타일 규칙을 복제하지 않는다. */
-      .chat-model-select { background:var(--panel-solid); color:var(--text); border:1px solid rgb(var(--accent-rgb) / .45); border-radius:12px; padding:0 10px; height:34px; font-size:0.78125rem; font-weight:500; font-family:inherit; cursor:pointer; flex:none; align-self:stretch; min-width:112px; max-width:184px; }
+      .chat-model-select { background:var(--panel-solid); color:var(--text); border:1px solid rgb(var(--accent-rgb) / .45); border-radius:12px; padding:0 10px; height:34px; align-self:stretch; font-size:0.78125rem; font-weight:500; font-family:inherit; cursor:pointer; flex:none; min-width:112px; max-width:184px; }
       .chat-model-select:hover { border-color:rgb(var(--accent-rgb) / .75); }
       /* ★네이티브 옵션 팝업 — 솔리드 다크 bg + 밝은 글자 명시. 안 하면 브라우저 기본
          밝은 팝업 bg + var(--text)=near-white 글자 = 옵션이 안 보인다(사용자 리포트). */
       .chat-model-select option { background:var(--panel-solid); color:var(--text); }
       .chat-model-select option:checked { background:var(--select-bg); color:var(--select-fg); }
-      #chat-attach-btn { background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:12px; padding:0 11px; font-size:0.9375rem; cursor:pointer; flex:none; align-self:stretch; }
+      #chat-attach-btn { background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:12px; padding:0 11px; font-size:0.9375rem; cursor:pointer; flex:none; }
       #chat-attach-btn:hover { border-color:rgb(var(--accent-rgb) / .55); }
       /* 🎤 음성 입력(press-and-hold, 2026-07-18) — 첨부 버튼과 동형 크기. 롱프레스 시 텍스트
          선택/스크롤/컨텍스트메뉴 억제(user-select·touch-action). 녹음중 = 빨간 펄스, 취소임박 = 앰버. */
       #chat-mic-btn { position:relative; background:var(--card); color:var(--text); border:1px solid var(--border);
-        border-radius:12px; padding:0 11px; font-size:0.9375rem; cursor:pointer; flex:none; align-self:stretch;
+        border-radius:12px; padding:0 11px; font-size:0.9375rem; cursor:pointer; flex:none;
         user-select:none; -webkit-user-select:none; touch-action:none; display:inline-flex; align-items:center; gap:6px; }
       #chat-mic-btn:hover { border-color:rgb(var(--accent-rgb) / .55); }
       #chat-mic-btn .mic-timer { font-size:0.6875rem; font-variant-numeric:tabular-nums; color:var(--text-mute); }
@@ -1915,7 +1919,7 @@
       .chat-egress .egress-opt input { cursor:pointer; margin:0; accent-color:var(--accent-2); width:16px; height:16px; }
       .chat-egress .egress-opt:hover { color:var(--accent-2); }
       /* 📤 도구 버튼(첨부·마이크와 동형) + 선택됨 점. */
-      #chat-egress-btn { position:relative; background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:12px; padding:0 11px; font-size:0.9375rem; cursor:pointer; flex:none; align-self:stretch; }
+      #chat-egress-btn { position:relative; background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:12px; padding:0 11px; font-size:0.9375rem; cursor:pointer; flex:none; }
       #chat-egress-btn:hover { border-color:rgb(var(--accent-rgb) / .55); }
       #chat-egress-btn.active { border-color:rgb(var(--accent-rgb) / .7); background:rgb(var(--accent-rgb) / .12); }
       .egress-dot { position:absolute; top:3px; right:3px; width:7px; height:7px; border-radius:50%; background:var(--accent-2); }
@@ -1979,6 +1983,8 @@
       .chat-spinner { display:inline-block; animation:chat-spin 1.1s linear infinite; }
       @keyframes chat-spin { to { transform:rotate(360deg); } }
       .chat-elapsed { font-family:var(--font-mono); }
+      .schedule-alerts { position:fixed; right:12px; top:54px; z-index:50; max-width:min(420px,90vw); max-height:45vh; overflow:auto; }
+      .schedule-alerts button { display:block; width:100%; margin-bottom:6px; padding:12px; text-align:left; overflow-wrap:anywhere; color:var(--text); background:rgb(var(--bg-soft-rgb)); border:1px solid var(--border-strong); border-radius:12px; box-shadow:var(--shadow); }
       #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%) translateY(20px); z-index:50; max-width:90vw; padding:11px 16px; border-radius:13px; background:rgb(var(--bg-soft-rgb) / .96); border:1px solid var(--border-strong); box-shadow:var(--shadow); color:var(--text); font-size:0.75rem; font-weight:700; opacity:0; pointer-events:none; transition:opacity .18s, transform .18s; }
       #toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
       #toast.warn { border-color:rgb(var(--warn-rgb) / .45); } #toast.bad { border-color:rgb(var(--bad-rgb) / .5); } #toast.good { border-color:rgb(var(--good-rgb) / .45); }
@@ -2249,7 +2255,8 @@
            스킬 하나 보려고 열 화면을 넘겼다. 두 줄까지만 편다(넘치면 …). */
         .pi-summary { white-space:normal; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; text-overflow:clip; }
         /* 복제(::after)도 같이 16px — 안 그러면 replica(12px)와 textarea(16px) 높이 불일치. */
-        .grow-wrap > #chat-input, .grow-wrap::after, .grow-wrap > #chat-ghost { font-size:1rem; max-height:36vh; }
+        #chat-form { --input-size:1rem; }
+        .grow-wrap > #chat-input, .grow-wrap::after, .grow-wrap > #chat-ghost { font-size:var(--input-size); max-height:36vh; }
         /* 모바일 — 멀티라인 입력이 넉넉히 늘어나게 캡 상향(148px→36vh). 하단고정 입력이라 자라도 여유.
            그 이상은 내부 스크롤(overflow-y:auto). --chat-inset(ResizeObserver)이 하단여백 추종. */
         /* 안내문(placeholder)만 작게 — 입력 텍스트는 16px 유지(iOS 포커스 확대 방지), 빈 안내는 13px. */
@@ -2409,3 +2416,30 @@
       header.fit-chip #update-chip.blocked::before { content:"!"; }
       header.fit-notes #update-notes, header.fit-notes .repo-star { display:none; }
       header.fit-brand .brand > span, header.fit-brand .sub { display:none; }
+
+#next-list { flex: none; min-width: 0; width: min(404px, calc(100% - 24px)); margin: 10px 12px 12px; max-height: 38vh; overflow: auto; overflow-wrap: anywhere; font-size: .875rem; --card: color-mix(in srgb, currentColor 7%, transparent); }
+#next-list button, #next-add { font: inherit; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 7px; padding: 5px 8px; cursor: pointer; }
+#next-add { flex:none; min-width:44px; white-space:nowrap; font-size:1rem; padding-inline:6px; border-color:var(--border); border-radius:12px; }
+#next-list button { border: none; min-height: 34px; min-width: 32px; }
+#next-list button:disabled { opacity: .35; cursor: default; }
+#next-list button:hover { background: var(--card); }
+#next-list button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#next-list .next-head button { display: flex; align-items: center; gap: 10px; padding-left: 3px; font-weight: 600; }
+#next-list .next-head button[aria-expanded=false] { width:100%; background:var(--card); padding: 8px 12px; border-radius:12px; white-space:nowrap; }
+.next-count { padding:1px 7px; border-radius:20px; color:var(--accent); background:color-mix(in srgb,var(--accent) 18%,transparent); }
+.next-cards { max-height:136px; overflow:auto; overscroll-behavior:contain; }
+.next-cards:has(.next-editor) { max-height:212px; }
+.next-item { display:flex; align-items:center; min-height:40px; border-radius:12px; background:var(--card); flex-wrap:wrap; }
+.next-item + .next-item { margin-top:8px; }
+.next-item:first-child { background:color-mix(in srgb,var(--accent) 15%,transparent); }
+.next-item[data-drop=before] { box-shadow:inset 0 3px var(--accent); }
+.next-item[data-drop=after] { box-shadow:inset 0 -3px var(--accent); }
+#next-list .next-grip { cursor:grab; font-size:1.125rem; }
+#next-list .next-text, #next-list .next-preview { flex:1 1 0; min-width:0; padding-inline:3px; text-align:left; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.next-menu { flex-basis:100%; padding-left:8px; }
+.next-editor { padding:10px; gap:6px; justify-content:flex-end; box-shadow:inset 0 0 0 1px var(--accent); }
+.next-editor textarea { width:100%; resize:vertical; min-height:44px; font:inherit; line-height:1.5; background:transparent; border:0; color:inherit; }
+#next-list .next-editor button, #next-list .next-alerts button { background:var(--card); padding-inline:14px; }
+#next-list .next-save { background:color-mix(in srgb,var(--accent) 32%,transparent); font-weight:bold; }
+.next-alerts { white-space:pre-wrap; }
+@media (pointer:coarse) { #next-list button { min-height:40px; } .next-editor textarea { font-size:max(16px, 1rem); } }

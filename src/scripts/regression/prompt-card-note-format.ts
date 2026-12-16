@@ -55,7 +55,7 @@ const buildCard = (payload: Record<string, unknown>) => {
   vm.runInContext(
     `let firstEvent = false; let localChatCount = 0; const refreshChatEmpty = () => {}; const currentView = "chat";
      const showOverview = () => {}; const submitOptionValue = () => {}; const vtAppend = () => {}; const assistantName = "비서";
-     const isTouchPrimary = () => false; const mdCalls = []; let registered = null;
+     const enterKeySends = () => false; const mdCalls = []; let registered = null;
      const registerChatKindBuilder = (k, fn) => { registered = { k, fn }; };
      const setChatBody = (el, text, asMarkdown) => { mdCalls.push({ cls: el.className, text, asMarkdown }); el.textContent = "MD:" + text; };`,
     ctx,

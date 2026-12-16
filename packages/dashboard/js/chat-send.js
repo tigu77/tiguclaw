@@ -235,6 +235,7 @@
         //  꽂히고 B 의 draft 로 저장된다** — 그대로 B 에 보낼 수도 있다. 컴포저는 탭이
         //  공유하고 draft 는 스레드별이라 생기는 어긋남이다.
         const sentFrom = activeThreadKey;
+        const seenNextStarts = window.nextQueue?.mark(sentFrom);
         // ★입력창을 비우기 **전에** 첨부 묶음을 서버 한도로 다시 본다(2026-12-13 ①). 실패 복원이 넘친 채로 되돌린 묶음(예: 10개 + 새 1개)이
         //  그대로 올라가 생성 11회 뒤 거절·미회수가 됐다. 한도를 모르면(`null`) 통과로 읽지 않는다 — 기존 조회를 한 번 더 기다리고,
         //  그래도 모르거나 넘치면 보내지 않는다(요청 0 · 글·첨부는 입력창에 그대로).
@@ -280,6 +281,7 @@
         // ★보낸 첨부의 미리보기 주소는 이제 **상관 id 표**가 소유한다(util.js) — 큐 항목·DOM 이 아니라.
         let sentCid = "";
         const sendOpts = {
+          ...(seenNextStarts ? { seenNextStarts, mainInput: true } : {}),
           ...(atts.length > 0 ? { onCorrelation: (c) => { sentCid = c; registerSentObjectUrls(c, atts); } } : {}),
           ...(reservedLane ? { lane: reservedLane } : {}),
         };
@@ -318,16 +320,7 @@
           } else if (atts.length > 0) {
             try { if (window.stashChatDraft) window.stashChatDraft(sentFrom, "", atts); } catch {}
           }
-          if (text !== "" && sentFrom === activeThreadKey) {
-            const typedSince = input.value;
-            input.value = typedSince === "" ? text : `${text}\n${typedSince}`;
-            growWrap.dataset.replicatedValue = input.value;
-            try { if (window.saveChatDraft) window.saveChatDraft(sentFrom); } catch {}
-          } else if (text !== "") {
-            // ★방을 옮겼으면 **그 방의 draft 로만** 돌려놓는다 — 지금 보고 있는 방의
-            //  입력창은 건드리지 않는다(남의 방에 내 글이 꽂히는 것이 O4 다).
-            try { if (window.stashChatDraft) window.stashChatDraft(sentFrom, text); } catch {}
-          }
+          restoreSentText(sentFrom, text);
           repaintComposer();
         }
       });
@@ -458,3 +451,16 @@
       //   세팅한 뒤다. 초기 활성 탭의 저장 draft 를 입력창에 복원(첨부는 영속 안 해 텍스트만).
       try { if (typeof activeThreadKey !== "undefined") window.restoreChatDraft(activeThreadKey); } catch {}
       repaintComposer(); // 부팅 1회 — 새로고침으로 들어와도 첫 그림이 맞다(복원된 진행 중 턴 포함).
+
+      function restoreSentText(sentFrom, text) {
+          if (text !== "" && sentFrom === activeThreadKey) {
+            const typedSince = input.value;
+            input.value = typedSince === "" ? text : `${text}\n${typedSince}`;
+            growWrap.dataset.replicatedValue = input.value;
+            try { if (window.saveChatDraft) window.saveChatDraft(sentFrom); } catch {}
+          } else if (text !== "") {
+            // ★방을 옮겼으면 **그 방의 draft 로만** 돌려놓는다 — 지금 보고 있는 방의
+            //  입력창은 건드리지 않는다(남의 방에 내 글이 꽂히는 것이 O4 다).
+            try { if (window.stashChatDraft) window.stashChatDraft(sentFrom, text); } catch {}
+          }
+      }

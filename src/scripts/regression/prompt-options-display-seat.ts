@@ -78,7 +78,7 @@ export const check: RegressionCheck = {
     out.push(assert("④ 진짜 대시보드 — 목적지 탭이 활성이면 그 선택지 카드가 그려진다", cards === 1, { 카드: cards }));
     // ⑤ 배선
     const idx = await readFile(path.join(HERE, "../../index.ts"), "utf8");
-    const wired = /withPromptOptionsObservation\(\s*withEgressPromptOptions\([\s\S]{0,1600}?\{ channel: msg\.channel, \.\.\.promptObservationSeat\(msg\), bus \},?\s*\);/.test(idx);
+    const wired = /markAsked\(withPromptOptionsObservation\(\s*withEgressPromptOptions\([\s\S]{0,1600}?\{ channel: msg\.channel, \.\.\.promptObservationSeat\(msg\), bus \},?\s*\), mark\);/.test(idx);
     out.push(assert("⑤ 배선 — 메인 핸들러의 관측 래퍼 좌표가 이 판정(promptObservationSeat)을 쓴다", wired, {
       래퍼일치: wired,
       좌표등장: idx.split("...promptObservationSeat(msg)").length - 1,

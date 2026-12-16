@@ -105,18 +105,45 @@ const run = async (): Promise<Assertion[]> => {
     ),
   );
 
+  // 표준 16px·확대 시 루트에 비례, 터치 입력은 축소해도 16px 이상.
+  out.push(assert("대기열 본문·이동 손잡이·터치 편집의 배율과 최소 크기",
+    /#next-list\s*\{[^{}]*font-size:\s*0?\.875rem;/.test(css) &&
+    /#next-list \.next-grip\s*\{[^{}]*font-size:\s*1\.125rem;/.test(css) &&
+    /@media \(pointer:coarse\)\s*\{[^@]*?\.next-editor textarea\s*\{\s*font-size:\s*max\(16px,\s*1rem\);/.test(css),
+    "14/18/16 @ 1× · 21/27/24 @ 1.5×"));
+
   // ── ③ 모든 `var()` 가 실제로 정의돼 있다 ──────────────────────────────────
   //  ★죽은 참조는 **선언을 통째로 무효**로 만드는데 화면엔 조용히 상속으로 나온다.
   //   실제로 `var(--font)`·`var(--muted)` 둘이 그렇게 살아 있었다(2026-08-24 발견).
   const defined = new Set([...(rootBlock[1] ?? "").matchAll(/--([a-z0-9-]+)\s*:/g)].map((m) => m[1]!));
   const used = new Set([...css.matchAll(/var\(\s*--([a-z0-9-]+)/g)].map((m) => m[1]!));
   const JS_SET = await jsSetVars();
-  const dead = [...used].filter((v) => !defined.has(v) && !JS_SET.has(v));
+  // 입력 지표는 기본 #chat-form에서 선언하고 그 안에서만 상속한다. 미디어 전용 선언은 제외.
+  const local = new Set<string>();
+  let depth = 0, formRule = false;
+  for (const m of css.matchAll(/([^{}]*)([{}])/g)) {
+    if (depth === 1 && m[2] === "}" && formRule) {
+      for (const decl of m[1]!.matchAll(/--([a-z0-9-]+)\s*:/g)) local.add(decl[1]!);
+    }
+    if (depth === 0) formRule = m[1]!.trim() === "#chat-form";
+    depth += m[2] === "{" ? 1 : -1;
+  }
+  const html = await readFile(new URL("../../../packages/dashboard/index.html", import.meta.url), "utf8");
+  const formHtml = /<form id="chat-form"[\s\S]*?<\/form>/.exec(html)?.[0] ?? "";
+  const wraps = html.match(/class="grow-wrap"/g)?.length === 1 && formHtml.includes('class="grow-wrap"');
+  const dead = new Set<string>();
+  for (const [, selectors, declarations] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const inside = selectors!.split(",").every(s => /^#chat-form(?: > (?:select|button))?$/.test(s.trim()) ||
+      (wraps && /^\.grow-wrap(?: > #chat-(?:input|ghost)|::after)$/.test(s.trim())));
+    for (const [, v] of declarations!.matchAll(/var\(\s*--([a-z0-9-]+)/g)) {
+      if (!defined.has(v!) && !JS_SET.has(v!) && !(inside && local.has(v!))) dead.add(v!);
+    }
+  }
   out.push(
     assert(
       "★죽은 `var()` 참조가 없다(폴백 없는 미정의 = 그 선언이 통째로 무시된다)",
-      dead.length === 0,
-      dead.length === 0 ? `정의 ${defined.size} · 사용 ${used.size}` : `★미정의: ${dead.join(", ")}`,
+      dead.size === 0,
+      dead.size === 0 ? `정의 ${defined.size} · 사용 ${used.size}` : `★미정의: ${[...dead].join(", ")}`,
     ),
   );
 

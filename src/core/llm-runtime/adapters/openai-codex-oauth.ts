@@ -187,7 +187,7 @@ import {
   parsePosIntEnv,
   buildMediaContentItems,
   type ResponseMediaItem,
-  buildTurnHistory,
+  buildTurnHistory, turnCompaction,
   historyCapUsedFor,
   mediaCharsOf,
   requestCeilingChars,
@@ -772,26 +772,6 @@ export const runOpenAiCodex = async (
   // 턴 시작에 «이 모델 · 이 강도» — 보낼 변수 그대로(`turn-meta.ts`).
   publishTurnMeta({ threadKey: input.threadKey, internal: input.internal, adapter: "codex", model, reasoning: turnReasoning });
 
-  /**
-   * ★inputComposition 의 `origins` 경계(2026-09-23) — 턴 로컬, `buildTurnHistory` 조립
-   * 직후 한 번만 채워진다. 이후 루프가 `inputArray` 에 steering/도구 항목을 append 만 하므로
-   * (재배열·삭제 없음) 이 경계는 매 iteration 계속 유효하다 — 경계 이후 전부가 `current`.
-   */
-  let inputBoundary = { summaryCount: 0, historyCount: 0 };
-  const inputArray: ResponseInputItem[] = await buildTurnHistory(
-    input,
-    promptWithMemory,
-    mediaItems,
-    accessToken,
-    accountId,
-    model,
-    instructions.length, // 예산의 고정 비용 — 안정 조각이 여기로 옮겨갔다.
-    turnReasoning, // ★요약 호출도 **이 턴과 같은** 강도로 간다(위 주석).
-    (b) => { inputBoundary = b; },
-  );
-  // 턴 간 도구 기억 — 여기서부터가 이 턴에 새로 생긴 항목이다(이력·현재 사용자 턴은 앞에 있다).
-  const turnStart = inputArray.length;
-
   // V5.3 — MCP memory server (claude 어댑터와 동일 instance) in-memory bridge 회수.
   // V5.5 — file-ops MCP server (codex 어댑터 전용 — claude 는 SDK builtin Read/Glob/Grep)
   // 추가. 두 서버의 listTools() 결과를 한 배열에 합쳐 OpenAI Responses tools shape 박음.
@@ -1227,6 +1207,32 @@ export const runOpenAiCodex = async (
     ...(toolFolding.searchTool ? [{ type: "tool_search" as const }] : []),
   ];
   let responsesTools = buildResponsesTools();
+  /**
+   * ★inputComposition 의 `origins` 경계(2026-09-23) — 턴 로컬, `buildTurnHistory` 조립
+   * 직후 한 번만 채워진다. 이후 루프가 `inputArray` 에 steering/도구 항목을 append 만 하므로
+   * (재배열·삭제 없음) 이 경계는 매 iteration 계속 유효하다 — 경계 이후 전부가 `current`.
+   */
+  let inputBoundary = { summaryCount: 0, historyCount: 0 };
+  const policy = turnCompaction("codex", input.provider ?? "codex", model, input.threadKey, input.cwd);
+  const inputArray: ResponseInputItem[] = await buildTurnHistory(
+    input,
+    promptWithMemory,
+    mediaItems,
+    accessToken,
+    accountId,
+    model,
+    instructions.length, // 예산의 고정 비용 — 안정 조각이 여기로 옮겨갔다.
+    turnReasoning, // ★요약 호출도 **이 턴과 같은** 강도로 간다(위 주석).
+    (b) => { inputBoundary = b; }, policy,
+    policy.budget.bounded ? JSON.stringify(responsesTools).length : 0,
+  ).catch(async error => {
+    await Promise.allSettled(allBridges.map(b => b.close()));
+    throw error;
+  });
+  // 턴 간 도구 기억 — 여기서부터가 이 턴에 새로 생긴 항목이다(이력·현재 사용자 턴은 앞에 있다).
+  const turnStart = inputArray.length;
+
+
   /** 접기 안전망(400 → 접기 끄고 재전송)을 이 턴에 이미 썼나 — 턴당 한 번. */
   let foldFallbackUsed = false;
 
@@ -1786,7 +1792,7 @@ export const runOpenAiCodex = async (
         const matched = matchedCeiling === undefined ? undefined : matchedPressureChars(pressureAnchor, snapshot);
         if (matched === undefined) pressureAnchor = undefined;
         const force = matched === undefined || matchedCeiling === undefined
-          ? pendingAppend.legacyChars > requestCeilingChars(model, input.threadKey, limit)
+          ? pendingAppend.legacyChars > Math.min(policy.ceiling ?? Infinity, requestCeilingChars(model, input.threadKey, limit))
           : matched > matchedCeiling;
         // General batch and pressure gates share exactly one compactor call for this append.
         const compacted = compactOldToolOutputs(inputArray, {
@@ -2035,6 +2041,7 @@ export const runOpenAiCodex = async (
         while (true) {
           // sleep resolves on abort; never send one more request after cancellation.
           if (effectiveAc.signal.aborted) throw effectiveAc.signal.reason;
+          policy.check(bodyJson.length);
           try {
             attemptedRequests += 1;
             replySnapshot = pressureSnapshot(bodyJson, pressureInvocation, attemptedRequests);
@@ -3134,7 +3141,7 @@ export const runOpenAiCodex = async (
             const toolMedia: ResponseMediaItem[] = [];
             const savedScreens: string[] = [];
             let toolErr = false; // 리치 출력 프리뷰 isError 표기용.
-            let blocked = false; // PreToolUse 차단 여부 — 차단 시 Post 스킵(계약 §3.1).
+            let blocked = false; // 실행 없이 막힘(PreToolUse 차단·브리지 호출 전 취소) — Post 스킵(계약 §3.1).
             let args: Record<string, unknown> = {}; // try 밖(catch 이후 Post) 에서도 참조.
             const toolT0 = Date.now(); // 실행시간(#3) — callTool 벽시계 시작.
             try {
@@ -3162,6 +3169,15 @@ export const runOpenAiCodex = async (
                 output = formatToolBlock(tc.name, pre.blockReason);
                 toolErr = true;
               } else {
+                // 도구 호출 요청과 실제 실행 시작을 구분한다.
+                // 승인 대기 중에는 실행 시작으로 표시하지 않는다.
+                //  사이에 온 취소(/stop)는 훅이 허용해도 여기서 막는다. 여기서 `bridge.callTool` 까지 await 가 없어 이 검사와
+                //  호출 사이에 취소가 끼어들 틈이 없다. 던진 사유는 아래 catch 가 결과·끝 표시로 남기고, 다음 요청 직전 검사가
+                //  턴을 취소로 끝낸다(재전송·폴백 없음). 이미 브리지에 들어간 호출은 못 끊는다(위 orphan 한계 그대로).
+                if (input.abortSignal?.aborted) {
+                  blocked = true;
+                  throw input.abortSignal.reason;
+                }
                 // V5.5 — bridge 라우팅. memory 도구는 memoryBridge, file-ops 도구는 fileOpsBridge.
                 // 미등록 tool 명 시 명확 에러 (LLM 환각 호출 방어).
                 const bridge = toolBridgeMap.get(tc.name);

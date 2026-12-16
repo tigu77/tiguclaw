@@ -515,7 +515,9 @@ export const makeDomContext = (extra: Record<string, unknown> = {}) => {
     innerHeight: 800,
     // ★`matches` 는 **읽을 때의 폭**이다(브라우저의 MediaQueryList 와 같게) — 만들 때 값을 굳히면 «처음 판정 고정» 변이를
     //  원리적으로 못 잡는다(2026-10-24 독립 사냥 M1: 데스크톱→모바일 전환 뒤 바닥 재고정).
-    matchMedia: (q: string) => ({ get matches() { return /max-width:\s*900px/.test(q) ? win.innerWidth <= 900 : false; }, addEventListener() {}, removeEventListener() {} }),
+    //  `change` 리스너는 `_mqChange` 에 남긴다 — 검사가 회전·창 크기 변경을 실제 리스너로 흉내 낼 수 있게(발화는 검사 몫).
+    matchMedia: (q: string) => ({ get matches() { return /max-width:\s*900px/.test(q) ? win.innerWidth <= 900 : false; }, addEventListener(type: string, fn: (ev: any) => void) { if (type === "change") win._mqChange.push({ q, fn }); }, removeEventListener() {} }),
+    _mqChange: [] as Array<{ q: string; fn: (ev: any) => void }>,
     confirm: () => true,
     document,
     // 창에 직접 내는 이벤트(`window.dispatchEvent(new CustomEvent(…))`) — 대상 단계 하나뿐이다(창엔 조상이 없다).
@@ -536,7 +538,8 @@ export const makeDomContext = (extra: Record<string, unknown> = {}) => {
     JSON,
     Math,
     Date,
-    URLSearchParams,
+    URLSearchParams, AbortController, crypto: globalThis.crypto,
+    sessionStorage: (() => { const m = new Map<string, string>(); return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, String(v)) }; })(),
     localStorage: (() => { const m = new Map<string, string>(); return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, String(v)), removeItem: (k: string) => void m.delete(k) }; })(),
     ...extra,
   };

@@ -90,7 +90,7 @@ import {
 } from "./http-body.js";
 import {
   handleSetDefaultProfile, handleSetProfileColor, handleSetSuggestion, handleSetLocale,
-  handleSetMemoryCap, handleGetMemoryCap, handleSetLimitResume, handleGetLimitResume, handleSetNotifyOwner, handleGetNotifyOwner,
+  handleCompaction, handleSetMemoryCap, handleGetMemoryCap, handleSetLimitResume, handleGetLimitResume, handleSetNotifyOwner, handleGetNotifyOwner,
   handleSetTheme, handleSetEgress, handleGetEgress, handleGetSuggestion,
   handleSetSessionProfile, handleSetModuleEnabled, handleGetModelProfiles,
   handleGetProviders,
@@ -109,6 +109,7 @@ import { handleEvents, handleEndpointCalls, handleAllActivity } from "./routes-a
 import { handleProjects, handleProjectCapability, handleProjectDetail, handleProjectForget, handleProjectRename } from "./routes-projects.js";
 import { handleWorkerJobs, handleShells, handleShellOutput, handleCancelQueued, handleCancelWorker, handleKillShell, handleTimers, handleCancelTimer } from "./routes-work.js";
 import { handleGetSessionProjects, handlePostSessionProjects } from "./routes-session-projects.js";
+import { handleNextRequests } from "./routes-next.js";
 import { handleMessages, handleChatHistory, handleChatSearch } from "./routes-chat.js";
 import { handlePluginIcon, handleAttachmentServe, handleTranscribe, handleOpenPath, handleFileView, handleHomeDirectory, handleOpenHome } from "./routes-files.js";
 import { handleInventory, handleInventoryItem, handleContextMenuItems, handleCommands, handleMcpTools, handleHomeWidgets, handleHomeWidgetToggle, handleHomeWidgetOrder, handlePluginData, handlePlugins, handlePluginsAction } from "./routes-inventory.js";
@@ -462,6 +463,7 @@ class HttpBridge implements Channel, Observer {
                   ? "admin" // 진단면을 지운다 — 되돌릴 수 없으므로 read/write 가 아니다.
                 : pathname === "/self-update" && method === "POST"
                   ? "admin" // 데몬을 재시작한다 → /restart 와 동급(위 표 참조).
+                  : pathname === "/next-requests" ? "admin"
                   : pathname === "/messages" && method === "POST"
               ? "write"
               : pathname === "/uploads" && method === "POST"
@@ -488,6 +490,8 @@ class HttpBridge implements Channel, Observer {
                 ? "write" // 설정 파일을 쓴다(위 set-session-profile 누락 전례 참조).
               : pathname === "/set-suggestion" && method === "POST"
                 ? "write" // 설정 파일을 쓰므로 write. (위 set-session-profile 누락 전례 참조)
+              : pathname === "/compaction-settings" && method === "POST"
+                ? "write"
               : pathname === "/set-memory-cap" && method === "POST"
                 ? "write" // 설정 파일을 쓴다 — set-suggestion 과 같은 등급.
               : pathname === "/set-limit-resume" && method === "POST"
@@ -741,6 +745,10 @@ class HttpBridge implements Channel, Observer {
       return;
     }
 
+    if (pathname === "/compaction-settings" && method === "POST") {
+      await handleCompaction(this.routeCtx(req, res, url));
+      return;
+    }
     // /set-memory-cap — 메모리 인덱스 캡(바이트). write 게이트(위 role 표).
     // body { bytes: number }. `0` 은 «끄기» 다. 판정은 코어(`isMemoryIndexCapValue`) 한 곳 —
     // 여기서 범위를 다시 쓰면 두 곳이 갈린다(/set-locale·/set-theme 와 같은 규약).
@@ -993,6 +1001,10 @@ class HttpBridge implements Channel, Observer {
       return;
     }
 
+    if (pathname === '/next-requests' && (method === 'GET' || method === 'POST')) {
+      await handleNextRequests(this.routeCtx(req, res, url));
+      return;
+    }
     // /messages — POST 양방향.
     if (pathname === "/messages" && method === "POST") {
       await handleMessages(this.routeCtx(req, res, url));

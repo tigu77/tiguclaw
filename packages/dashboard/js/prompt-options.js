@@ -170,9 +170,9 @@
           submit(v);
         };
         otherSend.addEventListener("click", submitOther);
-        // Enter 규칙은 메인 입력창(perf.js)과 같다 — Shift+Enter 줄바꿈 · 한글 조합 중 Enter 는 조합 확정 · 터치 기기는 버튼으로 보낸다.
+        // Enter 규칙은 메인 입력창(perf.js)과 같은 판정 하나다 — util.js `enterKeySends(e)`(Shift+Enter 줄바꿈 · 한글 조합 확정 Enter 제외 · 설정 «Enter 키»).
         otherInput.addEventListener("keydown", (e) => {
-          if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !isTouchPrimary()) { e.preventDefault(); submitOther(); }
+          if (enterKeySends(e)) { e.preventDefault(); submitOther(); }
         });
         // 줄이 늘면 칸도 는다(상한은 CSS max-height — 넘으면 칸 안에서 스크롤).
         otherInput.addEventListener("input", () => {

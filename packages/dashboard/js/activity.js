@@ -560,6 +560,7 @@
         es = mine;
         lastRecvAt = Date.now();
         es.onopen = () => {
+          window.nextQueue?.sync(activeThreadKey);
           lastRecvAt = Date.now();
           setConn(true);
           // 끊겨 있는 동안 끝난 잡이 "진행 중" 유령으로 남지 않게 서버와 대조(2026-07-28).

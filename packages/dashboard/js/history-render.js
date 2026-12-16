@@ -11,11 +11,14 @@
         if (typeof entry.kind === "string" && entry.kind !== "") {
           const build = chatKindBuilders.get(entry.kind);
           if (!build) return null; // 모르는 종류는 조용히 건너뛴다(구버전 프런트 안전).
-          const okey = `${entry.ts}|${entry.threadKey || ""}`;
+          const okey = entry.kind.startsWith("scheduler.")
+            ? scheduleNoticeKey(entry.kind, entry.ts, entry.data || {})
+            : `${entry.ts}|${entry.threadKey || ""}`;
           if (renderedPromptOptionKeys.has(okey)) return null;
           renderedPromptOptionKeys.add(okey);
           const div = build(entry.data || {}, fmtTime(entry.ts), entry.ts) || null;
           if (div) {
+            div.dataset.restoreKey = okey;
             div.dataset.ts = String(entry.ts);
             if (typeof entry.id === "number") div.dataset.id = String(entry.id);
           }

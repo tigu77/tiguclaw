@@ -1040,6 +1040,15 @@ const server = http.createServer((req, res) => {
     // /set-default-profile 과 동형: 설정 화면 토글이 부르고, settings.json 한 키만 바뀐다.
     // 메모리 인덱스 캡 — 설정 화면 슬라이더가 부른다. `0` 은 끄기.
     //  /set-suggestion 과 동형(write 토큰 server-side 주입, browser 미노출).
+    if (pathname === "/api/compaction-settings" && method === "POST") {
+      const body = await readBody(req);
+      await proxyJson(res, "/compaction-settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body,
+      });
+      return;
+    }
     if (pathname === "/api/set-memory-cap" && method === "POST") {
       const body = await readBody(req);
       await proxyJson(res, "/set-memory-cap", {
@@ -1286,6 +1295,13 @@ const server = http.createServer((req, res) => {
     // 조각 PUT — 순수 파이프(쿼리 `?offset=` 그대로). CSRF·Host 가드는 위에서 비-GET 전부에 이미 걸렸다.
     if (pathname.startsWith("/api/uploads/") && method === "PUT") {
       await proxyUploadChunk(req, res, "/uploads/" + pathname.slice("/api/uploads/".length) + url.search);
+      return;
+    }
+    if (pathname === '/api/next-requests' && (method === 'GET' || method === 'POST')) {
+      res.setHeader('Cache-Control', 'no-store');
+      await proxyJson(res, '/next-requests' + url.search, method === 'POST' ? {
+        method, headers: { 'Content-Type': 'application/json' }, body: await readBody(req),
+      } : {});
       return;
     }
     if (pathname === "/api/messages" && method === "POST") {

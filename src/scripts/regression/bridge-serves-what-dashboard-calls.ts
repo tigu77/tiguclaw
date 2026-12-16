@@ -21,6 +21,7 @@
  * 그 라우트가 **옳게 동작하는가**는 각 기능의 회귀가 본다.
  */
 import { readFileSync, readdirSync, statSync } from "node:fs";
+import vm from "node:vm";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assert, type Assertion, type RegressionCheck } from "./_framework.js";
@@ -83,7 +84,7 @@ export const check: RegressionCheck = {
     //  남았다(표에 이름이 남아 있으니 "있다"로 읽혔다). 표는 등급을 정할 뿐 요청을 처리하지
     //  않는다 — 둘을 같은 것으로 세면 이 검사의 축이 통째로 무의미해진다.
     const exact = new Set<string>();
-    for (const m of bridgeSrc.matchAll(/if \(\s*pathname === "([^"]+)"/g)) exact.add(m[1]!);
+    for (const m of bridgeSrc.matchAll(/if \(\s*pathname === (["'])([^"']+)\1/g)) exact.add(m[2]!);
     const prefixes: string[] = [];
     for (const m of bridgeSrc.matchAll(/if \(\s*pathname\.startsWith\("([^"]+)"\)/g)) {
       prefixes.push(m[1]!);
@@ -113,6 +114,29 @@ export const check: RegressionCheck = {
       ),
     );
 
+    // 대기열은 같은 경로를 조회·변경에 쓴다. 실제 두 분기를 연결하고 I/O만 대체한다.
+    const proxy = /if \(pathname === ["']\/api\/next-requests["'][^\n]*\{[\s\S]*?\n    \}/.exec(dashSrc)?.[0];
+    const bridge = /if \(pathname === ["']\/next-requests["'][^\n]*\{[\s\S]*?\n    \}/.exec(bridgeSrc)?.[0];
+    if (!proxy || !bridge) throw new Error("대기열 프록시·브리지 분기 누락");
+    for (const method of ["GET", "POST"]) {
+      const query = method === "GET" ? "?threadKey=room%3A1" : "";
+      const body = method === "POST" ? JSON.stringify({ op: "save", id: "a", text: "수정" }) : undefined;
+      const seen: string[] = [];
+      await vm.runInNewContext(`(async () => { ${proxy} })()`, {
+        pathname: "/api/next-requests", method, url: { search: query }, res: { setHeader() {} }, req: { body },
+        readBody: (req: { body: string }) => req.body,
+        proxyJson: async (res: unknown, target: string, req: { method?: string; body?: string }) => {
+          const url = new URL(target, "http://fixture.invalid");
+          await vm.runInNewContext(`(async () => { ${bridge} })()`, {
+            pathname: url.pathname, method: req.method ?? "GET", req, res, url,
+            routeCtx: (request: typeof req, _res: unknown, u: URL) => [request.method ?? "GET", u.pathname, u.search, request.body],
+            handleNextRequests: (ctx: unknown) => seen.push(JSON.stringify(ctx)),
+          });
+        },
+      });
+      out.push(assert(`대기열 ${method} 조회 쿼리·변경 본문이 브리지 핸들러까지 한 번 전달된다`,
+        seen.length === 1 && seen[0] === JSON.stringify([method, "/next-requests", query, body]), seen));
+    }
     return out;
   },
 };

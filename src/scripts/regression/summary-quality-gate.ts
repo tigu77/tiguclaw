@@ -16,7 +16,7 @@
  *  **다음 턴에 다시 시도**한다(그 턴의 전송분만 oldest-drop 으로 잘린다 = 일시적).
  *  수용은 되돌릴 수 없다. 애매하면 거부가 안전한 쪽이다 — 이 검사는 그 방향을 지킨다.
  */
-import { assert, type Assertion, type RegressionCheck } from "./_framework.js";
+import { assert, assertIsolated, type Assertion, type RegressionCheck } from "./_framework.js";
 
 export const check: RegressionCheck = {
   name: "summary-quality-gate",
@@ -79,10 +79,7 @@ export const check: RegressionCheck = {
       ),
     );
 
-    // ★④ 배선 — `compactedThrough` 를 확정하는 **모든** 자리가 이 판정 뒤인가.
-    //  ★순서 나열로 쓰지 않는다: 처음엔 그렇게 썼다가 **두 번째 쓰기 경로**(수동 압축)를
-    //   발견했다 — 그쪽은 여전히 `=== ""` 라 5자를 통과시키고 있었다. 자리를 세는 대신
-    //   "쓰기 지점 수 == 게이트 통과 지점 수" 로 판정한다(새 경로가 생겨도 잡힌다).
+    // ★④ 저장 지점이 늘면 사례도 늘린다. 중간 판정은 최종 저장 가드를 대신할 수 없다.
     const { readFile } = await import("node:fs/promises");
     const path = await import("node:path");
     const { fileURLToPath } = await import("node:url");
@@ -93,24 +90,59 @@ export const check: RegressionCheck = {
       ),
       "utf8",
     );
-    const writes = (src.match(/upsertThreadSummary\(\{/g) ?? []).length;
-    // ★인자 **이름**이 아니라 **판정 호출**을 센다 (2026-08-09). 종전엔
-    //  `isUsableSummary(fresh)` 로 변수명까지 박아, 같은 판정을 다른 이름의 값에 적용한
-    //  세 번째 쓰기 경로(누적 요약 재압축)를 "가드 없음" 으로 오탐했다 — 손으로 적은
-    //  이름이 판정을 가로챈 것이다([[feedback_hand_maintained_lists]]).
-    // ★조각 요약(`summarizeInChunks`) 안의 판정은 **저장 지점이 아니다** — 조각마다 한 번 더 거르는 추가 판정이고,
-    //  이어 붙인 결과는 다시 저장 지점의 판정을 지난다(2026-09-27 재검토 ②). 그 함수 본문만 빼고 1:1 로 센다
-    //  («이상» 으로 느슨하게 하면 저장 지점 판정 하나를 지워도 초록이 된다).
-    const chunkFn = /export const summarizeInChunks[\s\S]*?\n};/.exec(src)?.[0] ?? "";
-    const countGates = (t: string) => (t.match(/isUsableSummary\([A-Za-z_$][\w$]*\)/g) ?? []).length;
-    const gates = countGates(src) - countGates(chunkFn);
-    out.push(
-      assert(
-        "★요약 저장 지점 수 = 품질 판정 지점 수(가드 없는 쓰기 경로 0)",
-        writes > 0 && writes === gates && chunkFn !== "",
-        `저장 ${writes}곳 · 판정 ${gates}곳(조각 요약 안 ${countGates(chunkFn)}곳 제외)`,
-      ),
-    );
+    const writes = src.match(/\bupsertThreadSummary\s*\(/g)?.length ?? 0;
+    out.push(assert("요약 저장 경로는 수동·자동·재압축 세 곳", writes === 3, writes));
+    assertIsolated();
+    const H = await import("../../core/llm-runtime/adapters/openai-codex-oauth-history.js");
+    const { initStore } = await import("../../store/sessions.js");
+    const { appendTranscript, indexCodexTurn } = await import("../../store/memory.js");
+    const { threadRevision } = await import("../../store/thread-revision.js");
+    const { getThreadSummary, upsertThreadSummary } = await import("../../store/thread-summaries.js");
+    initStore();
+    const channel = "http-bridge";
+    const run = Date.now();
+    for (const route of ["manual", "auto", "recompact", "prefix"] as const) {
+      for (const chars of [5, MIN_USABLE_SUMMARY_CHARS - 1, MIN_USABLE_SUMMARY_CHARS]) {
+        const valid = chars === MIN_USABLE_SUMMARY_CHARS;
+        const threadKey = `dashboard:quality-${run}-${route}-${chars}`;
+        const fold = route === "manual" || route === "auto";
+        const capChars = 10000;
+        // prefix: 실패한 조각 묶음 뒤에 유효 길이의 미처리 접미부가 남는다.
+        const prior = "A".repeat(route === "prefix" ? capChars * H.CODEX_FOLD_MAX_CHUNKS : fold ? 100 : 3000) + "Z".repeat(100);
+        if (fold) {
+          indexCodexTurn({ channel, threadKey, claudeSessionId: threadKey });
+          for (let i = 0; i < 60; i++) appendTranscript({ claudeSessionId: threadKey, role: i % 2 ? "assistant" : "user", content: "가".repeat(500), ts: 1770000000000 + i });
+        }
+        const watermark = fold ? 0 : 1;
+        upsertThreadSummary({ threadKey, summary: prior, compactedThrough: watermark });
+        const rev = threadRevision(threadKey);
+        let calls = 0;
+        const good = "B".repeat(MIN_USABLE_SUMMARY_CHARS);
+        const summarize = async () => {
+          calls++;
+          // 자동 접기는 실패 뒤 재시도할 수 있다. 조각 묶음만 한 조각을 실패시킨다.
+          return route === "prefix" && calls > 1 ? good : "B".repeat(chars);
+        };
+        if (route === "manual") {
+          H.setSummarizerPort(summarize);
+          try {
+            const r = await H.compactThreadNow(channel, threadKey, "fixture", "synthetic", undefined);
+            out.push(assert(`수동 요약 결과 ${chars}자`, r.ok === valid, r));
+          } finally { H.setSummarizerPort(null); }
+        } else {
+          await H.compactThreadHistory({ channel, threadKey, adapter: "openai", provider: "quality-fixture", postTurn: true,
+            budget: { bounded: true, ratio: .6, instructionsChars: 0, promptChars: 10, capChars }, summarize });
+        }
+        const saved = getThreadSummary(threadKey);
+        const changes = threadRevision(threadKey) - rev;
+        const ok = valid
+          ? changes > 0 && saved?.summary.includes(good) && (fold ? saved.compactedThrough > 0 && saved.summary.startsWith(prior)
+            : saved.compactedThrough === watermark && (route === "prefix" ? saved.summary.endsWith("Z".repeat(100)) : saved.summary === good))
+          : changes === 0 && saved?.summary === prior && saved.compactedThrough === watermark;
+        out.push(assert(`${route} ${chars}자: ${valid ? "정상 저장" : "품질 미달 시 쓰기 0·요약과 경계 보존"}`,
+          calls >= (route === "prefix" ? 2 : 1) && !!ok, { calls, changes, chars: saved?.summary.length, watermark: saved?.compactedThrough }));
+      }
+    }
     // 남은 `=== ""` 식 약한 가드가 없어야 한다 — 그게 5자를 통과시킨 형상이다.
     out.push(
       assert(

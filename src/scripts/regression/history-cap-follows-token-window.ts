@@ -140,8 +140,9 @@ export const check: RegressionCheck = {
     const { stripComments } = await import("./_wiring.js");
     const src = async (rel: string) => stripComments(await readFile(fileURLToPath(new URL(rel, import.meta.url)), "utf8"));
     const oa = await src("../../core/llm-runtime/adapters/openai-agents-sdk.ts");
-    const oaCap = /const capFor = \(\): number => historyCapChars\(model, input\.threadKey, limitChars\);\s*const capChars = capFor\(\);/.test(oa) &&
-      /budget: \{ instructionsChars: instructions\.length, promptChars: promptWithMemory\.length, capChars \},\s*capFor,/.test(oa) &&
+    const oaCap = /const policy = turnCompaction\("openai", input\.provider \?\? "openai", model, input\.threadKey, input\.cwd\)/.test(oa) &&
+      /capFor = policy\.withFixed\(instructions\.length \+ promptWithMemory\.length, toolChars\);[^]*?const capChars = capFor\(\);/.test(oa) &&
+      /budget: \{ \.\.\.policy\.budget, instructionsChars: instructions\.length, promptChars: promptWithMemory\.length, capChars \},\s*capFor,/.test(oa) &&
       /budgetUsedChars: instructions\.length \+ promptWithMemory\.length \+ summary\.length,\s*charCap: capChars,/.test(oa);
     const facade = await src("../../core/llm-runtime/index.ts");
     const blendBeforePersist = /blendTokenDensity\(input\.threadKey, input\.text\.length \+ output\.text\.length \+ turnItemsReplayedChars\(output\.turnItems\)\);[^]*?\}\s*persistOutput\(input, output\);/.test(facade);

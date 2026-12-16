@@ -368,10 +368,18 @@ const main = async (): Promise<void> => {
       return;
     }
     case "input-cap": {
-      // iteration 0 의 조립 입력이 상한을 넘으면 **보내지 않고** 던진다(빈 응답 20초 대신 즉시 다음 후보).
-      subHome({ models: { limits: { "codex:gpt-fake": { maxInputChars: 200 } } } });
-      const r = await runCodex(() => streamResponse([textDelta("보내졌다"), completed("r1")]));
-      print({ outcome: r.outcome, text: r.text.slice(0, 200), calls: r.calls });
+      // 이스케이프 전에는 작지만 JSON 조립 후에는 커지는 입력. 같은 요청의 실제 길이로 경계를 정한다.
+      const limit = Number(process.argv[3]);
+      subHome({ models: { limits: { "codex:gpt-fake": { maxInputChars: limit } } } });
+      const { turnCompaction } = await import("../../core/llm-runtime/adapters/openai-codex-oauth-history.js");
+      const policy = turnCompaction("codex", "codex", "gpt-fake", "regr:afc-input-cap");
+      const fixed = (chars: number) => {
+        try { return policy.withFixed(chars, 44)(); } catch (e) { return String(e); }
+      };
+      const r = await runCodex(() => streamResponse([textDelta("보내졌다"), completed("r1")]),
+        { text: "\\".repeat(8000), toolPolicy: { mode: "none" } });
+      print({ outcome: r.outcome, text: r.text, calls: r.calls, chars: r.bodies[0]?.length,
+        ...(limit === 100_000 ? { boundary: fixed(99700), beyond: fixed(99701) } : {}) });
       return;
     }
     case "swallow-redacts": {

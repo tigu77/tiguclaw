@@ -1,7 +1,8 @@
 /** 실제 Codex 어댑터 + 가짜 SSE/auth. Read 는 이 자식의 합성 파일만 읽는다. */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync as readText, writeFileSync } from "node:fs";
 import path from "node:path";
 import { assertIsolated, fakeNetwork, pinModelForTest } from "./_framework.js";
+import { nodeCommand } from "./_shell-fixture.js";
 import type { RegionAActivityPayload } from "../../core/llm-runtime/types.js";
 assertIsolated();
 if (process.env.TIGUCLAW_DISABLE_ENV_FILE !== "1" || process.env.TIGUCLAW_REGRESSION_NO_LIVE_MODEL !== "1") {
@@ -24,6 +25,26 @@ if (mode === "hook-block") {
   settings.hooks = { PreToolUse: [{ matcher: "^Read$", hooks: [{ type: "command", command: "exit 2" }] }] };
   writeFileSync(settingsPath, JSON.stringify(settings));
 }
+// Write 도구 호출의 실제 실행 시점을 확인한다.
+// replay 부작용 표식·PostToolUse 발행을 직접 센다. 승인 훅은 진입 표식 → 0.5초 대기 → 허용(exit 0)·허용 표식.
+// 훅은 Node 픽스처(`nodeCommand`)라 Windows `cmd` 에서도 같다(OpenAI 짝 `_openai-hook-wait-cancel-child.ts` 와 같은 방식).
+const writeModes = new Set(["parallel-cancel", "hook-wait-cancel", "hook-wait-allow"]);
+const writtenPath = path.join(cwd, "written.txt");
+const hookEnteredMark = path.join(process.env.TIGUCLAW_HOME!, "hook-entered");
+const hookAllowedMark = path.join(process.env.TIGUCLAW_HOME!, "hook-allowed");
+const postMark = path.join(process.env.TIGUCLAW_HOME!, "post-runs");
+if (writeModes.has(mode!)) {
+  const settingsPath = path.join(process.env.TIGUCLAW_HOME!, "settings.json");
+  const { readFileSync } = await import("node:fs");
+  const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+  settings.hooks = {
+    ...(mode === "parallel-cancel" ? {} : {
+      PreToolUse: [{ matcher: "^Write$", hooks: [{ type: "command", command: nodeCommand(`const fs = require("fs"); fs.writeFileSync(${JSON.stringify(hookEnteredMark)}, ""); setTimeout(() => fs.writeFileSync(${JSON.stringify(hookAllowedMark)}, ""), 500);`) }] }],
+    }),
+    PostToolUse: [{ matcher: "^Write$", hooks: [{ type: "command", command: nodeCommand(`require("fs").appendFileSync(${JSON.stringify(postMark)}, "x");`) }] }],
+  };
+  writeFileSync(settingsPath, JSON.stringify(settings));
+}
 const { initStore } = await import("../../store/sessions.js");
 const { registerAuthProvider } = await import("../../core/llm-runtime/auth-registry.js");
 const { getEventBus } = await import("../../core/eventbus.js");
@@ -38,6 +59,16 @@ const unsubscribe = getEventBus().subscribe(event => {
   if ((mode === "before-batch" && p.kind === "text") ||
       (mode === "parallel-cancel" && p.kind === "tool" && p.phase !== "end")) {
     ac.abort(new Error("synthetic cancellation"));
+  }
+  // 승인 훅에 들어간 것을 확인한 뒤(진입 표식) 취소한다 — 동기 구독자 취소(parallel-cancel)와 다른 틈(훅 대기 중 /stop).
+  if (mode === "hook-wait-cancel" && p.kind === "tool" && p.phase !== "end") {
+    const until = Date.now() + 3_000;
+    const poll = setInterval(() => {
+      if (existsSync(hookEnteredMark) || Date.now() > until) {
+        clearInterval(poll);
+        ac.abort(new Error("synthetic cancellation"));
+      }
+    }, 5);
   }
 });
 const call = (id: string, name = "Read", args = JSON.stringify({ path: "fixture.txt" })) => ({
@@ -55,7 +86,9 @@ globalThis.fetch = fakeNetwork(async (_url, init) => {
       ? [call("ok"), call("json", "Read", "{"), call("unknown", "NotRegistered"), call("missing", "Read", JSON.stringify({ path: "missing.txt" }))]
       : mode === "passthrough"
         ? [call("external", "synthetic_external", "{}")]
-        : [call("first"), ...(mode === "parallel-cancel" || mode === "before-batch" ? [call("second")] : [])]
+        : writeModes.has(mode!)
+          ? [call("first", "Write", JSON.stringify({ path: "written.txt", content: "synthetic write" })), ...(mode === "parallel-cancel" ? [call("second", "Write", JSON.stringify({ path: "written-second.txt", content: "x" }))] : [])]
+          : [call("first"), ...(mode === "before-batch" ? [call("second")] : [])]
     : mode === "cap" && requests === 2 ? [call("discarded")] : [];
   if (mode === "before-batch" && first) events.unshift({ type: "response.output_text.delta", delta: "synthetic pre-tool text" });
   if (!events.length) events.push({ type: "response.output_text.delta", delta: "synthetic done" });
@@ -70,12 +103,14 @@ globalThis.fetch = fakeNetwork(async (_url, init) => {
   return new Response(framed.map(e => `data: ${JSON.stringify(e)}\n\n`).join(""));
 });
 const { runOpenAiCodex } = await import("../../core/llm-runtime/adapters/openai-codex-oauth.js");
+const { createReplayGuard } = await import("../../core/llm-runtime/replay-safety.js");
+const replay = createReplayGuard();
 let error = "";
 let result;
 try {
   result = await runOpenAiCodex({
     text: "합성 도구 활동 검사", channel: "cli", threadKey: `regr:tool-execution:${mode}`,
-    cwd, model: "gpt-5.6-sol", abortSignal: ac.signal,
+    cwd, model: "gpt-5.6-sol", abortSignal: ac.signal, replay,
     // softcap 은 통과하고 hardcap 에서 batch 를 버리는 경로.
     ...(mode === "cap" ? { workerDepth: 1 } : {}),
     ...(mode === "passthrough" ? { externalTools: [{ name: "synthetic_external", parameters: { type: "object", properties: {} } }] } : {}),
@@ -87,5 +122,12 @@ while (activities.filter(a => a.kind === "tool" && a.phase !== "end").length > a
   await new Promise(resolve => setTimeout(resolve, 10));
 }
 unsubscribe();
-console.log("TOOL_ACTIVITY_RESULT " + JSON.stringify({ mode, requests, activities, outputs, error, external: result?.externalToolCalls }));
+const write = writeModes.has(mode!)
+  ? {
+    written: existsSync(writtenPath), unsafeCount: replay.unsafeCount ?? 0,
+    postRuns: existsSync(postMark) ? readText(postMark, "utf8").length : 0,
+    hookEntered: existsSync(hookEnteredMark), hookAllowed: existsSync(hookAllowedMark),
+  }
+  : undefined;
+console.log("TOOL_ACTIVITY_RESULT " + JSON.stringify({ mode, requests, activities, outputs, error, external: result?.externalToolCalls, write }));
 process.exit(0);

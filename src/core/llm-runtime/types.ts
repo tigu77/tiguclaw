@@ -334,6 +334,11 @@ export interface RegionASdkInput {
    */
   notifyDest?: WorkerNotifyDest;
   /**
+   * 이 턴의 메시지가 egress 사본을 껐다(`IncomingMessage.noEgress`, 2026-12-15) — `notifyDest` 와 같은 운반.
+   *  어댑터는 읽지 않는다. 매니저·분리 서브 발사부가 잡에 기록해, 그 잡의 보고(완료 합성 턴·실패 통지 사본)가 같은 제한을 따른다.
+   */
+  noEgress?: true;
+  /**
    * 이 턴이 **등록된 트리거의 발화 그 자체**다 — 채우는 주체는 그 트리거의 실행기 하나(스케줄러·파일 감시). 대화 컨텍스트가
    * «이 턴은 무엇의 실행인가» 를 말하는 유일한 근거다(`formatConversationContext`).
    * ★같은 세션의 다른 턴(매니저 완료 턴·선택지 답)은 채우지 않는다 — 그 턴의 지시문은 트리거 지시가 아니다. 자식 턴(매니저·

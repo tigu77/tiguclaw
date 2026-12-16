@@ -1,6 +1,6 @@
 {
   "name": "tiguclaw",
-  "version": "0.91.0",
+  "version": "0.92.0",
   "private": true,
   "type": "module",
   "bin": {
@@ -66,6 +66,7 @@
     "@anthropic-ai/claude-agent-sdk": "^0.3.341",
     "@modelcontextprotocol/client": "^2.3.1",
     "@openai/agents": "^0.23.0",
+    "openai": "^7.66.0",
     "@openauthjs/openauth": "^0.4.3",
     "better-sqlite3": "^12.9.0",
     "chokidar": "^5.0.0",

@@ -317,9 +317,11 @@
         page.appendChild(buildLimitResumeRow());
         page.appendChild(buildNotifyOwnerRow());
         page.appendChild(buildMemoryCapRow());
+        page.appendChild(buildCompactionRow());
         page.appendChild(buildLocaleRow());
         page.appendChild(buildThemeRow());
         page.appendChild(buildTitleRow());
+        page.appendChild(buildEnterKeyRow());
         page.appendChild(buildLogRow());
         page.appendChild(buildChangelogRow());
         page.appendChild(buildUpdateNotesRow());
@@ -519,6 +521,70 @@
       const buildNotifyOwnerRow = makeServerToggleRow({
         rowId: "notify-owner", i18nKey: "settings.notifyOwner", getUrl: "/api/notify-owner", setUrl: "/api/set-notify-owner",
       });
+
+      const buildCompactionRow = () => {
+        const row = document.createElement("div");
+        row.className = "settings-row";
+        const box = document.createElement("div");
+        box.className = "settings-meta";
+        row.appendChild(box);
+        const add = (tag, text = "") => {
+          const el = document.createElement(tag);
+          el.textContent = text;
+          box.appendChild(el);
+          return el;
+        };
+        add("div", i18n("settings.compact.head")).className = "settings-name";
+        const adapter = add("select");
+        for (const id of ["codex", "openai"]) {
+          const option = document.createElement("option");
+          option.textContent = option.value = id;
+          adapter.appendChild(option);
+        }
+        adapter.value = "codex";
+        const key = add("input");
+        key.placeholder = i18n("settings.compact.key");
+        const load = add("button", i18n("settings.compact.load"));
+        add("br");
+        const tokens = add("input"), keep = add("input");
+        tokens.placeholder = i18n("settings.compact.tokens");
+        keep.placeholder = "%";
+        const save = add("button", i18n("settings.compact.save"));
+        const status = add("div");
+        status.className = "settings-desc";
+        const reset = () => {
+          save.disabled = tokens.disabled = keep.disabled = true;
+          tokens.value = keep.value = status.textContent = "";
+        };
+        const source = s => ({ model: i18n("settings.compact.model"), adapter: i18n("settings.compact.adapter"), product: i18n("settings.compact.product") })[s];
+        const send = async write => {
+          const body = { adapter: adapter.value, key: key.value.trim() };
+          if (write) {
+            const number = el => !el.value.trim() ? null : /^\d+$/.test(el.value.trim()) ? Number.isSafeInteger(Number(el.value)) ? Number(el.value) : -1 : -1;
+            body.compactWindowTokens = number(tokens);
+            body.keepPercent = number(keep);
+          }
+          adapter.disabled = key.disabled = load.disabled = save.disabled = tokens.disabled = keep.disabled = true;
+          try {
+            const res = await fetch("/api/compaction-settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || res.status);
+            const own = body.key ? "model" : "adapter";
+            tokens.value = data.window.source === own ? data.window.value : "";
+            keep.value = data.keep.source === own ? data.keep.value : "";
+            status.textContent = `${data.window.value ?? i18n("settings.compact.auto")} ${tokens.placeholder} (${source(data.window.source)}) · ${data.keep.value}% (${source(data.keep.source)})`;
+            save.disabled = tokens.disabled = keep.disabled = false;
+          } catch (e) {
+            status.textContent = i18n("models.settings.saveFailed", { err: e.message });
+            save.disabled = tokens.disabled = keep.disabled = !write;
+          } finally { adapter.disabled = key.disabled = load.disabled = false; }
+        };
+        key.oninput = adapter.onchange = reset;
+        load.onclick = () => send(false);
+        save.onclick = () => send(true);
+        reset();
+        return row;
+      };
 
       /**
        * 메모리 인덱스 크기 — 슬라이더 한 줄 (2026-09-03 정태님 요청).
@@ -762,6 +828,32 @@
         inp.addEventListener("keydown", (e) => { if (e.key === "Enter") inp.blur(); });
         row.appendChild(meta);
         row.appendChild(inp);
+        return row;
+      };
+
+      /**
+       * Enter 키 동작은 선택한 모드를 따른다.
+       * ★값·판정은 util.js(`getEnterMode`·`setEnterMode`·`enterSends`) 한 곳 — 여기는 고르는 손잡이뿐이다.
+       * ★저장이 막힌 브라우저면 이 페이지엔 적용하되 **그렇다고 말한다** — 말 안 하면 새로고침 뒤 고른 값이 사라져(이전 저장값이나 자동)
+       *  «설정이 안 먹는다» 가 된다. 어느 값으로 돌아갈지는 단언하지 않는다(쓰기만 막혔으면 이전 저장값이 남는다).
+       * ★선택지는 util.js `ENTER_MODES` 에서 — 정규화 허용값과 목록이 한 정의다.
+       */
+      const buildEnterKeyRow = () => {
+        const labels = {
+          auto: i18n("settings.enter.auto"),
+          send: i18n("settings.enter.send"),
+          newline: i18n("settings.enter.newline"),
+        };
+        const row = buildSelectRow(
+          "settings.enter.head",
+          i18n("settings.enter.hint"),
+          ENTER_MODES.map((v) => [v, labels[v]]),
+          getEnterMode(),
+          async (next) => {
+            if (!setEnterMode(next)) showToast(i18n("settings.enter.notSaved"), "warn");
+          },
+        );
+        row.setAttribute("data-settings-row", "enter-key");
         return row;
       };
 

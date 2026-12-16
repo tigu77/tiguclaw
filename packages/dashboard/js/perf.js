@@ -39,14 +39,15 @@
       // 전송은 '전송' 버튼으로 — 소프트키보드에서 Enter 로 오전송되는 일이 없게. 판별은 화면폭이 아니라
       // 주 포인터가 터치인지(pointer:coarse) — 좁은 데스크톱 창은 물리 키보드라 Enter=전송 유지.
       // IME 조합 중(한글)에는 데스크톱에서도 전송 금지(Enter=조합 확정용).
-      // ★판정은 util.js 의 `isTouchPrimary` 하나다 — 안내문이 이 동작을 설명하므로 둘이
-      //  갈리면 화면이 거짓말을 한다(실제로 그랬다, 2026-08-10).
+      // ★판정은 util.js 의 `enterKeySends(e)` 하나다(설정 «Enter 키» — 자동이면 위 기기 규칙 · 조합 확정 Enter 제외) — 안내문이
+      //  같은 모드 판정을 읽으므로 둘이 갈리면 화면이 거짓말을 한다(실제로 그랬다, 2026-08-10).
       input.addEventListener("keydown", (e) => {
         if (slashKeydown(e)) return; // 슬래시 팝업 열림 → ↑/↓·Enter/Tab·Esc 가로챔(전송 안 함).
         // ↑/↓ 입력 히스토리(셸 동작) — **슬래시 팝업 다음**이다. 팝업이 열려 있으면 위에서
         //  이미 가로챘고, 그 순서가 뒤집히면 슬래시 목록 탐색이 죽는다.
         if (historyKeydown(e, input)) return;
-        if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !isTouchPrimary()) {
+        if (queueKeyRequested(e)) { e.preventDefault(); window.nextQueue?.add(); return; }
+        if (enterKeySends(e)) {
           e.preventDefault();
           // ★엔터는 «보내기» 다 — 버튼이 중지 모드(응답 중 + 빈 입력)면 아무것도 안 한다 (2026-10-05 정태님: 응답 중 빈 입력에서
           //  엔터를 치면 중지가 실행됐다). 제출 처리기는 버튼 모드만 보고 중지를 보내서, 엔터와 버튼 클릭이 갈리지 않았다.

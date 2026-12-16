@@ -19,6 +19,7 @@ import { redactSecrets } from "./outbound-sanitize.js";
 import type { ChatAttachmentMeta, ChatLogEntry } from "../store/chat-log.js";
 
 const SKIP_TYPES = new Set<string>([
+  "next-requests.changed",
   "llm.sdk_message",
   "llm.delta", // 고volume 토큰 스트리밍(보조 점증 렌더) — 전체본은 channel.message.out·transcripts 가 이미 보관.
   // llm.delta 의 형제 이벤트(2026-07-26, ADR 2026-07-25-llm-gateway-openrouter-scope §Decision-5) —
@@ -281,10 +282,11 @@ export const channelRefsField = (
  */
 const originalRowOfCopy = (v: unknown): number | undefined => {
   if (v === null || typeof v !== "object") return undefined;
-  const c = v as { threadKey?: unknown; ts?: unknown };
+  const c = v as { threadKey?: unknown; ts?: unknown; standalone?: unknown };
   if (typeof c.threadKey !== "string" || c.threadKey === "" || typeof c.ts !== "number" || !Number.isFinite(c.ts)) return undefined;
   try {
-    const id = chatIdAtExactTs(c.threadKey, c.ts, "assistant");
+    // 원본이 독립 출력이면 그 식별자로 가른다(2026-12-15) — 같은 ms 의 다른 비서 행(한도 안내·다른 통지)이 있어도 원본은 하나다.
+    const id = chatIdAtExactTs(c.threadKey, c.ts, "assistant", typeof c.standalone === "string" && c.standalone !== "" ? c.standalone : undefined);
     if (id === undefined) {
       console.warn(`event-persist: egress 사본의 원본 행을 하나로 정하지 못했습니다 — 이 사본에 단 답글은 인용만 갑니다 (thread=${c.threadKey} ts=${c.ts})`);
     }

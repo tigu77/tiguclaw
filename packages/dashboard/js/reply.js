@@ -6,6 +6,7 @@
       let replyingTo = null; // { text, label, ref?, at? }
       const clearReply = () => {
         replyingTo = null;
+        window.nextQueue?.paintAdd();
         if (chatReplyEl) { chatReplyEl.hidden = true; chatReplyEl.textContent = ""; }
       };
       // ref = 답글 대상(2026-10-19) — 이력 말풍선은 대화 기록 행 id(`data-id`), 아직 id 가 없는 실시간 말풍선은 정확한 시각(`data-ts`,
@@ -28,6 +29,7 @@
         x.addEventListener("click", clearReply);
         chatReplyEl.appendChild(lb); chatReplyEl.appendChild(tx); chatReplyEl.appendChild(x);
         chatReplyEl.hidden = false;
+        window.nextQueue?.paintAdd();
         // 새로 지정한 답글 대상은 입력 정보가 접혀 있어도 보여야 한다 — 펼칠지는 접기 쪽(mobile-nav.js)이 정한다.
         if (typeof window.composerInfoAdded === "function") window.composerInfoAdded();
         // 답글은 "이제 쓰겠다" 는 명시적 행동 — 포커스가 가는 게 맞다(util.js 정책 참조).
@@ -333,7 +335,8 @@
         const posted = () => { if (timer === null) timer = setTimeout(done, ORDER_HOLD_MAX_MS); };
         const tail = Promise.all([prev, mine]).then(() => {});
         orderLanes.set(tk, tail);
-        void tail.then(() => { if (orderLanes.get(tk) === tail) orderLanes.delete(tk); });
+        window.nextQueue?.paintAdd();
+        void tail.then(() => { if (orderLanes.get(tk) === tail) { orderLanes.delete(tk); window.nextQueue?.paintAdd(); } });
         return { prev, done, bind, posted };
       };
       // 앞 메시지를 기다린다 — 로컬 ✕ 의 중단 신호가 오면 기다리지 않고 `false`(보내지 않는다).
@@ -501,6 +504,7 @@
         //  ★`chat-send.js` 가 **이미 같은 것을 배웠다**(`sentFrom`, 2026-09-15 레드팀 O4).
         //   나는 그 옆에 새 코드를 쓰면서 같은 실수를 되풀이했다 — 배운 것을 안 옮겼다.
         const sentTo = activeThreadKey;
+        const seenNextStarts = sendOpts?.seenNextStarts || window.nextQueue?.mark(queueKey || sentTo);
         recordTypedTags(text); // 타이핑/삽입한 #태그 학습 → 다음부터 칩으로.
         // 큐-취소 correlationId(ADR 2026-07-15) — 전송 순간 만들어 (a)낙관적 버블 (b)POST body
         // 를 하나로 묶는다(대기 중이면 ✕ 취소가 이 id 로 그 큐 항목을 지목). 어댑터 무독해(#2).
@@ -600,6 +604,14 @@
         // ★보낸 방에 켠다(R1 결함 3) — 업로드를 기다리는 사이 탭을 옮겼을 수 있다(응답 정리·SSE 도 `sentTo` 를 본다).
         setChatWorking(true, sentTo);
         const t0 = Date.now();
+        const receipt = sendOpts?.mainInput && !hasAtt && !promptId && !text.trim().startsWith("/")
+          ? window.nextQueue.track(sentTo, correlationId, text) : null;
+        const uncertain = () => {
+          if (receipt.status === "accepted") return { ok: true };
+          if (!busyAtPost) setChatWorking(false, sentTo);
+          if (!receipt.status) receipt.warn();
+          return { ok: false, restore: false };
+        };
         try {
           if (lane) lane.posted();
           const r = await fetch("/api/messages", {
@@ -607,7 +619,7 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               text,
-              threadKey: sentTo,
+              threadKey: sentTo, seenNextStarts,
               correlationId,
               ...(typeof promptId === "string" && promptId !== "" ? { promptId } : {}),
               ...(orderAfter.length > 0 ? { orderAfter } : {}),
@@ -658,6 +670,7 @@
             //  5xx·끊김(수락 불명)은 종전대로 아래 release 관측(`confirmUploadArrival`)이 정한다.
             if (upload !== null && act.restore && act.status >= 400 && act.status < 500) releaseUploads(upload.ids, upload.bootId);
             if (act.restore && !(act.status >= 400 && act.status < 500)) {
+              if (receipt) return uncertain();
               const reached = upload ? await confirmUploadArrival(upload) : await messageReachedServer(sentTo, text, t0);
               settleAfterArrivalCheck(reached);
               // ★판정은 `arrivalOutcome`(순수) 하나다 — 아래 연결-끊김 가지와 **같은 것**을
@@ -722,6 +735,7 @@
           //  ★바로 아래 «10초 초과» 주석이 이미 옳은 답을 적어놨다 — *"서버가 받았는지
           //   **모른다**"*. 같은 불확실성이 10초 안쪽에도 있는데 거기서만 «안다» 고
           //   단정하고 있었다. 이제 **시간으로 가르지 않고 사실을 확인한다.**
+          if (receipt) return uncertain();
           const arrived = upload ? await confirmUploadArrival(upload) : await messageReachedServer(sentTo, text, t0);
           settleAfterArrivalCheck(arrived);
           // ★서버가 받았으면 **평범한 전송과 결과가 같다** — 되돌리지도, 알리지도 않는다
@@ -755,7 +769,7 @@
           //   모르는 것은 알려야 한다(2026-09-22 정태님: *"에러는 확실히 나오면 괜찮은데
           //   잘처리된건 소음이지"* — 이건 그 반대편이다).
           renderLocalChat("info", i18n("chat.send.deliveryUnknown"));
-        }
+        } finally { receipt?.finish(); }
         return { ok: true };
       };
       const submitOptionValue = (value, promptId, sendOpts) => sendChatMessage(value, undefined, undefined, promptId, sendOpts);

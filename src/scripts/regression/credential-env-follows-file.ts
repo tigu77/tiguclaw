@@ -375,7 +375,7 @@ export const check: RegressionCheck = {
       boot: /const home_ok = tryLoad\(homeEnv\);[\s\S]{0,300}startHomeCredentialWatch\(homeEnv\);/.test(loader),
       turn: /export const runRegionA = async \([\s\S]{0,400}assertRuntimeModelAllowed\(\);[\s\S]{0,200}followHomeCredentials\(\);/.test(facade),
       // 인바운드 입구 — 라우터의 모델 풀 조립·슬래시 명령(`/compact`)이 runRegionA 보다 먼저 자격을 읽는다.
-      inbound: /const handler: MessageHandler = async \(msg\) => \{\s*(\/\/[^\n]*\n\s*)*followHomeCredentials\(\);/.test(entry),
+      inbound: /const handler: MessageHandler = withTurnSettle\(async \(msg, mark\) => \{\s*(\/\/[^\n]*\n\s*)*followHomeCredentials\(\);/.test(entry),
       // codex 로그인도 같은 해제 루틴(접두 DB 삭제 아님).
       codexLogin: /clearAuthCooldowns\("codex-oauth"\)/.test(codexLogin) && !/startsWith\("codex"\)/.test(codexLogin),
       // 종료 때 명령(`/compact`)은 «생성 중이던 응답» 기록·통지에서 빠진다.

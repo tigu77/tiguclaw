@@ -27,8 +27,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CHILD = path.join(HERE, "_adapter-failure-child.ts");
 
 type J = Record<string, unknown>;
-const child = async (scenario: string, ms = 60_000): Promise<J> => {
-  const r = await spawnWithin(ms, `adapter-failure(${scenario})`, ["--import", "tsx", CHILD, scenario], {
+const child = async (scenario: string, ms = 60_000, ...args: string[]): Promise<J> => {
+  const r = await spawnWithin(ms, `adapter-failure(${scenario})`, ["--import", "tsx", CHILD, scenario, ...args], {
     stdio: ["ignore", "pipe", "pipe"],
     env: process.env,
   });
@@ -446,8 +446,22 @@ export const check: RegressionCheck = {
     out.push(assert("★⑦ codex: 재전송 예산은 **요청 단위** — 요청마다 한 번씩 과부하가 와도 도구 5회 턴이 끝까지 간다", spaced.outcome === "returned" && spaced.text === "완료" && spaced.calls === 12, show(spaced)));
     const st = await child("steer-then-fail");
     out.push(assert("★⑤ codex: 끼워넣기를 요청에 실은 뒤 턴이 실패하면 **채널에 돌아온다**", st.outcome === "threw" && st.sentInBody === true && show(st.leftover) === '["파일명도 알려줘"]', show(st)));
-    const cap = await child("input-cap");
-    out.push(assert("★⑨ codex: iteration 0 의 조립 입력이 상한을 넘으면 **보내지 않고** 던진다(다음 후보로 즉시)", cap.outcome === "threw" && cap.calls === 0 && /over the 200-char limit/.test(String(cap.text)), show(cap)));
+    const capped = (n: number) => child("input-cap", 60_000, String(n));
+    const early = await capped(200);
+    out.push(assert("★⑨ codex: 필수 입력만으로 200자 초과 — 조립 전 거부·무전송",
+      early.outcome === "threw" && early.calls === 0 && early.text === "Error: codex:gpt-fake: instructions, tools and current input exceed 200 chars; request not sent.", show(early)));
+    const probe = await capped(100_000);
+    // 도구 44자와 예약 256자를 제외한 필수 입력의 경계. 조립 후 경계와 다르다.
+    out.push(assert("★⑨ codex: 필수 입력 가용량과 같으면 수용·1자 초과 시 선제 거부",
+      probe.boundary === 99700 && probe.beyond === "Error: codex:gpt-fake: instructions, tools and current input exceed 100000 chars; request not sent.", show(probe)));
+    const n = Number(probe.chars);
+    const exact = await capped(n);
+    const over = await capped(n - 1);
+    out.push(assert("★⑨ codex: 조립 길이와 상한이 같으면 정상 전송 1회",
+      n > 16000 && probe.calls === 1 && probe.outcome === "returned" && exact.outcome === "returned" && exact.calls === 1 && exact.chars === n && exact.text === "보내졌다", { probe, exact }));
+    out.push(assert("★⑨ codex: iteration 0 조립 후 1자 초과 — 실제 길이·상한 명시·무전송",
+      over.outcome === "threw" && over.calls === 0 && String(over.text).startsWith(
+        `Error: codex: the assembled input (${n.toLocaleString("en-US")} chars) is over the ${(n - 1).toLocaleString("en-US")}-char limit, so it wasn't sent`), show(over)));
     const red = await child("swallow-redacts");
     out.push(assert("② codex: 부작용 뒤 일반 실패는 부분 보고를 지키되 답장의 백엔드 원문 비밀은 가린다", red.outcome === "threw" && red.rawName === "Error" && String(red.rawMessage).startsWith("Codex backend request failed: 400 ") && red.rawHasSecret === true && red.calls === 2 && red.leaked === false && red.redacted === true, show(red)));
 

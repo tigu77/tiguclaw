@@ -110,12 +110,18 @@ export const clearBindingsForSession = (sessionId: string): number => {
  *
  * @returns `{ changed, unboundRooms }` — changed 0 이면 그런 세션이 없다.
  */
+let archivedListener: ((key: string) => void) | undefined;
+export const onSessionArchived = (fn: (key: string) => void): void => { archivedListener = fn; };
+export const sessionArchived = (key: string): boolean => getDb().prepare(
+  'SELECT 1 FROM threads WHERE channel_thread_id = ? AND archived_at IS NOT NULL LIMIT 1',
+).get(key) !== undefined;
 export const setSessionArchived = (
   threadKey: string,
   archived: boolean,
 ): { changed: number; unboundRooms: number } => {
   const changed = setThreadArchived(threadKey, archived ? Date.now() : null);
   if (changed === 0) return { changed: 0, unboundRooms: 0 };
+  if (archived) archivedListener?.(threadKey);
   const unboundRooms = archived ? clearBindingsForSession(threadKey) : 0;
   return { changed, unboundRooms };
 };

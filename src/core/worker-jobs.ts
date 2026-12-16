@@ -384,6 +384,11 @@ export interface WorkerJobRecord {
    */
   notifyDest?: WorkerNotifyDest;
   /**
+   * 잡을 띄운 턴이 egress 사본을 껐나(`IncomingMessage.noEgress`, 2026-12-15) — 그 잡의 보고(완료 합성 턴·실패 raw 통지 사본)도
+   *  같은 제한을 따른다. 덜 보내는 방향만이고, 메모리에만 둔다(재시작 뒤 통지엔 사본 경로가 없다).
+   */
+  noEgress?: true;
+  /**
    * 이 잡이 실행된 작업 폴더(cwd) — spawn_agent(path=X) 로 폴더 스코프 위임 시 그 폴더.
    * 대시보드가 **프로젝트별 실행/최근 서브에이전트 귀속**에 사용(관측용, in-memory only —
    * awaited 서브는 재시작 비생존이라 DB 영속 불필요, U-I5). 미지정=부모 cwd 상속(무귀속).
@@ -457,6 +462,8 @@ export interface RegisterJobInput {
   channelUserId: string;
   /** 완료/실패 통지 generic 목적지 (additive). 미지정 = channel/threadKey 폴백. */
   notifyDest?: WorkerNotifyDest;
+  /** 띄운 턴의 egress 끔(`WorkerJobRecord.noEgress`). */
+  noEgress?: true;
   /** 잡 종류(**표시 축**) — 미지정=worker(회귀 안전). 'agent'=서브에이전트. */
   kind?: WorkerJobKind;
   /**
@@ -496,6 +503,7 @@ export const registerJob = (input: RegisterJobInput): string => {
     channel: input.channel,
     channelUserId: input.channelUserId,
     notifyDest: input.notifyDest,
+    ...(input.noEgress === true ? { noEgress: true as const } : {}),
     status: "running",
     startedAt,
     lastActivityAt: startedAt,
@@ -3082,6 +3090,8 @@ export const cancelJob = (jobId: string): boolean => {
 // thread resume 을 동시에 건드려 race. `Map<threadKey, Promise>` chain 으로 threadKey
 // 별 직렬화(전역 락 아님 — 다른 thread 는 병렬). scheduler inFlight 의 thread 단위 일반화.
 
+let idleListener: ((key: string) => void) | undefined;
+export const onThreadIdle = (fn: (key: string) => void): void => { idleListener = fn; };
 const threadTails = new Map<string, Promise<unknown>>();
 
 // ─── 큐-취소 primitive (ADR 2026-07-15, 대기 중 메시지 취소) ──────────────────
@@ -3191,6 +3201,7 @@ export const enqueueThreadTurn = <T>(
     }
     if (threadTails.get(threadKey) === tail) {
       threadTails.delete(threadKey);
+      idleListener?.(threadKey);
     }
   });
   return run;
@@ -3279,40 +3290,112 @@ export const jobSessionLabel = (threadKey: string): { labelSession?: string } =>
   return owner !== "" && isHumanSessionKey(owner) ? { labelSession: owner } : {};
 };
 
-export const reacquireReply = (
+type JobNoticeOpts = {
+  observe?: boolean;
+  sessionThreadKey?: string;
+  originThreadKey?: string;
+  labelSession?: string;
+  /**
+   * 어느 턴의 답도 아닌 **턴 밖 통지**인가(2026-12-15) — 관측에 독립 출력 표식을 싣는다(`OutboundInput.standalone`).
+   *  실패 raw 통지·재시작 중단 통지·잔여 지시 고지·회수 재발송이 넘긴다. 완료 안전망은 방금 돈 완료 턴의 답을 대신하므로 기본은 안 넘기고,
+   *  완료 턴이 실패 안내를 이미 보낸 뒤에만 넘긴다(그 안내가 카드를 닫았다).
+   */
+  standalone?: true;
+};
+
+/**
+ * 잡 통지 한 건 발송 — 관측했으면 그 좌표(egress 사본의 `copyOf`)를 돌려준다. 실패 = 던짐(`reacquireReply` 계약).
+ */
+export const sendJobNotice = async (
   dest: WorkerNotifyDest,
-  opts?: { observe?: boolean; sessionThreadKey?: string; originThreadKey?: string; labelSession?: string },
-): ((text: string, opts?: ReplyOptions) => Promise<void>) => {
+  opts: JobNoticeOpts | undefined,
+  text: string,
+): Promise<{ threadKey: string; ts: number; standalone?: string } | undefined> => {
   // observe(기본 true) — 우회 통지(handler 미경유: failed/cancelled·done 안전망·부팅 복구)는
   // 자체가 유일 발신이라 관측 발행 필요(대시보드 가시성 유지). observe:false 는 done 재주입
   // reply 전용 — 관측은 핸들러(index.ts) 성공분기 단일 지점에 위임해 일반 turn 과 대칭
   // (대시보드 이중 버블 0). 물리 발송(telegram send 등)은 두 경우 모두 동일하게 수행된다.
   const observe = opts?.observe;
-  return async (text: string): Promise<void> => {
-    const r = await deliverOutbound({
-      channel: dest.channel,
-      target: dest.target ?? null,
-      text,
-      label: "worker",
-      ...(observe === false ? { observe: false } : {}),
-      // 관측 세션 = 발원 세션(dashboard:*) 또는 기본(내부 파생·물리 채널). 배달 좌표와 독립.
-      ...(opts?.sessionThreadKey !== undefined
-        ? { observeThreadKey: opts.sessionThreadKey }
-        : {}),
-      // 귀속(«누가 한 말인가» — 답장 라우팅 재료)은 표시와 따로 싣는다. 표시를 비우는
-      //  재주입 답(observe:false)도 귀속은 있어야 한다(아래 reinjectReply 주석).
-      ...(opts?.originThreadKey !== undefined
-        ? { originThreadKey: opts.originThreadKey }
-        : {}),
-      // 잡 보고는 «자동 알림» — 출처 세션 라벨(기본 세션 포함, 2026-10-26 확정 기준). 출처가 사람 대화가 아니면 넘어오지 않는다.
-      ...(opts?.labelSession !== undefined ? { labelSession: opts.labelSession } : {}),
-    });
-    // ★«못 보냄» 을 성공으로 넘기지 않는다 (2026-10-20 회사돌쇠). 미등록 채널은 던지지 않고 `delivered:false` 를 **돌려주는데**
-    //  (outbound.ts), 이 래퍼가 그 값을 버려 완료 보고의 `trackedReply` 가 «보냄» 으로 표시했고 → raw 안전망이 꺼졌다
-    //  (감시가 띄운 매니저의 완료 보고 236자가 `file-watch` 채널로 가 미배달 — 기록엔 전달 성공). 안전망도 같은 래퍼라 그 실패도 몰랐다.
-    //  채널 throw 와 **같은 계약**(실패 = 던짐)으로 올린다 — 부르는 다섯 곳은 전부 던짐을 실패로 받는다(점검 경로는 아래에서 흡수).
-    if (r.delivered === false) throw new Error(`배달 실패 — ${r.reason}`);
+  const r = await deliverOutbound({
+    channel: dest.channel,
+    target: dest.target ?? null,
+    text,
+    label: "worker",
+    ...(observe === false ? { observe: false } : {}),
+    // 관측 세션 = 발원 세션(dashboard:*) 또는 기본(내부 파생·물리 채널). 배달 좌표와 독립.
+    ...(opts?.sessionThreadKey !== undefined
+      ? { observeThreadKey: opts.sessionThreadKey }
+      : {}),
+    // 귀속(«누가 한 말인가» — 답장 라우팅 재료)은 표시와 따로 싣는다. 표시를 비우는
+    //  재주입 답(observe:false)도 귀속은 있어야 한다(아래 reinjectReply 주석).
+    ...(opts?.originThreadKey !== undefined
+      ? { originThreadKey: opts.originThreadKey }
+      : {}),
+    // 잡 보고는 «자동 알림» — 출처 세션 라벨(기본 세션 포함, 2026-10-26 확정 기준). 출처가 사람 대화가 아니면 넘어오지 않는다.
+    ...(opts?.labelSession !== undefined ? { labelSession: opts.labelSession } : {}),
+    ...(opts?.standalone === true ? { standalone: true as const } : {}),
+  });
+  // ★«못 보냄» 을 성공으로 넘기지 않는다 (2026-10-20 회사돌쇠). 미등록 채널은 던지지 않고 `delivered:false` 를 **돌려주는데**
+  //  (outbound.ts), 이 래퍼가 그 값을 버려 완료 보고의 `trackedReply` 가 «보냄» 으로 표시했고 → raw 안전망이 꺼졌다
+  //  (감시가 띄운 매니저의 완료 보고 236자가 `file-watch` 채널로 가 미배달 — 기록엔 전달 성공). 안전망도 같은 래퍼라 그 실패도 몰랐다.
+  //  채널 throw 와 **같은 계약**(실패 = 던짐)으로 올린다 — 부르는 곳(`reacquireReply` 경유 포함)은 전부 던짐을 실패로 받는다(점검 경로는 아래에서 흡수).
+  if (r.delivered === false) throw new Error(`배달 실패 — ${r.reason}`);
+  return r.observed;
+};
+
+export const reacquireReply = (
+  dest: WorkerNotifyDest,
+  opts?: JobNoticeOpts,
+): ((text: string, opts?: ReplyOptions) => Promise<void>) =>
+  async (text: string): Promise<void> => {
+    await sendJobNotice(dest, opts, text);
   };
+
+/**
+ * 유일 발신 잡 통지(실패 raw 통지·완료 안전망)의 **egress 사본** — 완료 보고 합성 턴이 핸들러에서 타는 것과 같은 해석·발송
+ *  (`index.ts` `resolveTurnEgress` + `fanOutEgress`)을 부팅 때 등록받는다(2026-12-15). 판단을 여기서 다시 만들지 않는다.
+ *  미등록(검사·부팅 전)이면 사본 없음.
+ */
+export type WorkerEgressSender = (
+  /** 완료 보고 합성 메시지와 같은 필드 — egress 해석이 읽는 그 값들. */
+  input: Pick<IncomingMessage, "channel" | "threadKey" | "replyTarget" | "noEgress">,
+  text: string,
+  copyOf: { threadKey: string; ts: number; standalone?: string } | undefined,
+) => Promise<void>;
+let workerEgress: WorkerEgressSender | undefined;
+export const registerWorkerEgress = (fn: WorkerEgressSender | undefined): void => {
+  workerEgress = fn;
+};
+
+/**
+ * 원래 목적지에 이미 간 통지를 egress 에 복사한다 — 입력은 완료 보고 합성 메시지와 같은 값(channel·threadKey·replyTarget·noEgress).
+ *  ★전달 상태(`settleFirstNotice`)를 확정한 **뒤에** 부른다 — 사본을 기다리느라 확정이 늦으면 그 사이 재시작이 이미 간 통지를 미전달로 회수한다.
+ *  사본 실패는 원래 통지를 무르지 않는다(로그만).
+ */
+const copyJobNoticeToEgress = async (
+  job: WorkerJobRecord,
+  dest: WorkerNotifyDest,
+  text: string,
+  copyOf: { threadKey: string; ts: number; standalone?: string } | undefined,
+): Promise<void> => {
+  const send = workerEgress;
+  if (send === undefined) return;
+  try {
+    await send(
+      {
+        channel: job.channel,
+        threadKey: job.threadKey,
+        replyTarget: { channel: dest.channel, target: dest.target ?? null },
+        ...(job.noEgress === true ? { noEgress: true as const } : {}),
+      },
+      text,
+      copyOf,
+    );
+  } catch (e) {
+    console.error(
+      `worker-jobs: 통지 egress 사본 실패(원래 통지는 전달됨) (job='${job.label}' ${job.jobId}): ${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
 };
 
 /**
@@ -3340,8 +3423,13 @@ const destForJob = (job: {
  *  뒤는 세션 정체성과 세션 메타(last_channel_target)를 바꾼다. 보고 좌표가 없는 잡은 비워 둔다 →
  *  자식이 같은 (채널, 스레드)로 `destForJob` 폴백(종전과 같다).
  */
-export const turnReachOf = (job: { notifyDest?: WorkerNotifyDest }): { notifyDest?: WorkerNotifyDest } =>
-  job.notifyDest !== undefined ? { notifyDest: job.notifyDest } : {};
+export const turnReachOf = (
+  job: { notifyDest?: WorkerNotifyDest; noEgress?: true },
+): { notifyDest?: WorkerNotifyDest; noEgress?: true } => ({
+  ...(job.notifyDest !== undefined ? { notifyDest: job.notifyDest } : {}),
+  // 띄운 턴의 egress 끔도 같이 싣는다(2026-12-15) — 매니저 자신의 턴(그 자식이 물려받는다)과 완료·점검·알림 합성 턴이 같은 제한을 쓴다.
+  ...(job.noEgress === true ? { noEgress: true as const } : {}),
+});
 
 /**
  * 잡이 여는 합성 턴(완료 재주입·점검·작업자 알림)의 **세션 지정** — 세션-정체성 정규화가 필요할 때만(사용자 세션 threadKey 인데
@@ -4267,12 +4355,12 @@ const routeCompletion = async (
   }
 
   // notifyDest(스케줄 등이 주입한 generic 좌표) 우선, 없으면 channel/threadKey 폴백(회귀 0).
-  // baseReply = 우회 통지용(관측 발행 O) — failed/cancelled 직행·done 안전망이 이걸 쓴다.
+  // baseOpts = 우회 통지(관측 발행 O) 좌표 — failed 직행·done 안전망이 `sendJobNotice` 로 쓴다.
   const dest = destForJob(job);
-  const baseReply = reacquireReply(dest, {
+  const baseOpts = {
     sessionThreadKey: notifySessionThreadKey(job.threadKey),
     ...jobSessionLabel(job.threadKey),
-  });
+  };
 
   // ─── 실패 — LLM 무경유 raw 통지로 *결정* 전달 (actionable, deadlock-free) ──────
   // failed 는 (a) 사용자가 *무조건* 알아야 하는 운영 사건이고, (b) LLM 이 실패
@@ -4287,9 +4375,13 @@ const routeCompletion = async (
   //  근거는 buildCompletionPrompt 의 취소 분기 주석에.
   if (job.status !== "done" && job.status !== "cancelled") {
     queueNoticeTurns(); // 실패 raw 갈래 — 완료 턴이 없다(마킹 직후와 같은 동기 구간).
+    const text = buildRawNotice(job);
     try {
-      await baseReply(buildRawNotice(job));
+      // ★턴 밖 통지 — 그 대화에서 도는(또는 막 끝난) 턴의 답이 아니다(독립 출력 표식, 2026-12-15).
+      const observed = await sendJobNotice(dest, { ...baseOpts, standalone: true }, text);
       settleFirstNotice(jobId, true, noticeSession);
+      // 작업 완료 알림은 턴 답변과 구분해 전달한다.
+      await copyJobNoticeToEgress(job, dest, text, observed);
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
       console.error(
@@ -4310,22 +4402,25 @@ const routeCompletion = async (
   // 재주입 turn 이 사용자에게 *실제로* 한 줄이라도 내보냈는지 알아야 안전망 이중 발화를 피한다.
   // 재주입 reply 는 *관측 발행 안 하는* raw 전송(observe:false) — 물리 발송(telegram send)은
   // 하되 대시보드 관측은 핸들러(index.ts) 성공분기 단일 지점에 위임한다. 일반 turn 과 대칭 →
-  // 대시보드 이중 버블 0(과거엔 여기 baseReply 의 publishOut + 핸들러 발행 둘 다 = 이중이었다).
+  // 대시보드 이중 버블 0(과거엔 여기 우회 통지의 publishOut + 핸들러 발행 둘 다 = 이중이었다).
   // ★표시는 비워도 **귀속은 싣는다** (2026-09-25 정태님: *"답글로 보냈는데 해당 세션으로 안 가고
   //  기본 세션으로 갈 때가 있어"*). 종전엔 귀속까지 비어 결과 보고가 답장 매핑 없이 나갔다 —
   //  사용자가 가장 답글을 달 법한 메시지다. 로그: `답장 매핑을 못 남겼습니다 … label=worker` →
-  //  `발원 세션을 못 찾았습니다 … dashboard:default 으로 진행`. 귀속 세션은 baseReply 와 같은 규칙.
+  //  `발원 세션을 못 찾았습니다 … dashboard:default 으로 진행`. 귀속 세션은 우회 통지(baseOpts)와 같은 규칙.
   const reinjectReply = reacquireReply(dest, {
     observe: false,
     originThreadKey: notifySessionThreadKey(job.threadKey),
     ...jobSessionLabel(job.threadKey),
   });
   let delivered = false;
+  /** 완료 턴이 실패 안내를 보냈나 — 그 안내가 이 대화의 턴 카드를 이미 닫았다(아래 안전망 표식 판단). */
+  let sentFailureNotice = false;
   const trackedReply = async (
     text: string,
     opts?: ReplyOptions,
   ): Promise<void> => {
     await reinjectReply(text, opts);
+    if (opts?.turnFailed === true) sentFailureNotice = true;
     // send 성공 후에만 마킹 — throw 시 미마킹 → 안전망 발화.
     // ★턴이 **실패해 보낸 오류 문구**는 전달로 세지 않는다 (2026-10-02 적대 검토 P-1). 종전엔 오류 안내가 delivered 를 켜
     //  안전망이 꺼졌고, 매니저 결과는 영영 안 갔다. 완료 턴이 이제 남은 일을 이어 하므로(길어지고 실패할 수 있다) 커졌다.
@@ -4406,12 +4501,17 @@ const routeCompletion = async (
   // 안전망 — 재주입 turn 이 사용자에게 아무것도 못 보냈으면(모델 풀 소진·채널 throw 등) LLM
   // 무경유 raw 통지로 결과를 결정 전달한다. delivered=true 면(LLM 이 이미 보고) 생략 → 이중 0.
   if (!delivered) {
+    const text = buildRawNotice(job) + lateNotice(lateUserMessages, job.label);
     try {
-      await baseReply(buildRawNotice(job) + lateNotice(lateUserMessages, job.label));
+      // 표식 없음 — 방금 돈 완료 턴의 답을 대신한다(그 턴 카드를 닫는 종전 동작 유지). ★단 완료 턴이 실패 안내를 이미 보냈으면
+      //  (한도로 완료 턴이 죽는 주 경로) 그 안내가 카드를 닫았다 — 표식이 없으면 이 결과가 그 닫힌 카드에 흡수돼 실시간에 안 보인다(2026-12-15).
+      const observed = await sendJobNotice(dest, sentFailureNotice ? { ...baseOpts, standalone: true } : baseOpts, text);
       console.warn(
         `worker-jobs: 완료 재주입 통지 미도달 — raw 안전망 통지 발화 (job='${job.label}' ${jobId})`,
       );
       settleFirstNotice(jobId, true, noticeSession);
+      // 완료 턴이 egress 로도 못 냈다 — 같은 규칙으로 사본(전달 상태 확정 뒤).
+      await copyJobNoticeToEgress(job, dest, text, observed);
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
       console.error(
@@ -4577,7 +4677,7 @@ export const notifyJobOwner = async (
       threadKey: job.threadKey,
       notifyDest: job.notifyDest,
     }),
-    { sessionThreadKey: notifySessionThreadKey(job.threadKey), ...jobSessionLabel(job.threadKey) },
+    { sessionThreadKey: notifySessionThreadKey(job.threadKey), ...jobSessionLabel(job.threadKey), standalone: true },
   );
   await reply(text);
 };
@@ -4628,7 +4728,8 @@ export const recoverInterruptedJobs = async (): Promise<void> => {
           threadKey: job.threadKey,
           notifyDest: (job as { notifyDest?: WorkerNotifyDest }).notifyDest,
         }),
-        { sessionThreadKey: notifySessionThreadKey(job.threadKey), ...jobSessionLabel(job.threadKey) },
+        // 턴 밖 통지(독립 출력 표식). 사본은 없다 — 띄운 턴의 egress 제한을 영속하지 않아 같은 규칙을 재현할 수 없다.
+        { sessionThreadKey: notifySessionThreadKey(job.threadKey), ...jobSessionLabel(job.threadKey), standalone: true },
       );
       await reply(text);
       sent = true;
@@ -4709,6 +4810,8 @@ export interface StartWorkerJobInput {
    * 미지정(텔레그램 직접 발화 등)이면 channel/threadKey 폴백(회귀 0).
    */
   notifyDest?: WorkerNotifyDest;
+  /** 띄운 턴의 egress 끔(`WorkerJobRecord.noEgress`) — run_in_background 가 parentInput.noEgress 로 채운다. */
+  noEgress?: true;
   /**
    * 실행 cwd(관측+동작) — run_in_background(path=X) 가 프로젝트 스코프 위임 시 그 폴더.
    * registerJob 으로 흘러 잡 레코드·SSE 에 실리고(대시보드 프로젝트 귀속), runner 가

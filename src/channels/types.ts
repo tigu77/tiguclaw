@@ -94,6 +94,8 @@ export interface ChannelMessageRef {
 }
 
 export interface IncomingMessage {
+  nextRequest?: { readonly k: number; diverted: boolean };
+  seenNextStarts?: number;
   /** 턴 출처 — 진단용(위 `TurnOrigin`, `fork-carry` 만 끼워넣기 차단에 쓰인다). 미지정은 라우터가 기본값을 정한다. */
   turnOrigin?: TurnOrigin;
   /**

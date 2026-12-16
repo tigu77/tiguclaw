@@ -72,6 +72,7 @@ export async function disconnectNoticeDom(reply: string, sse: string, virtualiza
   vm.runInContext(
     section(virtualization, "      const VT_", "      const vtPrependOlder") +
     section(virtualization, "      const vtCap =", "\n      };" ) + "\n      };\n" +
+    section(sse, "      const buildLocalChat =", "\n      };" ) + "\n      };\n" +
     section(sse, "      const renderLocalChat =", "\n      };" ) + "\n      };\n" +
     section(reply, "      const ORDER_HOLD_MAX_MS =", "      const waitUploadRetry") + // 같은 대화 순서 줄(2026-12-13) — sendChatMessage 가 부른다
     section(reply, "      const sendChatMessage =", "      const submitOptionValue") +

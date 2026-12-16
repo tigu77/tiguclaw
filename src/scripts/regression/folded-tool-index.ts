@@ -53,6 +53,8 @@ export const check: RegressionCheck = {
         ...(postTurn ? { postTurn: true } : {}),
       });
     const a = await drive();
+    const bounded = await H.compactThreadHistory({ channel: CH, threadKey: TK, provider: "codex", adapter: "codex",
+      budget: { instructionsChars: 300, promptChars: 100, bounded: true, capChars: 6537 }, summarize: async () => "" });
     const b = await drive();
     const after = await drive(true);
     const lines = a.summary.split("\n").filter((l) => l.startsWith("- ref "));
@@ -119,6 +121,7 @@ export const check: RegressionCheck = {
     const mixed = H.foldedToolIndex(CH, TK4, ids4[ids4.length - 1]!);
 
     return [
+      assert("8K 압축에서도 접힌 도구 참조 보존", bounded.summary.includes("- ref ") && bounded.summary.length <= 660, bounded.summary.length),
       assert(
         "★요약 뒤에 접힌 긴 결과 목록이 붙는다 — 최근 30건 · 오래된 순(결정적)",
         lines.length === H.FOLDED_TOOL_INDEX_LIMIT && bulkOrder.every((n, i) => i === 0 || n > bulkOrder[i - 1]!) && bulkOrder[bulkOrder.length - 1] === H.FOLDED_TOOL_INDEX_LIMIT + 4,

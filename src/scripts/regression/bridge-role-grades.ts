@@ -30,6 +30,8 @@ const EXPECTED: Record<string, Grade> = {
   "POST /restart": "admin",
   "POST /self-update": "admin",
   "POST /log-clear": "admin",
+  "GET /next-requests": "admin",
+  "POST /next-requests": "admin",
   "POST /cancel-queued": "admin",
   "POST /auth-login-begin": "admin",
   "POST /auth-login-finish": "admin",
@@ -43,6 +45,7 @@ const EXPECTED: Record<string, Grade> = {
   "POST /set-session-profile": "write",
   "POST /set-egress": "write",
   "POST /set-suggestion": "write",
+  "POST /compaction-settings": "write",
   "POST /set-memory-cap": "write",
   "POST /set-limit-resume": "write", // 한도 자동 이어가기 on/off(2026-10-23) — GET /limit-resume 은 read 허용(limit-resume-has-a-place 가 본다)
   "POST /set-notify-owner": "write", // 작업자 알림 on/off(2026-11-02) — GET /notify-owner 는 read 허용(notify-owner-setting 이 본다)
@@ -77,6 +80,10 @@ const sourceGrades = (src: string): Map<string, string> => {
   for (const m of table.matchAll(paired)) {
     out.set(`${m[2]} ${m[1]}`, m[4]!);
     out.set(`${m[3]} ${m[1]}`, m[4]!);
+  }
+  // 메서드와 무관한 등급은 조회와 변경 양쪽을 확인한다.
+  for (const m of table.matchAll(/pathname === "([^"]+)"\s*\?\s*"(read|write|admin)"/g)) {
+    for (const method of ['GET', 'POST']) out.set(`${method} ${m[1]}`, m[2]!);
   }
   return out;
 };

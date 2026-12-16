@@ -50,14 +50,14 @@ import {
 import { resolveReasoningEffort } from "../model-catalog.js";
 import { formatEnvContext } from "../../runtime-env.js";
 import { createMemoryMcpServer } from "../../memory-mcp.js";
-import { loadModelInputLimits } from "../../settings.js";
+import OpenAI from "openai";
 import { retrieveContext } from "../../memory.js";
 import { stripInternalRuntimeScaffolding } from "../../outbound-sanitize.js";
 import {
   preservedToolOutputItem,
   collectTurnItems,
   compactThreadHistory,
-  historyCapChars,
+  turnCompaction, historyFitsCap,
   recentTurnsAfter,
   summarizeInstructions,
   type ResponseInputItem } from "./openai-codex-oauth-history.js";
@@ -512,6 +512,36 @@ export const openAiTurnItemsField = (slice: readonly ResponseInputItem[], finalT
   return turnItems.length > 0 ? { turnItems } : {};
 };
 
+// Guard the SDK's final serialized payload, including tools and subsequent run steps.
+export function boundedClient(apiKey: string, baseURL: string | undefined, check: (chars: number) => void) {
+  return new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}), maxRetries: 0,
+    fetch: async (url, init) => {
+      if (typeof init?.body !== "string") throw new Error("Cannot measure assembled input");
+      try { check(init.body.length); }
+      catch (error) {
+        // Throwing here becomes a generic SDK connection failure. Preserve the actionable reason.
+        return Response.json({ error: { message: (error as Error).message } }, { status: 400 });
+      }
+      return fetch(url, init);
+    },
+  });
+}
+
+export async function openAiModelForTurn(model: string, apiKey: string, baseURL: string | undefined, policy: ReturnType<typeof turnCompaction>) {
+  return policy.ceiling !== undefined
+      ? await new OpenAIProvider({
+          openAIClient: boundedClient(apiKey, baseURL, policy.check),
+          useResponses: baseURL === undefined,
+        }).getModel(model)
+      : baseURL === undefined
+      ? model
+      : await new OpenAIProvider({
+          apiKey,
+          baseURL,
+          useResponses: false,
+        }).getModel(model);
+}
+
 export const runOpenAi = async (
   input: RegionASdkInput,
 ): Promise<RegionASdkOutput> => {
@@ -547,16 +577,8 @@ export const runOpenAi = async (
   //    (cross-package OpenAI 타입 동일성 충돌 회피 — node_modules 실측 반영. §2 경로 B 동치).
   //  - Model 인스턴스를 Agent.model 에 주입하므로 전역 run() 그대로 사용(현행 흐름 보존).
   // baseURL 미지정(정품 openai) → 현행 string model 유지(Responses 경로·회귀 0).
-  const modelArg =
-    injectedModel !== undefined
-      ? injectedModel
-      : conn.baseURL === undefined
-      ? model
-      : await new OpenAIProvider({
-          apiKey: conn.apiKey,
-          baseURL: conn.baseURL,
-          useResponses: false,
-        }).getModel(model);
+  const policy = turnCompaction("openai", input.provider ?? "openai", model, input.threadKey, input.cwd);
+  const modelArg = injectedModel ?? await openAiModelForTurn(model, conn.apiKey, conn.baseURL, policy);
 
   // 2b (2026-06-15) — 도구 능력 parity (층 1). codex 어댑터가 depth 0 turn 에 등록하는
   // 도구 세트와 *동일 능력*을 등록한다. 분기 A(직접 주입): 기존 capability 팩토리 +
@@ -1000,6 +1022,12 @@ export const runOpenAi = async (
           { type: "text", text: formatToolBlock(toolName, pre.blockReason) },
         ] as Awaited<ReturnType<MCPServer["callTool"]>>;
       }
+      // server.callTool 실행 시점에 도구 활동을 표시한다.
+      //  `callTool` 을 부르기 직전에만 신호를 보므로(`agents-core` `toolExecution.js` `throwIfAborted`), 승인 훅을 기다리는
+      //  사이에 온 취소(/stop·턴 시한)는 훅이 허용해도 여기서 막는다. 이 검사와 `server.callTool` 사이에 await 가 없다.
+      //  취소된 run 은 아래 `runOnce` 가 사유째 던진다(모델 재요청 0 — `openai-hook-wait-cancel` 실측).
+      //  표식·PostToolUse 를 남기지 않는다 — 도구가 실행되지 않았다. 이미 들어간 호출은 못 끊는다(기존 한계 그대로).
+      if (input.abortSignal?.aborted) throw input.abortSignal.reason;
       // ★**dispatch 직전 표시** (2026-09-14, `replay-safety.ts`) — 차단을 지난 뒤, 실행
       //  **전**이다. 성공 후에 찍으면 «효과를 내고 실패한» 호출이 안전해 보인다.
       // ★외부 MCP 는 **이름으로 안전을 추정하지 않는다**(2026-09-15). 판정은 한 곳이다.
@@ -1218,8 +1246,19 @@ export const runOpenAi = async (
   //   **같은 모델**을 탄다(codex 가 그걸 안 해서 매 턴 400 으로 죽은 게 같은 날 사고였다).
   // 이력 상한 — 요약 기준과 창 안전망이 **같은 값**(codex 와 같은 판정, `historyCapChars`). 이 어댑터는 요청 글자를 따로 재지
   //  않아 대화 실측 비율 대신 보수값으로 잡힌다(Codex 턴이 섞인 대화면 그 실측을 쓴다).
-  const limitChars = loadModelInputLimits().get(`${input.provider ?? "openai"}:${model}`);
-  const capFor = (): number => historyCapChars(model, input.threadKey, limitChars);
+  let toolChars = 0;
+  if (policy.budget.bounded) {
+    // MCP definitions are estimates; SDK conversion and additional steps are checked at fetch.
+    const lists = await Promise.all(mcpServers.map(server => server.listTools().catch(() => [])));
+    toolChars = JSON.stringify(lists.flat()).length;
+  }
+  let capFor: () => number;
+  try {
+    capFor = policy.withFixed(instructions.length + promptWithMemory.length, toolChars);
+  } catch (error) {
+    await Promise.allSettled(mcpServers.map(server => server.close()));
+    throw error;
+  }
   const capChars = capFor();
   const compacted = await compactThreadHistory({
     channel: idChannel,
@@ -1231,7 +1270,7 @@ export const runOpenAi = async (
     provider: input.provider ?? "openai",
     adapter: "openai",
     // 요약 기준 = 보낼 수 있는 이력 예산 — codex 와 같은 판정(historyTriggerChars).
-    budget: { instructionsChars: instructions.length, promptChars: promptWithMemory.length, capChars },
+    budget: { ...policy.budget, instructionsChars: instructions.length, promptChars: promptWithMemory.length, capChars },
     capFor,
     signal: input.abortSignal, // 앞선 요약을 기다리는 동안에도 이 턴의 취소를 듣는다.
     // 대기 안내의 받는 곳 = 라우터가 정한 기다리는 사용자의 좌표(codex 와 같다 — 세션 메타는 턴 뒤에야 갱신된다). 합성 턴은 없음.
@@ -1350,6 +1389,10 @@ export const runOpenAi = async (
     throw input.abortSignal.reason ?? new Error("openai: the turn was aborted");
   }
   const { allTurns, summary, watermark } = compacted;
+  if (policy.budget.bounded && !historyFitsCap(allTurns, watermark, instructions.length + promptWithMemory.length + summary.length, capChars)) {
+    await Promise.allSettled(mcpServers.map(server => server.close()));
+    throw new Error(`Cannot fit required history, instructions and current input in ${capChars} chars; request not sent.`);
+  }
   const priorTurns = recentTurnsAfter(allTurns, watermark, {
     budgetUsedChars: instructions.length + promptWithMemory.length + summary.length,
     charCap: capChars,

@@ -292,7 +292,7 @@ export const check: RegressionCheck = {
       ));
     }
     {
-      // 첨부만 있는 두 버블(글 "") — 다른 cid 의 빈 글 echo 가 끌어가지 않는다. 첨부 없는 글 버블은 글 폴백 그대로.
+      // 첨부만 있는 두 버블(글 "") — 다른 cid 의 빈 글 echo 가 끌어가지 않는다. 글 폴백은 양쪽 모두 ID가 없을 때만.
       const t = await boot();
       t.dash.run("markTurnActive(activeThreadKey)");
       const held = deferred<{ status: number; body?: unknown }>();
@@ -308,13 +308,28 @@ export const check: RegressionCheck = {
       t.dash.run(`renderEvent({ type: "channel.message.in", ts: Date.now(), payload: { threadKey: ${JSON.stringify(tk)}, text: "", correlationId: "someone-else" } })`);
       const afterEmpty = t.dash.run("pendingQueued.length") as number;
       const revokedAfterEmpty = t.revoked.length;
-      t.dash.run(`renderEvent({ type: "channel.message.in", ts: Date.now() + 1, payload: { threadKey: ${JSON.stringify(tk)}, text: "텔레그램 글" } })`);
+      const echo = (text: string, correlationId?: string) => t.dash.run(`renderEvent({ type: "channel.message.in", ts: Date.now() + 1, payload: ${JSON.stringify({ threadKey: tk, text, correlationId })} })`);
+      t.dash.run(`globalThis.originalRows = pendingQueued.slice()`);
+      const intact = () => t.revoked.length === 0 && t.dash.run(`pendingQueued.length === 3 &&
+        originalRows.every((p,i) => p === pendingQueued[i] && (i < 2 ? p.hasAtt : p.cid === 'c-text' && p.el.querySelector('.queued-cancel')))`);
+      echo("텔레그램 글", "other");
+      const other = intact();
+      echo("텔레그램 글");
+      const missing = intact();
+      echo("텔레그램 글", "c-text");
       const afterText = t.dash.run("pendingQueued.map((p) => p.text)") as string[];
+      const promoted = t.dash.run(`pendingQueued.every((p,i) => p === originalRows[i] && p.hasAtt) &&
+        !originalRows[2].el.classList.contains('queued') && !originalRows[2].el.querySelector('.queued-cancel')`);
       out.push(assert(
-        "★⑦ 다른 cid 의 빈 글 echo 가 첨부 버블을 승격하지 않는다(대기 3 그대로·URL 폐기 0) · 첨부 없는 글 버블은 글 폴백으로 승격(종전)",
-        before === 3 && afterEmpty === 3 && revokedAfterEmpty === 0 && JSON.stringify(afterText) === JSON.stringify(["", ""]),
-        show({ before, afterEmpty, revokedAfterEmpty, afterText }),
+        "★⑦ 다른 cid 빈 글·같은 글·무ID에 대기와 취소권 유지, c-text만 승격·첨부 두 건과 URL 보존",
+        before === 3 && afterEmpty === 3 && revokedAfterEmpty === 0 && !!other && !!missing && !!promoted &&
+          JSON.stringify(afterText) === JSON.stringify(["", ""]) && t.revoked.length === 0,
+        show({ before, afterEmpty, revokedAfterEmpty, other, missing, promoted, afterText, revoked: t.revoked }),
       ));
+      t.dash.run(`queueOptimisticBubble('legacy', {queued:true}); globalThis.legacyRow = pendingQueued[2]`);
+      echo("legacy");
+      out.push(assert("★⑦ 양쪽 무ID 글은 호환 승격", !!t.dash.run(`legacyRow && !legacyRow.cid && !legacyRow.el.classList.contains('queued') &&
+        pendingQueued.length === 2 && pendingQueued.every((p,i) => p === originalRows[i])`) && t.revoked.length === 0, show({ revoked: t.revoked })));
       held.resolve({ status: 200, body: { ok: true } });
       await t.clock.advance(20);
     }

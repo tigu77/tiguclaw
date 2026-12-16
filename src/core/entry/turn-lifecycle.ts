@@ -203,3 +203,22 @@ export const endTurn = <E>(t: {
     fail(e);
   }
 };
+
+export type TurnMark = { kind: 'command' | 'model' | 'ok' | 'stopped' | 'cleared'; asked: boolean; threw: boolean };
+export function markAsked(fn: IncomingMessage['presentOptions'], mark: TurnMark): IncomingMessage['presentOptions'] {
+  return fn && ((...args) => { mark.asked = true; return fn(...args); });
+}
+export function withTurnSettle(inner: (m: IncomingMessage, t: TurnMark) => Promise<void>, hooks: {
+  begin(m: IncomingMessage): void; settle(key: string, mark: TurnMark): void;
+}): MessageHandler {
+  return async msg => {
+    const t: TurnMark = { kind: 'command', asked: false, threw: false };
+    try {
+      hooks.begin(msg);
+      return await inner(msg.presentOptions ? { ...msg, presentOptions: markAsked(msg.presentOptions, t)! } : msg, t);
+    } catch (err) {
+      t.threw = true;
+      throw err;
+    } finally { hooks.settle(msg.threadKey, t); }
+  };
+}

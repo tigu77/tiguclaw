@@ -6,7 +6,7 @@
  * 지키는 것: 겹친 저장이 전부 성공 · 모든 키가 남는다 · 같은 키는 **나중에 부른 값** · 임시 파일 잔재 없음 · 0600 · 다른 키 보존 ·
  *  `process.env` 는 줄 서기 전에 즉시.
  */
-import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { secretFilePermissions } from "./_env-file-permissions.js";
@@ -45,6 +45,9 @@ export const check: RegressionCheck = {
         await restrictToCurrentUser(leak);
         const grant = spawnSync("icacls.exe", [leak, "/grant", "*S-1-1-0:(R)"], { encoding: "utf8", timeout: 10_000, windowsHide: true });
         leakInjected = grant.status === 0;
+      } else {
+        chmodSync(leak, 0o644); // umask와 무관하게 합성 누출을 만든다.
+        leakInjected = (statSync(leak).mode & 0o777) === 0o644;
       }
       const leakingPermissions = secretFilePermissions(leak);
       rmSync(leak);

@@ -372,9 +372,9 @@ export const check: RegressionCheck = {
       const cb = /bot\.on\("callback_query:data"[\s\S]{0,12000}?\n    \}\);/.exec(tg)?.[0] ?? "";
       out.push(assert(
         "★⑨ 메인 핸들러의 선택지 통로는 관측 래퍼가 **바깥**에서 감싼다(인입·egress·완료·점검·트리거·끼워넣기 전부 여기를 지난다) — 관측 세션 = 그 턴의 답이 보이는 세션",
-        /withPromptOptionsObservation\(\s*withEgressPromptOptions\(\s*msg\.presentOptions,/.test(idx) &&
+        /markAsked\(withPromptOptionsObservation\(\s*withEgressPromptOptions\(\s*msg\.presentOptions,/.test(idx) &&
           // 좌표 판정은 `promptObservationSeat`(대화 밖 작업 턴만 목적지 대화 — 2026-10-28 B4, 동작은 `prompt-options-display-seat`).
-          /\{ channel: msg\.channel, \.\.\.promptObservationSeat\(msg\), bus \},?\s*\);/.test(idx) &&
+          /\{ channel: msg\.channel, \.\.\.promptObservationSeat\(msg\), bus \},?\s*\), mark\);/.test(idx) &&
           /presentOptions: presentOptionsForTurn/.test(idx),
         "배선",
       ));

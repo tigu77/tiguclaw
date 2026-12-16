@@ -15,6 +15,9 @@ import vm from "node:vm";
 import { assert, type Assertion, type RegressionCheck } from "./_framework.js";
 import { dashSource, dispatch, makeDomContext, makeEvent } from "./_mini-dom.js";
 
+/** util.js 의 진짜 keydown 판정(`enterKeySends`) — 모드(`enterSends`)만 대역이고 Shift·조합 판정은 원문이다. */
+const ENTER_KEY_SENDS_SRC = /const plainEnter = [^\n]+;\s*const enterKeySends = [\s\S]*?;\n/.exec(dashSource("util.js"))?.[0] ?? "";
+
 const build = (touch: boolean, saved?: string) => {
   const { ctx, document } = makeDomContext({ i18n: (k: string) => k });
   const rawTs = Date.now();
@@ -24,7 +27,8 @@ const build = (touch: boolean, saved?: string) => {
     `let firstEvent = false; let localChatCount = 0; const refreshChatEmpty = () => {}; const currentView = "chat";
      const showOverview = () => {}; const submitted = []; const submitOptionValue = (v) => submitted.push(v);
      const vtAppend = () => {}; const registerChatKindBuilder = () => {}; const assistantName = "비서";
-     const isTouchPrimary = () => ${String(touch)};`,
+     const enterSends = () => ${String(!touch)};
+     ${ENTER_KEY_SENDS_SRC}`,
     ctx,
   );
   vm.runInContext(dashSource("prompt-options.js"), ctx, { filename: "prompt-options.js" });
@@ -59,7 +63,7 @@ export const check: RegressionCheck = {
     const t = build(true);
     t.input.value = "터치";
     t.key({});
-    out.push(assert("③ 터치 기기에선 Enter 가 줄바꿈이다(보내기는 버튼) — 메인 입력창과 같은 판정", t.submitted().length === 0, { 전송: t.submitted() }));
+    out.push(assert("③ Enter 가 «보내기» 가 아니면(터치 자동·줄바꿈 모드) 줄바꿈이다(보내기는 버튼) — 메인 입력창과 같은 판정(enterSends)",t.submitted().length === 0, { 전송: t.submitted() }));
     const r = build(false, "첫째\n둘째\n셋째");
     out.push(assert("④ 새로고침 뒤 복원한 여러 줄 답은 그 줄 수만큼 보인다(첫 줄만 보이던 것)", r.input.value === "첫째\n둘째\n셋째" && r.input.rows === 3, { 값: r.input.value, 줄: r.input.rows }));
     return out;

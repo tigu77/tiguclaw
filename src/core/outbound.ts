@@ -59,7 +59,7 @@ export interface OutboundInput {
    * 채널 메시지 id 를 싣고, 적재(`event-persist`)가 그 좌표로 원본 행을 **한 건** 찾았을 때만 id 를 그 행에 묶는다 — 사본에 단 답글도
    * 원문을 짚는다. 없으면 종전처럼 묶지 않는다(인용만). 원본 발행이 돌려준 값을 그대로 받는다(`publishReplyOut`).
    */
-  copyOf?: { threadKey: string; ts: number };
+  copyOf?: { threadKey: string; ts: number; standalone?: string };
   /**
    * 관측(세션 귀속)용 threadKey — 배달 좌표(channel/target)와 **독립**. 세션을 아는 caller 가
    * 채운다(예: 스케줄·매니저·통지가 `dashboard:default` 등 세션 id 를 실어보냄). 미전달 시 현행
@@ -107,6 +107,14 @@ export interface OutboundInput {
    *  자가 점검 등)은 넘기지 않는다: `observeThreadKey` 의 기본 세션은 **표시** 자리이지 출처가 아니다(지어내지 않는다).
    */
   labelSession?: string;
+  /**
+   * **어느 턴의 답도 아닌 글**인가 (2026-12-15) — 관측에 기존 독립 출력 표식(`standalone`)을 싣는다.
+   *  핸들러를 우회하는 턴 밖 통지(매니저 실패 raw 통지·재시작 중단 통지·한도 안내)가 그 대화에서 도는 턴의 카드에
+   *  답으로 흡수되던 것(실시간 미표시·진행 말풍선 덮어쓰기)의 근본 처방. 라이브·적재·이력·중복 키는 이미 이 표식을 따른다
+   *  (`util.js` `standaloneIdOf` · `event-persist` `data.standalone`). 사본(`copyOfRecorded`)엔 싣지 않는다.
+   * 백그라운드 작업의 실패 알림 전달에 사용한다.
+   */
+  standalone?: true;
 }
 
 /**
@@ -135,12 +143,14 @@ const publishOut = (
   attachments?: readonly unknown[],
   /** 실제로 보낸 채널 메시지 id — 적재가 이 행에 묶는다. 사본은 원본 좌표(`copyOf`)가 있을 때만 싣는다(그 원본 행에 묶인다). */
   sentRef?: { address: string; messageIds: readonly (string | number)[] },
-  copyOf?: { threadKey: string; ts: number },
-): void => {
+  copyOf?: { threadKey: string; ts: number; standalone?: string },
+  standalone?: string,
+): number => {
+  const ts = Date.now();
   try {
     bus.publish({
       type: "channel.message.out",
-      ts: Date.now(),
+      ts,
       // notice = 시스템 통지(비서 발화 아님). false 면 키 자체를 생략해 기존 소비자 회귀 0.
       payload: {
         channel,
@@ -155,12 +165,17 @@ const publishOut = (
         ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
         ...(copy && copyOf !== undefined ? { copyOf } : {}),
         ...(copy && copyOf === undefined ? {} : channelRefsField(channel, sentRef)),
+        ...(standalone !== undefined ? { standalone } : {}),
       },
     });
   } catch {
     /* noop — 관측 발행 실패가 전송을 무르지 않는다. */
   }
+  return ts;
 };
+
+/** 독립 출력 식별자의 프로세스 내 증가 번호 — 같은 ms 의 두 글도 키(`msgKey`)가 갈린다. */
+let standaloneSeq = 0;
 
 /**
  * (channel, target) 로 text 를 발송하고 `channel.message.out` 를 발행한다.
@@ -189,6 +204,11 @@ export interface OutboundResult {
    *  즉시 알아야 고친다).
    */
   readonly rejectedAttachments?: readonly string[];
+  /**
+   * 관측을 발행했으면 그 이벤트 좌표(대화·정확 시각, 독립 출력이면 그 식별자) — 이 글의 egress 사본이 원본 행을 짚는 `copyOf` 재료.
+   *  식별자는 같은 ms 의 다른 행과 원본을 가른다(적재 `originalRowOfCopy`).
+   */
+  readonly observed?: { threadKey: string; ts: number; standalone?: string };
 }
 
 /**
@@ -335,22 +355,29 @@ export const deliverOutbound = async (
         verdict.rejected.join(" / "),
     );
   }
+  let observed: { threadKey: string; ts: number; standalone?: string } | undefined;
   if (observe) {
-    publishOut(
+    const observedKey = input.observeThreadKey ?? threadKeyForObservation(channel, resolved);
+    // 사본(이미 기록된 말의 복사 배달)엔 싣지 않는다 — 판정은 여기 한 곳.
+    const standaloneId = input.standalone === true && input.copyOfRecorded !== true ? `outbound:${Date.now()}:${++standaloneSeq}` : undefined;
+    const ts = publishOut(
       bus,
       channel,
-      input.observeThreadKey ?? threadKeyForObservation(channel, resolved),
+      observedKey,
       text,
       input.notice === true,
       input.copyOfRecorded === true,
       verdict.kept,
       resolved !== null && sentIds.length > 0 ? { address: resolved, messageIds: sentIds } : undefined,
       input.copyOf,
+      standaloneId,
     );
+    observed = { threadKey: observedKey, ts, ...(standaloneId !== undefined ? { standalone: standaloneId } : {}) };
   }
   return {
     delivered: true,
     ...(verdict.rejected.length > 0 ? { rejectedAttachments: verdict.rejected } : {}),
+    ...(observed !== undefined ? { observed } : {}),
   };
 };
 

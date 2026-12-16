@@ -34,7 +34,7 @@ const miniBoundary = mini.indexOf("export const DASH_JS =");
 assert.ok(miniBoundary > 0);
 const miniOnly = mini.slice(0, miniBoundary).replace(/^import .*;\r?\n/gm, "");
 assert.ok(!/\bimport\b|\brequire\s*\(/.test(miniOnly.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "")));
-const miniCtx: any = vm.createContext({ exports: {}, queueMicrotask, URLSearchParams });
+const miniCtx: any = vm.createContext({ exports: {}, queueMicrotask, URLSearchParams, AbortController });
 vm.runInContext(ts.transpileModule(miniOnly, { compilerOptions: {
   module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
 } }).outputText, miniCtx, { timeout: 1000, filename: "mini-dom-only.vm.js" });

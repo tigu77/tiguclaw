@@ -739,6 +739,8 @@ export const createWorkerMcpServer = (
           //   onWorkerComplete 의 channel/threadKey 폴백(회귀 0, 폴백 보존).
           // (발사부만 notifyDest 를 읽는다 — 어댑터는 LLM-agnostic 으로 미독해. 판정은 spawnNotifyDest 한 곳.)
           notifyDest: spawnNotifyDest(parentInput),
+          // 띄운 턴의 egress 끔 — 이 잡의 보고도 따른다(2026-12-15).
+          ...(parentInput.noEgress === true ? { noEgress: true as const } : {}),
         });
         rememberSpawn(
           parentInput.threadKey,

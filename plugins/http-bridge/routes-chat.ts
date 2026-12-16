@@ -60,6 +60,102 @@ export const MESSAGE_ORDER_AFTER_MAX = 100;
 /** 브리지 프로세스의 접수 순서 기록 — 도착을 기다리는 상한 10초(회선 순서 뒤바뀜) · 끝난 기록 6시간·2,000건 · 건너뛴 기록은 위 수명. */
 const messageOrder = createMessageOrder({ arrivalWaitMs: 10_000, keepMs: 6 * 60 * 60 * 1000, max: 2000, skipKeepMs: MESSAGE_ORDER_SKIP_KEEP_MS });
 
+import { getUpdateBoot } from '../../src/core/self-update.js';
+function seenNext(value: unknown) {
+  if (value === undefined) return {};
+  const seen = value as { bootId?: string; starts?: number } | null;
+  return { seenNextStarts: seen?.bootId === getUpdateBoot().bootId && Number.isSafeInteger(seen?.starts) ? seen?.starts! : 0 };
+}
+
+export function messageSeat(ctx: RouteCtx, body: Record<string, unknown>) {
+  // 채널/세션 분리(ADR 2026-07-15 §D1/§D2) — 대시보드는 활성 탭 세션 id 를 body.threadKey
+  // 로 명시 전달(explicitSessionId → resolveSessionId passthrough). 비-대시보드 http
+  // default(threadKey 미부여)는 기본 세션(DEFAULT_SESSION_ID)으로 수렴. channelAddress =
+  // http 배달 좌표(= sessionId, 대시보드가 SSE 를 그 탭으로 라우팅). msg.threadKey=sessionId
+  // 로 세팅(직렬 큐/`/cancel-queued`/`/stop` 정합) + session 으로 route 가 canonical
+  // (http-bridge, sessionId) 로 정규화. 세션 id 는 채널 무관 — telegram/cli 기본 세션과 공유.
+  const explicitSessionId =
+    (typeof body.promptId === "string" ? promptReplySession(body.promptId) : undefined) ??
+    (typeof body.threadKey === "string" && body.threadKey.trim() !== ""
+      ? body.threadKey.trim()
+      : undefined);
+  const threadKey = resolveSessionId(ctx.channelName, explicitSessionId, explicitSessionId);
+  const channelUserId =
+    typeof body.userId === "string" && body.userId.trim() !== ""
+      ? body.userId
+      : "http-bridge";
+
+
+  // 축1(2026-06-25) — 선택지 제시. http-bridge 는 SSE 채널이므로 inline keyboard
+  // (telegram) 대신 EventBus 에 `prompt.options` 이벤트를 publish 한다. 대시보드가
+  // SSE 로 받아 버튼 묶음을 채팅 흐름에 렌더하고, 클릭 시 그 value 를 POST /messages
+  // {text:value} 로 흘려보낸다(= 사용자가 그 값을 입력한 것과 동치, route() 단일 인격
+  // 재진입). 비차단: 이벤트 1회 publish 후 즉시 {ok:true}. bus 미연결(observer 미부착)
+  // 환경에선 렌더 경로가 없으므로 {ok:false} → MCP 도구가 텍스트 제시로 graceful 폴백.
+  const bus = ctx.bus;
+  // ★LLM 턴이면 관측은 코어 래퍼가 낸다(`observedByCore`, 2026-10-26) — 여기서도 내면 같은 질문이 두 번 그려진다.
+  //  표식이 없는 호출(슬래시 선택지)만 직접 그린다 — 그 선택지는 이 채널에만 묻는 것이다.
+  const presentOptions: IncomingMessage["presentOptions"] = async (
+    question,
+    options,
+    presentOpts,
+  ) =>
+    presentOpts?.observedByCore === true
+      ? { ok: true as const }
+      : publishPromptOptions(bus, {
+          channel: ctx.channelName,
+          threadKey,
+          question,
+          options,
+          ...(presentOpts?.note !== undefined ? { note: presentOpts.note } : {}),
+        });
+  // egress fan-out(ADR 2026-07-16 §D4 Phase B2) — 컴포저 체크박스가 "이 답도 함께 보낼"
+  // 추가 채널들(예 telegram)을 body.outboundChannels(string[]) 로 실어 온다. swap 아님 —
+  // 인입 채널 응답은 항상 유지. 여기선 문자열 배열 검증만(라우팅·outbound-capable 여부는 코어
+  // handler 가 레지스트리 조회로) → egressChannels 중립 필드로 전달. 미지정/빈 배열/비배열 =
+  // undefined(현행 동작·회귀 0). 중복·빈문자 제거.
+  const egressChannels = Array.isArray(body.outboundChannels)
+    ? [
+        ...new Set(
+          body.outboundChannels
+            .filter((c): c is string => typeof c === "string")
+            .map((c) => c.trim())
+            .filter((c) => c !== ""),
+        ),
+      ]
+    : [];
+  // 아웃바운드 첨부(send_file, #2 parity) — 텔레그램 sendDocument 와 동형의 추상 의도
+  // 렌더. send_file 된 절대경로를 통제 디렉터리로 복사(servable rel 확보)한 뒤,
+  // `channel.message.out` 이벤트에 additive `attachments:[{rel,name,mime,kind,caption?}]`
+  // 를 실어 발행한다 → 대시보드가 SSE 로 받아 첨부 카드(미리보기+받기 버튼)로 렌더하고,
+  // event-persist 가 chat_log(role:assistant)에 영속(인바운드 첨부 영속과 대칭 = 새로고침·
+  // 재시작 후에도 유지). 멱등은 호출자(send_file 도구, per-turn sentPaths)가 보장 — 채널은
+  // 복사+발행 1회만. bus 미연결(observer 미부착)이면 렌더 경로 없음 → {ok:false}.
+  const channelName = ctx.channelName;
+  const sendAttachment: IncomingMessage["sendAttachment"] = (filePath, opts) =>
+    publishOutboundAttachment({
+      bus,
+      channel: channelName,
+      threadKey,
+      filePath,
+      ...(opts?.caption !== undefined ? { caption: opts.caption } : {}),
+    });
+  return {
+    channel: ctx.channelName,
+    channelUserId,
+    threadKey,
+    // 배달 좌표(http) = sessionId. 세션 정규화 지시(session) — 대시보드는 explicitSessionId
+    // 로 활성 탭 세션 passthrough, 비-대시보드는 미부여 → route 가 DEFAULT 로 수렴.
+    channelAddress: threadKey,
+    session: {
+      ...(explicitSessionId !== undefined ? { explicitSessionId } : {}),
+      channelAddress: threadKey,
+    },
+    ...(egressChannels.length > 0 ? { egressChannels } : {}),
+    sendAttachment, presentOptions,
+  };
+}
+
 export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
   // ★받은 시각은 **처리기 첫 줄에서** 잡는다(2026-11-24) — 본문 읽기·첨부 저장을 기다린 뒤에 찍으면 도착보다 늦다.
   //  `receivedAt` 는 «도착보다 늦지 않다» 를 지켜야 한다(소비처: computer-use 의 «Esc 뒤에 받은 메시지» 판정).
@@ -118,47 +214,10 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
       return;
     }
   }
-  // 채널/세션 분리(ADR 2026-07-15 §D1/§D2) — 대시보드는 활성 탭 세션 id 를 body.threadKey
-  // 로 명시 전달(explicitSessionId → resolveSessionId passthrough). 비-대시보드 http
-  // default(threadKey 미부여)는 기본 세션(DEFAULT_SESSION_ID)으로 수렴. channelAddress =
-  // http 배달 좌표(= sessionId, 대시보드가 SSE 를 그 탭으로 라우팅). msg.threadKey=sessionId
-  // 로 세팅(직렬 큐/`/cancel-queued`/`/stop` 정합) + session 으로 route 가 canonical
-  // (http-bridge, sessionId) 로 정규화. 세션 id 는 채널 무관 — telegram/cli 기본 세션과 공유.
-  const explicitSessionId =
-    (typeof body.promptId === "string" ? promptReplySession(body.promptId) : undefined) ??
-    (typeof body.threadKey === "string" && body.threadKey.trim() !== ""
-      ? body.threadKey.trim()
-      : undefined);
-  const threadKey = resolveSessionId(ctx.channelName, explicitSessionId, explicitSessionId);
-  const channelUserId =
-    typeof body.userId === "string" && body.userId.trim() !== ""
-      ? body.userId
-      : "http-bridge";
-
-  let replyText = "";
-  // 축1(2026-06-25) — 선택지 제시. http-bridge 는 SSE 채널이므로 inline keyboard
-  // (telegram) 대신 EventBus 에 `prompt.options` 이벤트를 publish 한다. 대시보드가
-  // SSE 로 받아 버튼 묶음을 채팅 흐름에 렌더하고, 클릭 시 그 value 를 POST /messages
-  // {text:value} 로 흘려보낸다(= 사용자가 그 값을 입력한 것과 동치, route() 단일 인격
-  // 재진입). 비차단: 이벤트 1회 publish 후 즉시 {ok:true}. bus 미연결(observer 미부착)
-  // 환경에선 렌더 경로가 없으므로 {ok:false} → MCP 도구가 텍스트 제시로 graceful 폴백.
+  const seat = messageSeat(ctx, body);
+  const { threadKey } = seat;
   const bus = ctx.bus;
-  // ★LLM 턴이면 관측은 코어 래퍼가 낸다(`observedByCore`, 2026-10-26) — 여기서도 내면 같은 질문이 두 번 그려진다.
-  //  표식이 없는 호출(슬래시 선택지)만 직접 그린다 — 그 선택지는 이 채널에만 묻는 것이다.
-  const presentOptions: IncomingMessage["presentOptions"] = async (
-    question,
-    options,
-    presentOpts,
-  ) =>
-    presentOpts?.observedByCore === true
-      ? { ok: true as const }
-      : publishPromptOptions(bus, {
-          channel: ctx.channelName,
-          threadKey,
-          question,
-          options,
-          ...(presentOpts?.note !== undefined ? { note: presentOpts.note } : {}),
-        });
+  let replyText = "";
   // 답글 인용(대시보드 등) — body.replyToText 를 중립 필드로 실어 보낸다. 길이(앞·끝 남기기)는 코어
   //  `withReplyQuote` 한 곳이 정한다(2026-10-06 — 종전엔 채널마다 앞 1,500자만 남겨 긴 답의 끝이 잘렸다).
   //  여기 상한은 요청 본문 크기 방어일 뿐이다.
@@ -175,37 +234,6 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
   // 큐 항목(현행 동작). 어댑터는 이 값을 안 읽는다(순수 큐 상관, #2 LLM-agnostic).
   const correlationId =
     typeof body.correlationId === "string" ? body.correlationId.trim() : "";
-  // egress fan-out(ADR 2026-07-16 §D4 Phase B2) — 컴포저 체크박스가 "이 답도 함께 보낼"
-  // 추가 채널들(예 telegram)을 body.outboundChannels(string[]) 로 실어 온다. swap 아님 —
-  // 인입 채널 응답은 항상 유지. 여기선 문자열 배열 검증만(라우팅·outbound-capable 여부는 코어
-  // handler 가 레지스트리 조회로) → egressChannels 중립 필드로 전달. 미지정/빈 배열/비배열 =
-  // undefined(현행 동작·회귀 0). 중복·빈문자 제거.
-  const egressChannels = Array.isArray(body.outboundChannels)
-    ? [
-        ...new Set(
-          body.outboundChannels
-            .filter((c): c is string => typeof c === "string")
-            .map((c) => c.trim())
-            .filter((c) => c !== ""),
-        ),
-      ]
-    : [];
-  // 아웃바운드 첨부(send_file, #2 parity) — 텔레그램 sendDocument 와 동형의 추상 의도
-  // 렌더. send_file 된 절대경로를 통제 디렉터리로 복사(servable rel 확보)한 뒤,
-  // `channel.message.out` 이벤트에 additive `attachments:[{rel,name,mime,kind,caption?}]`
-  // 를 실어 발행한다 → 대시보드가 SSE 로 받아 첨부 카드(미리보기+받기 버튼)로 렌더하고,
-  // event-persist 가 chat_log(role:assistant)에 영속(인바운드 첨부 영속과 대칭 = 새로고침·
-  // 재시작 후에도 유지). 멱등은 호출자(send_file 도구, per-turn sentPaths)가 보장 — 채널은
-  // 복사+발행 1회만. bus 미연결(observer 미부착)이면 렌더 경로 없음 → {ok:false}.
-  const channelName = ctx.channelName;
-  const sendAttachment: IncomingMessage["sendAttachment"] = (filePath, opts) =>
-    publishOutboundAttachment({
-      bus,
-      channel: channelName,
-      threadKey,
-      filePath,
-      ...(opts?.caption !== undefined ? { caption: opts.caption } : {}),
-    });
   // ★같은 대화의 접수 순서(2026-12-13 — `message-order.ts`). 이 메시지의 도착을 알리고, 화면이 «이 메시지 다음» 이라고 실은
   //  앞 메시지(`orderAfter`)의 자리가 정해지거나 거절될 때까지 기다린다 — 앞 첨부 메시지가 첨부를 옮기는 사이 추월하지 않게.
   //  답변 완료는 기다리지 않는다(앞 턴이 진행 중이면 이 메시지는 그 턴에 끼워질 수 있다). `admitted` 는 코어가 이 메시지의 자리를
@@ -276,16 +304,8 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
     committed = { consume: () => uploads!.consume(claim.entries) };
   }
   const msg: IncomingMessage = {
-    channel: ctx.channelName,
-    channelUserId,
-    threadKey,
-    // 배달 좌표(http) = sessionId. 세션 정규화 지시(session) — 대시보드는 explicitSessionId
-    // 로 활성 탭 세션 passthrough, 비-대시보드는 미부여 → route 가 DEFAULT 로 수렴.
-    channelAddress: threadKey,
-    session: {
-      ...(explicitSessionId !== undefined ? { explicitSessionId } : {}),
-      channelAddress: threadKey,
-    },
+    ...seat,
+    ...seenNext(body.seenNextStarts),
     text,
     receivedAt,
     ...(replyToText !== "" ? { replyToText } : {}),
@@ -294,7 +314,6 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
     ...(correlationId !== "" ? { correlationId } : {}),
     // 위에서 소비 판정(ok)을 받은 질문 — 이 메시지가 시작 전에 큐에서 취소되면 코어가 그 질문을 다시 연다(2026-10-28).
     ...(typeof body.promptId === "string" && body.promptId !== "" ? { promptAnswerId: body.promptId } : {}),
-    ...(egressChannels.length > 0 ? { egressChannels } : {}),
     // ★`noEgress: true` 면 이 답을 다른 채널로 복사하지 않는다 — 프로그램이 띄우는 턴
     //  (프로브·스크립트·통합)이 사용자 폰을 울리지 않게. 덜 보내는 쪽이라 안전하다.
     ...(body.noEgress === true ? { noEgress: true } : {}),
@@ -302,8 +321,6 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
     reply: async (out: string): Promise<void> => {
       replyText = out;
     },
-    sendAttachment,
-    presentOptions,
     ...(correlationId !== "" ? { onPlaced: admitted } : {}),
   };
 

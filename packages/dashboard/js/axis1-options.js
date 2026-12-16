@@ -133,6 +133,7 @@
         if (!btn) return;
         const hasDraft = typeof window.composerHasDraft === "function" ? window.composerHasDraft() === true : false;
         const mode = composerAction({ mineActive: activeTurns.has(activeThreadKey), hasDraft });
+        window.nextQueue?.paintAdd();
         if (mode === "send") delete btn.dataset.stopping; // 턴이 끝났거나 칠 말이 생겼다 — 요청 상태 해제.
         btn.dataset.mode = mode;
         // ★정지 모드에선 **제출 버튼이 아니다** (2026-10-05 적대 검토). 제출 버튼이면 폼의 기본 버튼이라,
@@ -280,17 +281,19 @@
       };
       const cancelQueuedBubble = async (entry, btn) => {
         if (!entry || !entry.cid) return;
+        const target = entry.queueKey || activeThreadKey;
         btn.disabled = true;
         try {
           const r = await fetch("/api/cancel-queued", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             // 답 큐가 표시 탭과 다른 선택지 답(2026-10-28 B4)은 그 큐를 지목한다 — 표시 탭 키로는 서버가 그 항목을 못 찾는다.
-            body: JSON.stringify({ threadKey: entry.queueKey || activeThreadKey, correlationId: entry.cid }),
+            body: JSON.stringify({ threadKey: target, correlationId: entry.cid }),
           });
           const data = await r.json().catch(() => ({}));
           const result = r.ok ? data.result : null;
           if (result === "cancelled") {
+            window.nextQueue?.confirm(target, entry.cid, "cancelled");
             foldQueuedEntry(entry);
             // ★취소 확정 = 이 전송의 결과가 정해진 자리 — 그 상관 id 의 미리보기 주소를 정리한다(원 POST 응답이 유실돼 전송 결과 처리가
             //  이미 «넘김» 으로 끝났으면 다른 자리가 다시 오지 않는다 — 대용량 첨부 설계 §2-4 ①′). 멱등.

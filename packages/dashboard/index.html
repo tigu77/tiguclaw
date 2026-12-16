@@ -194,6 +194,7 @@
         <div id="session-tabs-bar" class="session-tabs-bar"><div id="session-tabs" class="session-tabs" role="tablist" aria-label="세션 탭" data-i18n-attrs="aria-label=session.tabs.aria"></div></div>
         <div id="stream"><div class="chat-empty" id="chat-empty"><strong data-i18n="chat.loading">대화를 불러오는 중…</strong></div><div class="empty" id="log-empty" style="margin:10px;padding:14px" data-i18n="activity.waiting">이벤트를 기다리는 중…</div></div>
         <div id="chat-date" class="chat-date" hidden aria-hidden="true"></div>
+        <section id="next-list" aria-live="polite" hidden></section>
         <div id="chat">
           <button id="chat-jump" class="chat-jump" type="button" hidden aria-label="맨 아래로" title="맨 아래로 (최신)" data-i18n-attrs="aria-label=chat.jump.aria;title=chat.jump.title" data-i18n="chat.jump.text">↓ 최신</button>
           <div id="chat-slash" class="chat-slash" hidden></div>
@@ -223,6 +224,7 @@
             <!-- 모델 프로파일 빠른선택 (탭별 sticky, ADR model-dropdown §3). 이름만 표시(제약3),
                  model-select.js 가 GET /api/model-profiles 로 채우고 선택 시 POST /api/set-session-profile. -->
             <select id="chat-model-select" class="chat-model-select" title="이 세션에 쓸 모델 프로파일 (이 탭만)" aria-label="모델 프로파일" data-i18n-attrs="title=chat.model.title;aria-label=nav.models"></select>
+            <button id="next-add" type="button" hidden aria-label="대기열 추가" title="대기열 추가 (Ctrl+Enter)" aria-keyshortcuts="Control+Enter" data-i18n-attrs="title=next.shortcut;aria-label=next.add"><span aria-hidden="true">≡+</span></button>
             <button id="chat-send" type="submit" data-i18n="chat.send">전송</button>
             <input type="file" id="chat-file" multiple hidden />
           </form>
@@ -248,6 +250,7 @@
         </div>
       </section>
     </main>
+    <div id="schedule-alerts" class="schedule-alerts" role="log"></div>
     <div id="toast" role="status" aria-live="polite"></div>
     <!-- 대화 검색 드로어 (2026-08-23) — 백그라운드 패널과 **같은 부류**라 같은 자리에 둔다.
          ★단, 백그라운드와 달리 **레이아웃을 밀지 않는다**(사용자: "사이즈 연동은 아니고").
@@ -419,6 +422,7 @@
     <script src="/js/input-history.js"></script>
     <script src="/js/perf.js"></script>
     <script src="/js/chat-send.js"></script>
+    <script src="/js/next-requests.js"></script>
     <script src="/js/mic-input.js"></script>
     <script src="/js/mobile-nav.js"></script>
     <script src="/js/header-fit.js"></script>

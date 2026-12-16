@@ -30,7 +30,8 @@ export const check: RegressionCheck = {
     "프런트가 부르는 /api 경로에 프록시 분기가 없어 404 인데 화면이 조용히 비던 것(엔드포인트 이력)",
   run: async (): Promise<Assertion[]> => {
     const out: Assertion[] = [];
-    const proxy = readFileSync(path.join(DASH, "index.ts"), "utf8");
+    const proxy = readFileSync(path.join(DASH, "index.ts"), "utf8")
+      .replace(/(pathname|method) === '([a-z0-9\-/]+)'/gi, '$1 === "$2"');
 
     // 프런트가 실제로 부르는 경로를 **뽑는다**(손으로 적지 않는다).
     const called = new Set<string>();

@@ -45,6 +45,7 @@ const run = async (): Promise<Assertion[]> => {
   const fromAttrs: string[] = [];
   const attrNames = new Set<string>();
   const fromJs: string[] = [];
+  const queueKeys = new Set<string>();
   for (const m of html.matchAll(/data-i18n="([^"]+)"/g)) fromText.push(m[1]!);
   // 속성 형태 `data-i18n-attrs="placeholder=key;title=key2"` — **여기도 걷는다.**
   // 처음엔 안 걷었고, 그 상태로 속성 키 40여 개가 검사 밖에서 초록이었다
@@ -71,9 +72,33 @@ const run = async (): Promise<Assertion[]> => {
     const src = stripComments(await readFile(new URL(f, jsDir), "utf8"));
     jsSources.push(src);
     // ★키 형태를 `[\w.]+` 로 좁히지 않는다 — 좁히면 따옴표 안의 무엇이든 놓친다.
-    for (const m of src.matchAll(/\bi18n\(\s*(["'])((?:[^"'\\\n]|\\.)*?)\1/g)) fromJs.push(m[2]!);
+    for (const m of src.matchAll(/\bi18n\(\s*(["'])((?:[^"'\\\n]|\\.)*?)\1/g)) {
+      if (f === "next-requests.js" && m[2] === "next." && /^\s*\+\s*key\s*\)/.test(src.slice(m.index! + m[0].length))) {
+        // 이 호출은 완성 키 하나가 아니라 label/tell과 서버 상태 전체를 대표한다.
+        const blocked = /function blocked\([^)]*\)\s*\{([^{}]*)\}/.exec(src)?.[1] ?? "";
+        const reasons = [...blocked.matchAll(/return\s+['"]([^'"]+)['"]/g)];
+        out.push(assert("대기열 입력 차단 사유를 실제 반환부에서 수집한다", reasons.length > 0, reasons.length));
+        for (const reason of reasons) queueKeys.add(`next.${reason[1]}`);
+        for (const call of src.matchAll(/\b(?:label|tell)\(([^)]*)\)/g)) {
+          for (const part of call[1]!.matchAll(/['"]([\w.-]+)['"]/g)) queueKeys.add(`next.${part[1]}`);
+        }
+      } else fromJs.push(m[2]!);
+    }
   }
   for (const k of [...fromText, ...fromAttrs, ...fromJs]) used.add(k);
+  const en = JSON.parse(await readRel("../../../locales/en.json")) as Record<string, string>;
+  const required = new Set([...queueKeys, ...Object.keys(ko), ...Object.keys(en)].filter(k => k.startsWith("next.")));
+  const server = await readRel("../../core/next-requests.ts");
+  for (const source of [/type Cause = ([^;]+);/, /const reason = ([^;]+);/]) {
+    const values = source.exec(server)?.[1] ?? "";
+    const keys = [...values.matchAll(/['"]([\w.-]+)['"]/g)];
+    out.push(assert(`대기열 서버 상태 수집: ${source.source}`, keys.length > 0, keys.length));
+    for (const key of keys) required.add(`next.${key[1]}`);
+  }
+  for (const reason of server.matchAll(/\breason:\s*['"]([^'"]+)['"]/g)) required.add(`next.${reason[1]}`);
+  for (const result of ["started", "removed"]) required.add(`next.${result}`);
+  const untranslated = [...required].filter(k => !ko[k]?.trim() || !en[k]?.trim());
+  out.push(assert("대기열 동작과 서버 상태의 완성 키가 두 언어에 모두 있다", queueKeys.size > 0 && !untranslated.length, untranslated));
   const missing = [...used].filter((k) => !known.has(k));
   out.push(
     assert(
@@ -121,7 +146,7 @@ const run = async (): Promise<Assertion[]> => {
       "★수집이 마크업에 있는 만큼 걷혔다(수집 정규식이 죽으면 어긋난다 — 빈손 통과 방지)",
       fromText.length === rawText &&
         fromAttrs.length === rawAttrPairs &&
-        fromJs.length === rawJsPairs &&
+        fromJs.length + Number(queueKeys.size > 0) === rawJsPairs &&
         rawAttrs > 0 &&
         rawJsPairs > 0 &&
         known.size > 0,

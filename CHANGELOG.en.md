@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.92.0] - 2026-12-16
+
+### Added
+- Queue a follow-up in the dashboard without interrupting the current task. The queue button appears for eligible text while a task is running. Commands, attachments and replies are excluded. Edit messages in place, reorder them or remove them. A message being edited waits when it reaches the front. If stopping a task puts the remaining messages on hold, resume them from the list. **Restarting the daemon clears the queue. Messages are not resent automatically.**
+- Choose Auto, Send or Newline for Enter in chat and custom option responses. The setting is local to this browser. Auto, the default, inserts a line break on touch-first devices and sends elsewhere. As you type multiple lines, the input grows while the buttons stay aligned at the bottom.
+- For Codex and OpenAI, including OpenAI-compatible servers, set a compaction window and a target for how much history to keep (1–99%). Each blank model field inherits the adapter setting. Defaults are an automatic window and a target of 60% of the compaction threshold. These settings neither guarantee exact token counts nor raise server limits. If required input exceeds the limit, the request is blocked with an explanation.
+
+### Fixed
+- Background failure and usage limit notices no longer blend into the current reply or appear only after a refresh. Delivery retry notices for scheduled tasks use the conversation associated with the task when it fired.
+- In Codex and OpenAI, cancelling while a tool awaits approval prevents a late approval from starting it. Cancellation does not undo work already performed.
+
 ## [0.91.0] - 2026-12-12
 
 ### Added
@@ -1452,7 +1463,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries before 0.40.0 are available in Korean only — see [CHANGELOG.ko.md](CHANGELOG.ko.md).
 
-[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.91.0...HEAD
+[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.92.0...HEAD
+[0.92.0]: https://github.com/tigu77/tiguclaw/compare/v0.91.0...v0.92.0
 [0.91.0]: https://github.com/tigu77/tiguclaw/compare/v0.90.1...v0.91.0
 [0.90.1]: https://github.com/tigu77/tiguclaw/compare/v0.90.0...v0.90.1
 [0.90.0]: https://github.com/tigu77/tiguclaw/compare/v0.89.0...v0.90.0

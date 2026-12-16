@@ -236,7 +236,8 @@ const sendClaimed = async (rows: readonly PersistedWorkerJob[], dest: WorkerNoti
     let reason = "";
     try {
       // 공통 발송 래퍼 — 관측(그 세션 탭·chat_log) · 답장 매핑 · 세션 라벨 · **실패 = 던짐**. `msg.reply` 는 쓰지 않는다(설계 §5-4).
-      await reacquireReply(dest, { sessionThreadKey: session, originThreadKey: session, labelSession: session })(renderRedelivery(row));
+      // 턴 밖 통지 — 방금 말한 사람의 새 턴과 겹쳐도 그 턴의 답으로 흡수되지 않게(독립 출력 표식, 2026-12-15).
+      await reacquireReply(dest, { sessionThreadKey: session, originThreadKey: session, labelSession: session, standalone: true })(renderRedelivery(row));
       ok = true;
     } catch (e) {
       reason = reasonOf(e);

@@ -278,7 +278,7 @@ const jumpRun = async (): Promise<Assertion[]> => {
     chatKindBuilders,
     registerChatKindBuilder: (k: string, b: unknown) => { chatKindBuilders.set(k, b); },
     localStorage: { getItem: () => null, setItem() {} },
-    fmtTime: () => "12:00", sendChat() {}, isTouchPrimary: () => false,
+    fmtTime: () => "12:00", sendChat() {}, enterKeySends: () => false,
     vtAppend: (node: El) => { vtItems.push({ node, top: vtItems.length * 100 }); },
     activeThreadKey: "dashboard:A",
     switchToken: 0,

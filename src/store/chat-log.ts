@@ -672,12 +672,13 @@ export const chatRowCoords = (threadKey: string, id: number): { ts: number; turn
  * 말풍선 시각(대화 기록과 **같은** 이벤트 시각) → 행 id — **정확히 같은 시각·같은 발화자가 한 건일 때만**. 아직 이력에서 id 를
  *  못 받은 실시간 말풍선용이다. 둘 이상이거나 없으면 undefined(추측하지 않는다 — 인용만 간다).
  */
-export const chatIdAtExactTs = (threadKey: string, ts: number, role?: ChatRole): number | undefined => {
+export const chatIdAtExactTs = (threadKey: string, ts: number, role?: ChatRole, standalone?: string): number | undefined => {
   if (!Number.isFinite(ts)) return undefined;
   const scope = screenScope(threadKey);
+  // `standalone` — 독립 출력 식별자(행 `data.standalone`)까지 같은 행만(egress 사본의 원본 조회, 2026-12-15).
   const rows = getDb()
-    .prepare(`SELECT id FROM chat_log WHERE ts = ? AND (${scope.sql})${role !== undefined ? " AND role = ?" : ""} LIMIT 2`)
-    .all(ts, ...scope.params, ...(role !== undefined ? [role] : [])) as Array<{ id: number }>;
+    .prepare(`SELECT id FROM chat_log WHERE ts = ? AND (${scope.sql})${role !== undefined ? " AND role = ?" : ""}${standalone !== undefined ? " AND json_extract(data, '$.standalone') = ?" : ""} LIMIT 2`)
+    .all(ts, ...scope.params, ...(role !== undefined ? [role] : []), ...(standalone !== undefined ? [standalone] : [])) as Array<{ id: number }>;
   return rows.length === 1 ? rows[0]!.id : undefined;
 };
 

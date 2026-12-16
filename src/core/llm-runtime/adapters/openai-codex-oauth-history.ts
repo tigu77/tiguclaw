@@ -42,7 +42,7 @@ import { listFoldedToolResults, TOOL_RECALL_NAME, toolResultRef } from "../../..
 import { getContextBoundary } from "../../../store/sessions.js";
 import { FALLBACK_CHARS_PER_TOKEN as STORE_FALLBACK_CHARS_PER_TOKEN, tokenDensityOf } from "../../../store/token-density.js";
 import { lookupContextWindow } from "../context-windows.js";
-import { loadModelInputLimits } from "../../settings.js";
+import { loadModelInputLimits, readCompaction, defaultKeepRatio } from "../../settings.js";
 import { isUserCancelled } from "../../steering.js";
 import { translate } from "../../i18n.js";
 import type { ToolOutputLedger } from "../tool-output-ledger.js";
@@ -1289,6 +1289,7 @@ const runSummarizer = async (
   effort: string | undefined,
   parentSignal: AbortSignal | undefined,
   threadKey: string,
+  check?: (chars: number) => void,
 ): Promise<string> =>
   summarizePort !== null
     ? await summarizePort(text, targetChars, effort)
@@ -1300,7 +1301,7 @@ const runSummarizer = async (
         targetChars,
         effort,
         parentSignal,
-        threadKey,
+        threadKey, check,
       );
 
 /**
@@ -1353,6 +1354,7 @@ async function summarizeViaCodex(
   /** 부모 턴 취소 — openai 요약기와 **같은 계약**이다(2026-09-15, 레드팀 O8). */
   parentSignal: AbortSignal | undefined,
   threadKey: string,
+  check?: (chars: number) => void,
 ): Promise<string> {
   assertLiveModelAllowed({ fetchOnly: true }); // fetch 로만 통신 — 스텁을 끼운 검사는 통과
   const headers: Record<string, string> = {
@@ -1380,6 +1382,7 @@ async function summarizeViaCodex(
   const linked = linkAbort(ac.signal, parentSignal);
   const finishUsage = beginSummaryUsage(threadKey, "codex-oauth", model);
   try {
+    check?.(body.length);
     const res = await fetch(`${CODEX_BASE_URL}/responses`, {
       method: "POST",
       headers,
@@ -1636,6 +1639,33 @@ const JSON_ESCAPE_SHARE = 0.95;
 /** 이 대화의 글자당 토큰(없으면 보수값) — 상한과 턴 안 상한이 **같은 값**을 본다. */
 const densityFor = (threadKey: string): number => tokenDensityOf(threadKey) ?? FALLBACK_CHARS_PER_TOKEN;
 /** 요청 전체(JSON) 글자 상한 — 턴 안 상한(`appendToolResultsToInput` 의 ceiling)도 이것을 쓴다. 창을 모르면 설정·실측 상한만. */
+// Resolve once per actual attempt. Only a configured window opts into the small-window path.
+export function turnCompaction(adapter: "codex" | "openai", provider: string, model: string, thread: string, cwd?: string) {
+  const key = `${adapter === "codex" && provider === "codex-oauth" ? "codex" : provider}:${model}`;
+  const { window, keep } = readCompaction(adapter, key, cwd);
+  const limit = loadModelInputLimits(cwd).get(key);
+  const tokens = window.value;
+  const ceiling = tokens === null ? limit : Math.min(requestCeilingChars(model, thread, limit),
+    Math.floor(tokens * 0.95 * Math.min(FALLBACK_CHARS_PER_TOKEN, densityFor(thread))));
+  const bounded = tokens !== null || (limit !== undefined && limit < CODEX_TURN_HISTORY_CHAR_CAP);
+  const capFor = () => bounded && ceiling !== undefined
+    ? Math.min(historyCapChars(model, thread, limit), Math.floor(ceiling * HISTORY_WINDOW_SHARE))
+    : historyCapChars(model, thread, limit);
+  const check = (chars: number) => {
+    if (ceiling !== undefined && chars > ceiling)
+      throw new Error(`${key}: assembled input (${chars} chars) exceeds ${ceiling}-char safe limit (${tokens ?? "auto"} tokens). Reduce instructions, tools or current input; request not sent.`);
+  };
+  // capFor includes fixed fields for the existing history driver. The 60% share
+  // limits history only; mandatory input can use the remaining request room.
+  const withFixed = (fixed: number, toolChars: number) => {
+    if (!bounded || ceiling === undefined) return capFor;
+    const available = ceiling - toolChars - 256;
+    if (fixed > available) throw new Error(`${key}: instructions, tools and current input exceed ${ceiling} chars; request not sent.`);
+    return () => Math.min(available, fixed + capFor());
+  };
+  return { capFor, withFixed, ceiling, check, budget: { bounded, ratio: (keep.value ?? 60) / 100 } };
+}
+
 export const requestCeilingChars = (model: string | undefined, threadKey: string, limitChars?: number): number => {
   const known = limitChars ?? CODEX_KNOWN_SAFE_INPUT_CHARS;
   const window = lookupContextWindow(model);
@@ -2519,7 +2549,11 @@ const compactThreadNowUnlocked = async (
   const prior = existing?.summary ?? "";
   const unsummarized = allTurns.filter((t) => t.id > watermark);
   // triggerChars 0 = 임계 무시(수동 호출). keepRecent 는 기본값 그대로 — 최근은 안 접는다.
-  const plan = planHistoryCompaction(unsummarized, watermark, { triggerChars: 0 });
+  const policy = turnCompaction("codex", "codex", model, threadKey);
+  if (policy.budget.bounded && policy.capFor() < MIN_USABLE_SUMMARY_CHARS)
+    return { ok: false, reason: `Cannot fit minimum summary in ${policy.ceiling} chars; request not sent.` };
+  const plan = planHistoryCompaction(unsummarized, watermark, { triggerChars: 0,
+    ...(policy.budget.bounded ? { maxFoldChars: Math.max(1, policy.capFor()) } : {}) });
   if (!plan.needed || plan.toFold.length === 0) {
     return { ok: false, reason: translate("srv.compact.nothingOld") };
   }
@@ -2538,7 +2572,7 @@ const compactThreadNowUnlocked = async (
         model,
         turnReasoning,
         anySignal(signal, batch),
-        threadKey,
+        threadKey, policy.check,
       ),
     );
     // ★자동 경로와 **같은 판정**을 쓴다 (2026-08-01). 종전엔 여기도 `=== ""` 뿐이라
@@ -2747,6 +2781,8 @@ const compactThreadHistoryUnlocked = async (args: {
     promptChars: number;
     /** 이력 상한(`historyCapChars`) — 없으면 기본(20만). 요청 때의 창 안전망과 **같은 값**을 넘긴다. */
     capChars?: number;
+    ratio?: number;
+    bounded?: boolean;
   };
   /**
    * 상한을 **그 시점에** 다시 계산하는 함수 — 턴 뒤 요약이 쓴다. 요청 때 값을 그대로 쓰면 그 턴 안에서 잰 비율이 반영되지 않아
@@ -2798,20 +2834,25 @@ const compactThreadHistoryUnlocked = async (args: {
   // ★저수위까지 **여러 번** 접는다 (2026-08-09). 1회차는 고수위(임계)로 판정하고, 2회차부터는
   //  저수위를 임계로 삼아 그 아래로 내려갈 때까지 반복한다. 각 패스의 크기는 적응 예산 그대로라
   //  요약 호출은 안전하고, 한 번 정리하면 한동안 안 돌아온다(진동 제거).
-  const highWater = historyTriggerChars(historyFixedChars(args.budget.instructionsChars, args.budget.promptChars), args.budget.capChars);
+  const { bounded, ratio, instructionsChars, promptChars, capChars } = args.budget;
+  const trigger = (prompt: number) => bounded && capChars !== undefined
+    ? Math.max(1, Math.min(CODEX_HISTORY_COMPACT_TRIGGER_CHARS, capChars - instructionsChars - prompt - summaryCap - indexReserve(capChars)))
+    : historyTriggerChars(historyFixedChars(instructionsChars, prompt), capChars);
   // 누적 요약 상한 — 이력 상한과 같은 창 기준(`summaryCapChars`). 기준과 재압축이 **같은 값**을 본다.
-  const summaryCap = summaryCapChars(args.budget.capChars);
+  const summaryCap = Math.min(summaryCapChars(capChars), bounded && capChars !== undefined ? Math.max(1, Math.floor(capChars / 5)) : Infinity);
+  const highWater = trigger(promptChars);
+  const foldLimit = () => Math.min(currentFoldBudget(args.threadKey), bounded ? capChars ?? Infinity : Infinity);
   // ★뒤에서 접을 땐 **접을지**는 직전 턴 크기로(요청이라면 접었을 때만), **얼마나**는 프롬프트 몫 0 기준 저수위까지 —
   //  그러면 접은 뒤 몫 상한(50K) 이하의 어떤 요청도 다시 접지 않는다(대기 재발 없음) · 과잉 접기는 직전 프롬프트가 컸을
   //  때만, 그것도 덜 접는다(2026-09-29 재검토 P2: 몫 0 으로만 판정하면 경량·중간 세션이 요청 때 접기로 돌아갔다).
   const lowWater =
     args.postTurn === true
-      ? lowWaterMark(historyTriggerChars(historyFixedChars(args.budget.instructionsChars, 0), args.budget.capChars))
-      : lowWaterMark(highWater);
+      ? lowWaterMark(trigger(0), ratio)
+      : lowWaterMark(highWater, ratio);
   let plan = planHistoryCompaction(
     unsummarized,
     watermark,
-    { ...nextPassOpts(0, currentFoldBudget(args.threadKey), lowWater, highWater), keepRecentChars: lowWater },
+    { ...nextPassOpts(0, foldLimit(), lowWater, highWater), keepRecentChars: lowWater },
   );
   // ★사용자가 답을 기다리는 요청은 **이번 요청이 창에 들어가면** 접지 않는다 (2026-10-15 회사돌쇠 압축 인계서).
   //  실측(회사 RPG 세션): 짧은 메시지에 준비 404초 · 본 응답 18초 — 답 앞에서 원문 8패스(이어받은 몫 5 포함)를 저수위까지
@@ -2825,7 +2866,7 @@ const compactThreadHistoryUnlocked = async (args: {
     historyFitsCap(
       allTurns,
       watermark,
-      args.budget.instructionsChars + args.budget.promptChars + summary.length + FOLDED_TOOL_INDEX_MAX_CHARS,
+      args.budget.instructionsChars + args.budget.promptChars + summary.length + indexReserve(bounded ? capChars : undefined),
       requestCap,
     );
   const settled = (): boolean => answerFirst && requestFits();
@@ -3010,7 +3051,7 @@ const compactThreadHistoryUnlocked = async (args: {
     plan = planHistoryCompaction(
       allTurns.filter((t) => t.id > watermark),
       watermark,
-      { ...nextPassOpts(compactPass, currentFoldBudget(args.threadKey), lowWater), keepRecentChars: lowWater },
+      { ...nextPassOpts(compactPass, foldLimit(), lowWater), keepRecentChars: lowWater },
     );
   }
 
@@ -3040,10 +3081,18 @@ const compactThreadHistoryUnlocked = async (args: {
     let folded: string;
     const recompactT0 = Date.now();
     try {
-      folded = await args.summarize(
-        rec.oldPart,
-        recompactTargetFor(rec.oldPart.length, summaryCap),
-      );
+      const target = recompactTargetFor(rec.oldPart.length, summaryCap);
+      const chunk = Math.max(1, Math.floor(summaryCap * 5));
+      if (bounded && rec.oldPart.length > chunk) {
+        // Never let splitForFold's chunk-count bound discard an existing summary suffix.
+        const prefix = rec.oldPart.slice(0, chunk * CODEX_FOLD_MAX_CHUNKS);
+        const reduced = await summarizeInChunks(prefix, chunk, (piece, _, signal) =>
+          args.summarize(piece, Math.max(MIN_USABLE_SUMMARY_CHARS, Math.floor(target * piece.length / prefix.length)), signal));
+        if (!isUsableSummary(reduced) || reduced.length >= prefix.length) break;
+        folded = reduced + rec.oldPart.slice(prefix.length);
+      } else {
+        folded = await args.summarize(rec.oldPart, target);
+      }
     } catch (e) {
       const why = e instanceof Error ? e.message : String(e);
       if (progress !== undefined) {
@@ -3105,6 +3154,10 @@ type CompactArgs = Parameters<typeof compactThreadHistoryUnlocked>[0];
  * 기억해 두어, 턴 저장 직후 `compactHistoryAfterTurn` 이 같은 설정으로 뒤에서 접을 수 있게 한다.
  */
 export const compactThreadHistory = async (args: CompactArgs): Promise<CompactedThreadHistory> => {
+  if (args.budget.bounded && args.budget.capChars !== undefined &&
+      args.budget.instructionsChars + args.budget.promptChars > args.budget.capChars) {
+    throw new Error(`Cannot fit instructions, tools and current input in ${args.budget.capChars} chars; request not sent.`);
+  }
   if (args.postTurn !== true) {
     // ★바운드 (2026-10-15 재검토) — 저장이 없는 내부 호출(`job-progress:<id>` 등)은 답한 뒤 접기가 꺼내 가지 않아 키마다 쌓였다.
     //  요청과 저장 사이에 다른 대화 1,000개가 끼는 일은 없다 — 넘치면 가장 오래된 것부터.
@@ -3146,7 +3199,7 @@ export const compactThreadHistory = async (args: CompactArgs): Promise<Compacted
   // 접힌 도구 결과 목록은 **보내는 요약에만** 붙인다 — 저장된 요약(재압축 대상)엔 안 넣는다(재압축이 지우지 못하게).
   //  턴 뒤 접기는 반환값을 버리므로 만들지 않는다.
   if (args.postTurn === true) return r;
-  const index = foldedToolIndex(args.channel, args.threadKey, r.watermark);
+  const index = foldedToolIndex(args.channel, args.threadKey, r.watermark, indexReserve(args.budget.bounded ? args.budget.capChars : undefined));
   return index === "" ? r : { ...r, summary: r.summary.trim() === "" ? index : `${r.summary.trim()}\n\n${index}` };
 };
 
@@ -3159,16 +3212,17 @@ const FOLDED_TOOL_INDEX_ARGS = 80;
  */
 export const FOLDED_TOOL_INDEX_MAX_CHARS = 4_000;
 /** 워터마크·경계가 같으면 목록도 같다 — 대화별로 한 벌만 기억한다(요청마다 다시 훑지 않게, 적대 검토 F2). 바운드. */
+const indexReserve = (cap?: number) => cap === undefined ? FOLDED_TOOL_INDEX_MAX_CHARS : Math.min(FOLDED_TOOL_INDEX_MAX_CHARS, Math.floor(cap / 10));
 const foldedIndexCache = new Map<string, { key: string; text: string }>();
 const FOLDED_INDEX_CACHE_MAX = 200;
 /**
  * **접힌 긴 도구 결과 목록** (2026-10-05) — 요약 블록 뒤에 붙는다. 요약 모델이 참조를 빠뜨려도 회수 길이 남게 하는, 기록에서 만든 결정적 목록.
  * 대상은 접을 때 «참조 + 앞부분» 으로 줄어든 결과(`FOLD_TOOL_OUTPUT_HEAD` 초과)다. 워터마크가 그대로면 같은 글 — 요약이 바뀌는 순간에만 바뀐다.
  */
-export const foldedToolIndex = (channel: ChannelName, threadKey: string, watermark: number): string => {
+export const foldedToolIndex = (channel: ChannelName, threadKey: string, watermark: number, reserve = FOLDED_TOOL_INDEX_MAX_CHARS): string => {
   if (watermark <= 0) return "";
   const conv = `${channel}\u0000${threadKey}`;
-  const key = `${watermark}\u0000${getContextBoundary(channel, threadKey)}`;
+  const key = `${reserve}:${watermark}\u0000${getContextBoundary(channel, threadKey)}`;
   const hit = foldedIndexCache.get(conv);
   if (hit !== undefined && hit.key === key) return hit.text;
   const rows = listFoldedToolResults(channel, threadKey, watermark, FOLD_TOOL_OUTPUT_HEAD, FOLDED_TOOL_INDEX_LIMIT);
@@ -3182,7 +3236,7 @@ export const foldedToolIndex = (channel: ChannelName, threadKey: string, waterma
   // 전체 상한 — 넘치면 오래된 줄부터 뺀다(머리줄 포함해서 잰다).
   const size = (ls: string[]) => head(ls.length).length + ls.reduce((n, l) => n + 1 + l.length, 0);
   //  요약 뒤에 붙일 때 들어가는 줄바꿈 두 자(`\n\n`)까지 예약 안에 든다(재검토 C).
-  while (lines.length > 0 && size(lines) > FOLDED_TOOL_INDEX_MAX_CHARS - 2) lines = lines.slice(1);
+  while (lines.length > 0 && size(lines) > reserve - 2) lines = lines.slice(1);
   const text = lines.length === 0 ? "" : `${head(lines.length)}\n${lines.join("\n")}`;
   foldedIndexCache.delete(conv);
   foldedIndexCache.set(conv, { key, text });
@@ -3292,12 +3346,13 @@ export const buildTurnHistory = async (
   turnReasoning?: string,
   /** `buildCodexInputArray` 로 그대로 전달하는 출처 경계 out-parameter(선택적). */
   onBoundary?: (b: { summaryCount: number; historyCount: number }) => void,
+  policy = turnCompaction("codex", input.provider ?? "codex", model, input.threadKey, input.cwd),
+  toolChars = 0,
 ): Promise<ResponseInputItem[]> => {
   const currentTurn = buildCurrentTurn(currentPromptWithMemory, mediaItems);
   // 이력 상한 — 요약 기준과 창 안전망이 **같은 값**을 쓴다(`historyCapChars`). 설정된 모델 입력 상한이 있으면 그것까지.
   //  ★요청 때 값과 턴 뒤 재계산이 **같은 함수**다 — 따로 적으면 한쪽에서 설정 상한이 빠져 둘이 갈린다(적대 재검토 G2).
-  const limitChars = loadModelInputLimits().get(`codex:${model}`);
-  const capFor = (): number => historyCapChars(model, input.threadKey, limitChars);
+  const capFor = policy.withFixed(instructionsChars + currentPromptWithMemory.length, toolChars);
   const capChars = capFor();
   rememberCapUsed(input.threadKey, capChars);
 
@@ -3306,7 +3361,7 @@ export const buildTurnHistory = async (
     threadKey: input.threadKey,
     provider: input.provider ?? "codex-oauth", // 쿨다운 키 — 이 어댑터의 기본값은 여기 산다.
     adapter: "codex",
-    budget: { instructionsChars, promptChars: currentPromptWithMemory.length, capChars },
+    budget: { ...policy.budget, instructionsChars, promptChars: currentPromptWithMemory.length, capChars },
     capFor,
     signal: input.abortSignal, // 앞선 요약을 기다리는 동안에도 이 턴의 취소를 듣는다.
     // 대기 안내의 받는 곳 = 라우터가 정한 기다리는 사용자의 좌표(세션 메타는 턴 뒤에야 갱신된다 — 1-1). 합성 턴은 없음.
@@ -3320,7 +3375,7 @@ export const buildTurnHistory = async (
         model,
         turnReasoning,
         anySignal(input.abortSignal, batch), // 부모 취소가 요약까지 온다(레드팀 O8) + 같은 묶음 조각의 실패.
-        input.threadKey,
+        input.threadKey, policy.check,
       ),
   });
   if (allTurns.length === 0 && summary === "") {
@@ -3329,6 +3384,8 @@ export const buildTurnHistory = async (
     return [currentTurn];
   }
 
+  if (policy.budget.bounded && !historyFitsCap(allTurns, watermark, instructionsChars + currentPromptWithMemory.length + summary.length, capChars))
+    throw new Error(`Cannot fit required history, instructions and current input in ${capChars} chars; request not sent.`);
   const recentRaw = recentTurnsAfter(allTurns, watermark, {
     budgetUsedChars:
       instructionsChars + currentPromptWithMemory.length + summary.length,
@@ -3520,10 +3577,7 @@ const growFoldBudget = (threadKey: string): void => {
  *  ★접는 **한 번의 크기는 그대로 둔다**(적응 예산). 요약 호출은 큰 입력에서 깨진다
  *   (실측: 87,387자 실패 / 60,650자 성공) — 그래서 "크게 한 번" 이 아니라 "안전한 크기로 여러 번".
  */
-export const CODEX_COMPACT_LOW_WATER_RATIO = (() => {
-  const raw = Number(process.env.CODEX_COMPACT_LOW_WATER_RATIO);
-  return Number.isFinite(raw) && raw > 0 && raw < 1 ? raw : 0.6;
-})();
+export const CODEX_COMPACT_LOW_WATER_RATIO = defaultKeepRatio;
 /** 한 턴에 접는 최대 횟수 — 요약 호출이 그만큼 늘어나므로 바운드가 필요하다. */
 export const CODEX_SUMMARY_MAX_CHARS = parsePosIntEnv(
   process.env.CODEX_SUMMARY_MAX_CHARS,

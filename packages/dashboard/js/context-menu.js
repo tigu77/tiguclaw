@@ -137,7 +137,7 @@
             await fetch("/api/messages", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ text, threadKey, correlationId }),
+              body: JSON.stringify({ text, threadKey, correlationId, seenNextStarts: window.nextQueue?.mark(threadKey) }),
             });
           } else if (action.kind === "endpoint") {
             if (action.method !== "POST" || typeof action.path !== "string") return;

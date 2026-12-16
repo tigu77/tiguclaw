@@ -1189,6 +1189,7 @@ const publishCooldownEvent = (
 const withinCapacity = (
   pool: ModelSpec[],
   inputChars: number,
+  cwd?: string,
 ): ModelSpec[] => {
   // ★용량 스킵 (2026-07-26) — 입력이 그 모델의 관측 상한을 넘으면 **아예 호출하지 않는다**.
   //
@@ -1201,7 +1202,7 @@ const withinCapacity = (
   //   용량에 맞는 라우팅이 아니다. 한도는 관측값이라 코드가 아닌 settings 에서 온다.
   //
   //  한도 미설정 모델은 그대로 통과 — 모르는 것에 추측 한도를 씌우지 않는다.
-  const limits = inputChars > 0 ? loadModelInputLimits() : new Map<string, number>();
+  const limits = inputChars > 0 ? loadModelInputLimits(cwd) : new Map<string, number>();
   const fits = pool.filter((spec) => {
     // ★키는 `provider:model`(specLabel) — 쿨다운 키(provider 단위)와 다르다. 용량은
     //  같은 provider 안에서도 모델마다 다르므로 모델까지 구분해야 한다.
@@ -1638,7 +1639,7 @@ const runPool = async (
   // 쿨다운 스킵 — rate-limit 걸린 어댑터를 매 턴 재두드리지 않음(호출 자체를 안 함,
   // 레이턴시+통신 낭비 제거). 전부 쿨다운이면 eligibleOf 가 용량을 지난 풀 그대로
   // 반환(last-resort, 유효 풀이 비어 턴이 응답 0 으로 죽지 않게).
-  const sized = withinCapacity(pool, input.text?.length ?? 0);
+  const sized = withinCapacity(pool, input.text?.length ?? 0, input.cwd);
   const effectivePool = eligibleOf(sized);
   // ★한도 자동 이어가기 (2026-10-23, 설계 §3.2) — 이번 실행에서 **한도가 아닌 이유로** 실패한 후보. 재개 시각 판정이 이들을 «지금 가능» 으로 세지 않게 한다.
   //  기록만 하고 성공 경로에선 아무도 안 읽는다(평소 비용 0).
@@ -1823,6 +1824,8 @@ const runPool = async (
                     ? translate("srv.limit.switchMeanwhile")
                     : translate("srv.limit.switchUntil"))),
           label: "cooldown",
+          // 턴 밖 통지 — 그 대화의 진행 턴 답으로 흡수되지 않게(독립 출력 표식, 2026-12-15). 메인 턴에서도 진행 말풍선·작업 중 표시를 건드리지 않는다.
+          standalone: true,
         }).catch(() => undefined); // 통지 실패가 턴을 무르지 않는다.
       }
       if (input.internal !== true) {

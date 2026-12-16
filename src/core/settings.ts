@@ -21,6 +21,7 @@
 import { createRequire } from "node:module";
 import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import { PROVIDER_REGISTRY } from "./llm-runtime/provider-registry.js";
 import { readSettingsRootForWrite, writeSettingsRootAtomic } from "./settings-file.js";
 import { getEventBus } from "./eventbus.js";
 import { appRoot, getPaths, projectScope, projectScopeLegacy } from "./paths.js";
@@ -145,6 +146,7 @@ export interface LoadedSettings {
     providers?: Record<string, unknown>;
     /** `models.limits` = 모델별 입력 크기 상한(관측값, 2026-07-26). loadModelInputLimits 참조. */
     limits?: Record<string, unknown>;
+    compaction?: Record<string, unknown>;
     /** `models.reasoning` = 모델별 추론 강도 덮어쓰기(2026-08-14). loadModelReasoning 참조. */
     reasoning?: Record<string, unknown>;
   };
@@ -1847,3 +1849,56 @@ export const diagnoseModelProfiles = (
   }
   return issues;
 };
+
+// Adapter defaults and exact provider:model overrides are independent per field.
+export const defaultKeepRatio = (() => {
+  const n = Number(process.env.CODEX_COMPACT_LOW_WATER_RATIO);
+  return Number.isFinite(n) && n > 0 && n < 1 ? n : 0.6;
+})();
+type CompactField = "compactWindowTokens" | "keepPercent";
+const validCompactValue = (field: CompactField, v: unknown): v is number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v > 0 && (field !== "keepPercent" || v < 100);
+
+export function readCompaction(adapter: "codex" | "openai", key = "", cwd?: string, defaultsPath = appDefaultSettingsPath()) {
+  const layers = loadSettingsLayers(cwd);
+  const base = readOne(defaultsPath);
+  if (base) layers.unshift(base);
+  function resolve(field: CompactField, fallback: number | null) {
+    let model: number | undefined, common: number | undefined;
+    for (const { models } of layers) {
+      const a = asRecord(models?.compaction?.[adapter])?.[field];
+      const m = key ? asRecord(models?.limits?.[key])?.[field] : undefined;
+      if (a === null || validCompactValue(field, a)) common = a ?? undefined;
+      if (m === null || validCompactValue(field, m)) model = m ?? undefined;
+    }
+    return { value: model ?? common ?? fallback, source: model != null ? "model" : common != null ? "adapter" : "product" };
+  }
+  return { window: resolve("compactWindowTokens", null), keep: resolve("keepPercent", defaultKeepRatio * 100) };
+}
+
+export function compactionSettings(body: Record<string, unknown>) {
+  const { adapter, key, compactWindowTokens, keepPercent } = body;
+  if ((adapter !== "codex" && adapter !== "openai") || typeof key !== "string" || (key && !/^[^:\s]+:\S.*$/u.test(key)))
+    throw new Error("Invalid adapter or provider:model");
+  if (key) {
+    const provider = key.slice(0, key.indexOf(":"));
+    const kind = PROVIDER_REGISTRY[provider]?.().adapter ?? loadModelProviders()[provider]?.adapter ?? "openai";
+    if (kind !== (adapter === "codex" ? "codex-oauth" : "openai")) throw new Error("Incompatible provider");
+  }
+  if (compactWindowTokens !== undefined || keepPercent !== undefined) {
+    if ((compactWindowTokens !== null && !validCompactValue("compactWindowTokens", compactWindowTokens)) ||
+        (keepPercent !== null && !validCompactValue("keepPercent", keepPercent))) throw new Error("Invalid token window or percentage");
+    const file = getPaths().settings;
+    const root = readSettingsRootForWrite(file);
+    const models = asRecord(root.models ?? {});
+    const section = key ? "limits" : "compaction";
+    const table = asRecord(models?.[section] ?? {});
+    const row = asRecord(table?.[key || adapter] ?? {});
+    if (!models || !table || !row) throw new Error("Invalid existing model settings");
+    table[key || adapter] = { ...row, compactWindowTokens, keepPercent };
+    models[section] = table;
+    root.models = models;
+    writeSettingsRootAtomic(file, root);
+  }
+  return readCompaction(adapter, key);
+}

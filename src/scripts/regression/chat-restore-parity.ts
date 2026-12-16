@@ -22,7 +22,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { assert, assertIsolated, type Assertion, type RegressionCheck } from "./_framework.js";
+import { assert, assertIsolated, loadPluginModule, type Assertion, type RegressionCheck } from "./_framework.js";
 
 export const check: RegressionCheck = {
   name: "chat-restore-parity",
@@ -124,6 +124,84 @@ export const check: RegressionCheck = {
         `등록 ${registered.size}종: ${[...registered].join(",") || "(없음)"}`,
       ),
     );
+    // #6641: 발화 위치와 배달 목적지는 다르다. 재시도 사이 행이 이동해도 A가 원 대화다.
+    const { createEventBus } = await import("../../core/eventbus.js");
+    const { startEventPersistence } = await import("../../core/event-persist.js");
+    const { addSchedule, updateSchedule } = await import("../../store/schedules.js");
+    const { runScheduleFiring } = await loadPluginModule<{
+      runScheduleFiring(sched: unknown, bus: unknown, deps: unknown): Promise<void>;
+    }>("../../../plugins/scheduler/src/runner.ts");
+    const bus = createEventBus();
+    startEventPersistence(bus);
+    const a = tk + "-A", b = tk + "-B";
+    const sched = addSchedule({ label: "fixture", prompt: "check", cronExpr: "0 9 * * *", originThreadKey: a, destChannel: "telegram", destTarget: b });
+    let attempts = 0;
+    const deps = {
+      cwd: process.cwd(), recordFiring() {}, retryDelayMs: 10,
+      runClaude: async () => ({ inOrigin: { failed: "FAIL-A", dest: { channel: "telegram", target: b } } }),
+      dispatch: async () => { if (++attempts === 1) throw new Error("502"); },
+    };
+    await runScheduleFiring(sched, bus, deps);
+    await runScheduleFiring({ ...sched, prompt: "!say fixture" }, bus, deps);
+    updateSchedule(sched.id, { originThreadKey: b });
+    for (let i = 0; i < 100 && attempts < 2; ++i) await new Promise(r => setTimeout(r, 10));
+    updateSchedule(sched.id, { originThreadKey: a });
+    await runScheduleFiring(sched, bus, { ...deps, runClaude: async () => { throw new Error("배달 실패 — 403"); } });
+    await runScheduleFiring({ ...sched, prompt: "!say fixture" }, bus, {
+      ...deps, dispatch: async () => { ++attempts; throw new Error("503"); },
+    });
+    updateSchedule(sched.id, { originThreadKey: b });
+    for (let i = 0; i < 100 && attempts < 4; ++i) await new Promise(r => setTimeout(r, 10));
+    const events = bus.history({ types: ["scheduler.error", "scheduler.recovered"] });
+    const entries = getRecentChatLog({ threadKey: a, limit: 10 });
+    out.push(assert("실패·복구·재전송 최종 실패는 A 이력에만 남는다",
+      entries.length === 6 && entries[2]?.kind === "scheduler.recovered" &&
+      !getRecentChatLog({ threadKey: b, limit: 10 }).length && events.length === 6, entries));
+    const { bootDashboard, makeClock, jsonResponse } = await import("./_mini-dom.js");
+    const clock = makeClock();
+    const { run } = bootDashboard({ clock, allIds: true, upTo: "chat-search.js",
+      fetch: async () => jsonResponse({}), i18n: k => k });
+    run(`globalThis.EventSource=class {close(){}};globalThis.sessionStorage=localStorage`);
+    await run("loadThreadHistory(activeThreadKey)");
+    run(`activeThreadKey=${JSON.stringify(b)}; openTabs=[{threadKey:${JSON.stringify(a)},name:'Origin A'}]`);
+    const emit = (e: unknown) => run(`renderEvent(${JSON.stringify(e)})`);
+    const notices = () => run('Array.from(scheduleAlerts.children,n=>n.textContent)') as string[];
+    const lines = () => run('vtItems.filter(i=>!i.isDivider).map(i=>i.node.textContent)') as string[];
+    events.forEach(emit);
+    events.forEach(emit);
+    const alerts = notices();
+    const parts = ["FAIL-A", "502", "자동 복구", "403", "503", "전송 최종 실패"];
+    out.push(assert("B 전역만 단계별 1회, 원문 보관 오안내 없음", !lines().length && alerts.length === parts.length &&
+      parts.every((word,i)=>alerts[i]?.includes(word) && alerts[i]?.includes("Origin A") && !alerts[i]?.includes("기록에 남아")), alerts));
+    emit({ type: "scheduler.error", ts: Date.now(), payload: { scheduleId: 99, label: "solo", phase: "dispatch_retry" } });
+    out.push(assert("독립 실행은 전역만", !lines().length && notices()[6]?.includes("#99") && notices()[6]?.includes("solo"), notices()));
+    emit({ type: "scheduler.recovered", ts: Date.now(), payload: { scheduleId: 98, label: "recovered" } });
+    await clock.advance(14_999);
+    out.push(assert("만료 직전 타 대화·독립 실패·복구 카드 유지", notices().length === 8, notices()));
+    await clock.advance(1);
+    out.push(assert("15초 후 이력 없는 독립 실패만 유지", notices().length === 1 && notices()[0]?.includes("#99") && !lines().length, notices()));
+    run("scheduleAlerts.children[0]?.onclick()");
+    out.push(assert("독립 실패 직접 닫기", !notices().length, notices()));
+    run(`activeThreadKey=${JSON.stringify(a)};resetStreamState()`);
+    events.forEach(emit);
+    const live = lines();
+    run(`resetStreamState();renderHistoryBatch(${JSON.stringify(entries)}, [])`);
+    out.push(assert("SSE 전 A 이력만으로 복원", live.length === 6 && parts.every((w,i)=>live[i]?.includes(w)) && JSON.stringify(lines()) === JSON.stringify(live), [live,lines()]));
+    events.forEach(emit);
+    out.push(assert("A 재생에 중복 없음", JSON.stringify(lines()) === JSON.stringify(live), lines()));
+    run(`for (let i = 0; i < VT_MAX_ITEMS; i++) {
+      const n = document.createElement('div');
+      n.dataset.ts = String(Date.now() + 1000 + i);
+      const it = vtMakeItem(n);
+      vtItems.push(it); vtIndex.set(n, it);
+    } vtCap()`);
+    const gone = !lines().some(s => s.includes("FAIL-A"));
+    const afterCap = run(`(() => {
+      const row = ${JSON.stringify(entries[0])};
+      return [buildHistoryDiv(row)?.textContent, buildHistoryDiv(row) === null];
+    })()`);
+    out.push(assert("가상화 퇴출 뒤 같은 이력을 한 번만 복원", gone && afterCap[0] === live[0] && afterCap[1], afterCap));
+
     return out;
   },
 };

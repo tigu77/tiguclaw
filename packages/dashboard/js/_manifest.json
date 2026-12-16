@@ -41,6 +41,7 @@
   "input-history.js",
   "perf.js",
   "chat-send.js",
+  "next-requests.js",
   "mic-input.js",
   "mobile-nav.js",
   "header-fit.js"

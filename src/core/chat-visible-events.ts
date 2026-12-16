@@ -34,12 +34,14 @@
  *
  * ★아직 안 넣은 후보(버블은 그리지만 복원 빌더가 없다 — 넣으려면 프런트에서
  *  `registerChatKindBuilder` 를 먼저 등록해야 한다):
- *   `scheduler.error` · `scheduler.recovered` · `llm.compacted` · `llm.turn_error` ·
+ *   `llm.compacted` · `llm.turn_error` ·
  *   `llm.compaction_stuck`.
  *  이들은 지금도 SSE 재생에만 의존한다(=탭 이동 시 사라진다). 사용자가 겪은 것은
  *  선택지였고, 나머지는 실측상 드물어(합계 40여 건) 같은 구조로 뒤따라가면 된다.
  */
 export const CHAT_VISIBLE_EVENT_TYPES = new Set<string>([
+  "scheduler.error", // 실행 대화가 있는 건만 적재(event-persist의 좌표 검사).
+  "scheduler.recovered",
   "prompt.options", // 비서가 선택지를 물었다.
   "thread.forked", // 이 대화가 다른 대화에서 갈라졌다(가지 화면의 구분선, 2026-10-15).
   "thread.carried", // 이 가지의 결론을 원래 대화로 보냈다(가지 화면의 구분선 · 다음 보내기의 범위 시작, 2026-10-15).

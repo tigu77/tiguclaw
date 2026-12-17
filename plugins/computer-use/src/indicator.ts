@@ -17,6 +17,7 @@ import { StringDecoder } from "node:string_decoder";
 import { leaseLive, LEASE_IDLE_MS, type Desktop } from "./control.js";
 
 export interface IndicatorHandle {
+  pid?: number;
   stop(): void;
   /** 도우미 프로세스가 **끝난 것이 확인되면** 풀린다(`close` · 기동 거부 · 띄우기 전에 멈춤). 창은 프로세스와 함께 사라진다. */
   readonly closed: Promise<void>;
@@ -114,6 +115,7 @@ export const watchIndicatorChild = (
   child.on("close", (code, sig) => goneOnce(`표시 도우미 종료(${String(code ?? sig ?? "?")})${error === null ? "" : `: ${error}`}`));
   let stopped = false;
   return {
+    pid: child.pid,
     stop(): void {
       if (stopped) return;
       stopped = true;

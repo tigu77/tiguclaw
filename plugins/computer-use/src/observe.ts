@@ -48,6 +48,8 @@ export const captureArgs = (target: CaptureTarget, outPath: string): string[] =>
  *  «화면을 아는 플랫폼에서만» 돈다 — 모르는 쪽을 막지 않는다(관측은 가역이다).
  */
 export interface ScreenRect {
+  id?: number;
+  rotation?: number;
   x: number;
   y: number;
   w: number;
@@ -331,11 +333,20 @@ export type PreflightResult =
   | { ok: true; info?: string; screens?: readonly ScreenRect[] }
   | { ok: false; reason: "timeout" | "failed"; detail: string };
 
+/** macOS: in memory only, never logged or returned to the model. */
+export interface MacScene {
+  layout: ScreenRect[];
+  id: number;
+  area: ScreenRect;
+  before: number[][];
+  after: number[][];
+}
 export type CaptureResult =
   | {
       ok: true;
       bytes: number;
       longEdge: number;
+      macScene?: MacScene;
       path: string;
       info?: string;
       /**
@@ -378,7 +389,7 @@ export interface ControlBackend {
      * `dry` = 빈 연습(입력 0) — 검사가 제품 `post` 를 지나 env 전달까지 재게.
      * `yield` = 양보 판정(2026-11-30, 설계 `…-yield-to-human.md` §8-1) — 본 입력에만. 실행부가 안전 지점에서 사람 입력을 보면 `user-active` 로 멈춘다.
      */
-    opts?: { stopFile?: string; dry?: boolean; yield?: import("./control.js").YieldOpt },
+    opts?: { macScene?: MacScene; indicatorPid?: number; stopFile?: string; dry?: boolean; yield?: import("./control.js").YieldOpt },
   ): Promise<
     | {
         ok: true;
@@ -408,7 +419,7 @@ export interface ControlBackend {
 
 export interface ObserveBackend {
   preflight(): Promise<PreflightResult>;
-  capture(target: CheckedTarget, outPath: string): Promise<CaptureResult>;
+  capture(target: CheckedTarget, outPath: string, layout?: readonly ScreenRect[], indicatorPid?: number): Promise<CaptureResult>;
 }
 
 /**
@@ -865,10 +876,9 @@ export const imagePointToScreen = (
   //  오른쪽·아래 가장자리 1px 이 통과했다(§14-3 에 적어두고 호출부가 없어 미뤘던 한 줄).
   if (img.x < 0 || img.y < 0 || img.x >= d.w || img.y >= d.h) return null;
   const px = { x: (img.x * c.w) / d.w, y: (img.y * c.h) / d.h };
-  return {
-    x: Math.round(o.x + px.x / scale),
-    y: Math.round(o.y + px.y / scale),
-  };
+  const x = Math.round(o.x + px.x / scale);
+  const y = Math.round(o.y + px.y / scale);
+  return x >= o.x && y >= o.y && x < o.x + c.w / scale && y < o.y + c.h / scale ? { x, y } : null;
 };
 
 /**

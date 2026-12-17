@@ -21,7 +21,8 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  captureArgs,
+  screenForTarget,
+  type MacScene,
   FRAME_LONG_EDGE,
   FRAME_QUALITY,
   type CheckedTarget,
@@ -139,28 +140,28 @@ const pixelSize = async (
 };
 
 export const capture = async (
-  // ★★**검증을 통과한 대상만 받는다** (2026-09-17, 회사돌쇠 재검토). 종전엔 `CaptureTarget`
-  //  이라 이 함수를 **직접 부르면** 화면 밖 좌표가 그대로 성공했다 — 검사가 도구 핸들러에만
-  //  있었기 때문이다. 인터페이스(`ObserveBackend`)만 좁히는 것으로는 안 막힌다: 넓은 인자를
-  //  받는 함수는 좁은 계약에 그냥 들어맞는다(반공변). **선언 자체**가 좁아야 한다.
   target: CheckedTarget,
   outPath: string,
-): Promise<
-  | {
-      ok: true;
-      bytes: number;
-      longEdge: number;
-      path: string;
-      deliveredPx: { w: number; h: number } | null;
-    }
-  | { ok: false; reason: "timeout" | "failed"; detail: string }
-> => {
-  // `screencapture` 는 확장자로 포맷을 정한다 — 원본은 PNG 로 받고 아래에서 바꾼다.
+  layout?: readonly ScreenRect[],
+  indicatorPid?: number,
+): Promise<import("./observe.js").CaptureResult> => {
+  const screen = screenForTarget(target, layout);
+  const detail = "화면 또는 창 정보를 확인하지 못했습니다. look으로 다시 관측하세요.";
+  if (!screen?.id) return { ok: false, reason: "failed", detail };
+  const area = target.kind === "region"
+    ? { x: target.x, y: target.y, w: target.width, h: target.height } : screen;
   const rawPath = `${outPath}.raw.png`;
-  const shot = await run("/usr/sbin/screencapture", captureArgs(target, rawPath));
-  if (!shot.ok) {
+  const shot = await jxa(CAPTURE_SCRIPT, {
+    TIGUCLAW_CAPTURE: JSON.stringify({ layout, id: screen.id, area, rawPath, indicatorPid }),
+  });
+  let macScene: MacScene;
+  try {
+    macScene = JSON.parse(shot.out) as MacScene;
+    if (!shot.ok || macScene.id !== screen.id || JSON.stringify(macScene.layout) !== JSON.stringify(layout)
+      || JSON.stringify(macScene.area) !== JSON.stringify(area)) throw new Error();
+  } catch {
     await fs.rm(rawPath, { force: true }).catch(() => {});
-    return shot;
+    return { ok: false, reason: shot.ok ? "failed" : shot.reason, detail };
   }
   const converted = await run("/usr/bin/sips", [
     "-Z",
@@ -182,6 +183,7 @@ export const capture = async (
     if (st.size === 0) return { ok: false, reason: "failed", detail: "빈 파일" };
     return {
       ok: true,
+      macScene,
       bytes: st.size,
       longEdge: converted.ok ? FRAME_LONG_EDGE : -1,
       path: finalPath,
@@ -200,27 +202,59 @@ export const capture = async (
  * ★`CGDisplayBounds` 는 **포인트**, `CGDisplayMode` 의 픽셀 폭은 **픽셀**이다. 둘의 비가
  *  배율이고, 실측(이 기계) `1728×1117pt` / `3456×2234px` → 2 로 설계의 실측치와 맞는다.
  */
+// 번호는 한 번만 해석한다. 캡처와 입력은 같은 CG ID/배치를 사용한다.
+const SCENE_JS = `
+ObjC.import('CoreGraphics'); ObjC.import('AppKit');
+function layoutNow() {
+  var main = $.CGMainDisplayID(), screens = $.NSScreen.screens, out = [];
+  for (var i=0; i<screens.count; i++) {
+    var ns = screens.objectAtIndex(i), id = Number(ns.deviceDescription.objectForKey('NSScreenNumber').js);
+    var b = $.CGDisplayBounds(id), scale = Number(ns.backingScaleFactor);
+    var d = { id:id, x:b.origin.x, y:b.origin.y, w:b.size.width, h:b.size.height, scale:scale, rotation:$.CGDisplayRotation(id) };
+    if (!(id>0 && scale>0 && d.w>0 && d.h>0 && $.CGDisplayIsActive(id))) throw Error('display');
+    if (id===main) out.unshift(d); else out.push(d);
+  }
+  if (!out.length || out[0].id!==main) throw Error('main');
+  return out;
+}
+function inside(a,x,y) { return x>=a.x && y>=a.y && x<a.x+a.w && y<a.y+a.h; }
+function displayFor(s) {
+  var layout = layoutNow(), a=s.area;
+  if (JSON.stringify(layout)!==JSON.stringify(s.layout)) throw Error('layout');
+  for (var i=0; i<layout.length; i++) {
+    var d=layout[i];
+    if (d.id===s.id && a.w>0 && a.h>0 && inside(d,a.x,a.y) && a.x+a.w<=d.x+d.w && a.y+a.h<=d.y+d.h) return d;
+  }
+  throw Error('area');
+}
+function windowsNow(pid) {
+  var list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1,0))), out=[];
+  for (var i=0; i<list.length; i++) {
+    var w=list[i], b=w.kCGWindowBounds;
+    if (w.kCGWindowAlpha===0 || (pid && w.kCGWindowOwnerPID===pid && w.kCGWindowLayer===1000)) continue;
+    var row=[w.kCGWindowNumber,w.kCGWindowOwnerPID,b.X,b.Y,b.Width,b.Height,w.kCGWindowLayer];
+    if (!row.every(function(n){ return typeof n==='number' && isFinite(n); }) || !(row[0]>0 && row[1]>0)) throw Error('window');
+    out.push(row);
+  }
+  return out;
+}`;
+const CAPTURE_SCRIPT = SCENE_JS + `
+var q=JSON.parse($.NSProcessInfo.processInfo.environment.objectForKey('TIGUCLAW_CAPTURE').js);
+var d=displayFor(q), a=q.area, k=d.scale, before=windowsNow(q.indicatorPid);
+var image=$.CGDisplayCreateImage(d.id);
+var after=windowsNow(q.indicatorPid); displayFor(q);
+function checkSize(img,w,h) {
+  if ($.CGImageGetWidth(img)!==w*k || $.CGImageGetHeight(img)!==h*k) throw Error('size');
+}
+checkSize(image,d.w,d.h);
+var crop=$.CGImageCreateWithImageInRect(image,$.CGRectMake((a.x-d.x)*k,(a.y-d.y)*k,a.w*k,a.h*k));
+checkSize(crop,a.w,a.h);
+var rep=$.NSBitmapImageRep.alloc.initWithCGImage(crop);
+if (!rep.representationUsingTypeProperties(4,$.NSDictionary.dictionary).writeToFileAtomically($(q.rawPath),true)) throw Error('png');
+JSON.stringify({layout:q.layout,id:d.id,area:a,before:before,after:after,indicatorPid:q.indicatorPid})`;
+
 export const displays = async (): Promise<ScreenRect[] | null> => {
-  const r = await jxa(
-    [
-      "ObjC.import('CoreGraphics');",
-      "var ids = Ref(), cnt = Ref();",
-      "$.CGGetActiveDisplayList(16, ids, cnt);",
-      "var n = cnt[0], out = [];",
-      // ★주 화면을 **먼저** 놓는다 — 도구가 «1 = 주 화면» 이라고 약속한다(`screencapture -D`).
-      "var main = $.CGMainDisplayID();",
-      "var seen = [main];",
-      "for (var i = 0; i < n; i++) { var d = ids[i]; if (seen.indexOf(d) < 0) seen.push(d); }",
-      "for (var j = 0; j < seen.length; j++) {",
-      "  var b = $.CGDisplayBounds(seen[j]);",
-      "  var m = $.CGDisplayCopyDisplayMode(seen[j]);",
-      "  var pw = Number($.CGDisplayModeGetPixelWidth(m));",
-      "  out.push({x: b.origin.x, y: b.origin.y, w: b.size.width, h: b.size.height,",
-      "            scale: b.size.width > 0 ? pw / b.size.width : 1});",
-      "}",
-      "JSON.stringify(out)",
-    ].join("\n"),
-  );
+  const r = await jxa(SCENE_JS + "\nJSON.stringify(layoutNow())");
   if (!r.ok) return null;
   try {
     const v = JSON.parse(r.out) as ScreenRect[];
@@ -336,7 +370,44 @@ export const idleSeconds = async (): Promise<number | null> => {
  * ★**한 글자는 유니코드로 쏜다** — 키코드 표에 없는 글자(한글 등)도 그대로 들어간다.
  *  표는 **단축키를 위해서만** 있다(유니코드 주입은 단축키로 해석되지 않는다).
  */
+const POINT_JS = SCENE_JS + `
+function topAt(rows,p) {
+  for (var j=0;j<rows.length;j++) {
+    var r=rows[j];
+    if (p.x>=r[2] && p.x<r[2]+r[4] && p.y>=r[3] && p.y<r[3]+r[5]) return r;
+  }
+  throw Error('unknown');
+}
+function samePoint(p) {
+  if (DRY) return true;
+  try {
+    var ctx=JSON.parse(PI.environment.objectForKey('TIGUCLAW_POINT').js), s=ctx.scene;
+    displayFor(s);
+    if (!inside(s.area,p.x,p.y)) return false;
+    var expected=topAt(s.before,p), stamp=JSON.stringify(expected);
+    if (expected[1]===ctx.pid || (expected[6]===1001 && expected[1]===s.indicatorPid)) return false;
+    if (stamp!==JSON.stringify(topAt(s.after,p)) || stamp!==JSON.stringify(topAt(windowsNow(ctx.pid),p))) return false;
+    var pt=$.NSMakePoint(p.x,s.layout[0].h-p.y);
+    if ($.NSWindow.windowNumberAtPointBelowWindowWithWindowNumber(pt,0)!==expected[0]) return false;
+    if (p.t==='scroll') {
+      var c=$.CGEventGetLocation($.CGEventCreate($()));
+      if (c.x!==p.x || c.y!==p.y) return false;
+    }
+    return true;
+  } catch (_) { return false; }
+}
+var pressed=null;
+function pointStop() {
+  STOP={stopped:CUR,why:'target-unknown',saw:''};
+  if (pressed) {
+    var b=BTN[pressed];
+    post($.CGEventCreateMouseEvent($(),b.u,$.CGEventGetLocation($.CGEventCreate($())),b.b));
+    pressed=null;
+  }
+}`;
+
 export const POST_SCRIPT = [
+  POINT_JS,
   "ObjC.import('CoreGraphics');",
   "ObjC.import('AppKit');",  // NSPasteboard
   // ★★**세션 탭(1)으로 쏜다 — HID 탭(0)이 아니다** (2026-09-17 실기에서 잡혔다).
@@ -526,6 +597,7 @@ export const POST_SCRIPT = [
   "  if (e.t === 'glide') {",
   // 빈 연습만: `from` 이 있으면 시작점을 그것으로 고정한다(커서를 안 읽는다) — 회귀가 사람의 커서와 무관하게 정확한 거리를 주고,
   //  목표는 실제 조작과 같은 절대좌표 분기를 지난다.
+  "    if (!samePoint(e)) { pointStop(); break; }",
   "    var c0 = (DRY && e.from) ? e.from : $.CGEventGetLocation($.CGEventCreate($()));",
   "    var gdx = e.x - c0.x; var gdy = e.y - c0.y; var gd = Math.sqrt(gdx * gdx + gdy * gdy);",
   "    var gT = gd > 0 ? Math.min(GLIDE_MAX, GLIDE_MIN + gd * GLIDE_PER_PX) : 0; var gu = gT > 0 ? 0 : 1; var gstop = ''; var g0 = PI.systemUptime;",
@@ -533,8 +605,10 @@ export const POST_SCRIPT = [
   "      gstop = halt(); if (gstop) { break; }",
   "      pause(GLIDE_TICK);",
   "      gu = Math.min(1, (PI.systemUptime - g0) * 1000 / gT); var gs = 1 - (1 - gu) * (1 - gu) * (1 - gu);",
+  "      if (!samePoint(e)) { pointStop(); break; }",
   "      post($.CGEventCreateMouseEvent($(), 5, {x: c0.x + gdx * gs, y: c0.y + gdy * gs}, 0));",
   "    }",
+  "    if (STOP) break;",
   "    if (!gstop) { gstop = halt(); }",
   // 빈 연습만: 실행부가 **실제로 쓴** 거리·정한 목표 시간(T)·걸린 시간(같은 단조시계) — 회귀가 다른 실행 간 시간 차에 기대지 않게.
   "    if (DRY) { emit({glide: {d: gd, T: gT, ms: Math.round((PI.systemUptime - g0) * 1000)}}); }",
@@ -548,7 +622,7 @@ export const POST_SCRIPT = [
   "    if (f !== e.front) { STOP = {stopped: CUR, why: 'front-changed', saw: f}; break; }",
   "    continue;",
   "  }",
-  "  if (e.t === 'mousemove') { post($.CGEventCreateMouseEvent($(), 5, {x:e.x, y:e.y}, 0)); }",
+  "  if (e.t === 'mousemove') { if (!samePoint(e)) { pointStop(); break; } post($.CGEventCreateMouseEvent($(), 5, {x:e.x, y:e.y}, 0)); }",
   "  else if (e.t === 'mousedown' || e.t === 'mouseup') {",
   "    var b = BTN[e.button];",
   // ★좌표가 없으면 **지금 커서 자리**에서 뗀다 — 정리(releasePlan)가 그 경우다. 여기서
@@ -559,7 +633,8 @@ export const POST_SCRIPT = [
   // 더블클릭은 **클릭 카운트**로 전해야 한다 — 같은 자리 두 번이 자동으로 더블이 아니다.
   "    $.CGEventSetIntegerValueField(me, 1 /* kCGMouseEventClickState */, e.count || 1);",
   "    $.CGEventSetFlags(me, flags());",
-  "    post(me);",
+  "    if ((e.t === 'mousedown' || e.x !== undefined) && !samePoint(e)) { pointStop(); break; }",
+  "    post(me); pressed = e.t === 'mousedown' ? e.button : null;",
   "  }",
   // ★**누른 채 이동은 별도 타입**이다(LeftMouseDragged=6 · Right=7 · Other=27). 누른 채
   //  `mouseMoved` 를 쏘면 앱이 드래그로 안 읽어서 **창이 안 끌린다.**
@@ -567,10 +642,12 @@ export const POST_SCRIPT = [
   "    var db = BTN[e.button];",
   "    var de = $.CGEventCreateMouseEvent($(), db.drag, {x:e.x, y:e.y}, db.b);",
   "    $.CGEventSetFlags(de, flags());",
+  "    if (!samePoint(e)) { pointStop(); break; }",
   "    post(de);",
   "  }",
   "  else if (e.t === 'scroll') {",
   "    var se = $.CGEventCreateScrollWheelEvent($(), 0 /* pixel */, 2, e.dy, e.dx);",
+  "    if (!samePoint(e)) { pointStop(); break; }",
   "    post(se);",
   "  }",
   "  else if (e.t === 'unicode') { uni(e.text); }",
@@ -584,7 +661,8 @@ export const POST_SCRIPT = [
   // 앱이 이벤트를 소화할 **최소** 틈 — 너무 빠르면 흘린다. ★누른 뒤엔 `CLICK_HOLD`(표시 도우미가 «눌림» 을 보고 고리를 번쩍인다 — ⑤ r4).
   "  pause(e.t === 'mousedown' ? CLICK_HOLD : 0.012);",
   "}",
-  "if (STOP) { emit(STOP); }",
+  // 대상 불명과 사람 사용은 동시에 성립한다. 중단 상태와 양보 근거를 한 줄로 보낸다.
+  "if (STOP) { if (STOP.why === 'target-unknown' && YON && (HU || human())) { STOP.busy = BUSY = 1; } emit(STOP); }",
   // ★열 끝도 안전 지점이다(§9-2) — 멈춤 없이 끝났는데 끝 무렵 사람 입력을 봤으면 알린다(단계 상태는 그대로 «완료»). 부모가 사후 촬영 전에 기다린다.
   "else if (YON && (HU || human())) { BUSY = 1; emit({busy: 1}); }",
   "JSON.stringify({items: evs.length, fired: FIRED, tried: TRIED, uni: UNI, stopped: STOP, busy: BUSY, ms: Math.round((PI.systemUptime - T0) * 1000)})",
@@ -597,7 +675,7 @@ export const post = async (
    * `stopFile` = 사람의 중지(단추·중지 조합)의 멈춤 요청 파일(있으면 실행부가 단계 경계·`wait` 도중에 본다) ·
    * `dry` = 빈 연습(입력·클립보드 0) — `dryPost`·`selfCheck` 가 **이 함수를 지나** env 전달까지 같이 검사되게 한다.
    */
-  opts?: { stopFile?: string; dry?: boolean; yield?: YieldOpt; dryLastInput?: string },
+  opts?: { macScene?: MacScene; indicatorPid?: number; stopFile?: string; dry?: boolean; yield?: YieldOpt; dryLastInput?: string },
 ): Promise<
   | {
       ok: true;
@@ -620,6 +698,7 @@ export const post = async (
   //  ★`TIGUCLAW_STOP_FILE` 도 **명시적으로** 넣는다(없으면 빈 문자열) — 같은 이유다.
   // ★양보 판정 두 변수도 **언제나 명시**한다(2026-11-30 §9-6) — 본 입력의 `yield` 가 있을 때만 값, 빈 연습 시험 입력은 빈 연습이고 시험이 줄 때만. 그 밖은 빈 값(끔).
   const r = await jxa(POST_SCRIPT, {
+    TIGUCLAW_POINT: JSON.stringify({ scene: opts?.macScene, pid: opts?.indicatorPid }),
     TIGUCLAW_EVENTS: JSON.stringify(events),
     TIGUCLAW_DRY: opts?.dry === true ? "1" : "0",
     TIGUCLAW_STOP_FILE: opts?.stopFile ?? "",
@@ -914,6 +993,7 @@ export const INDICATOR_SCRIPT = [
   "  label.setFrameOrigin($.NSMakePoint(12, 5)); tag.contentView.addSubview(label);",
   // 글자 위를 덮는 투명 단추 뷰 — 맨 위 형제라 클릭이 글자칸이 아니라 여기로 온다.
   "  var stopView = $.TiguclawStopView.alloc.initWithFrame($.NSMakeRect(0, 0, lw, lh)); tag.contentView.addSubview(stopView);",
+  "  tag.setLevel(1001);",
   "  tag.setIgnoresMouseEvents(false);",
   // 바깥 그림자(2026-11-30 · `SHADE_JS`) — **클릭 통과 창**(`panel` 기본)을 단추 창보다 **먼저** 앞으로 → 단추 창이 그 위. 단추 창 크기·클릭 영역·`pillRect` 는 그대로다.
   //  단추가 옮겨지거나(비킴) 폭이 바뀌면(대기 문구) `placeShade` 로 따라간다 — 고리는 크기가 바뀔 때만 새로 깐다. 실패하면 그림자만 없다(단추는 그대로).

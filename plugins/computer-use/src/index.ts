@@ -317,6 +317,7 @@ const captureScene = async (
    */
   opts?: {
     afterAction?: boolean;
+    source?: import("./observe.js").MacScene;
     /**
      * **찍기 직전의 마지막 확인** (2026-11-30, 양보 구현 R1) — 실제 촬영(`backend.capture`)을 시작하는 바로 앞에서 부른다. 글을 돌려주면 찍지 않고
      * 그 글만 돌려준다(양보 대기 뒤 재관찰: 그 사이 중지·취소가 왔으면 사람이 쓰는 화면을 찍지 않는다).
@@ -344,6 +345,7 @@ const captureScene = async (
   //  ★재는 것이 플랫폼마다 다르다: mac 은 **화면 기록 권한**, Windows 는 **데스크톱
   //   세션과 DPI 선언**이다(win.ts 머리말). 둘 다 «먼저 비차단으로 확인하고, 아니면
   //   무엇을 바꿔야 하는지 말하고 끝낸다» 는 같은 모양이다.
+  const generation = w.desktop.frames;
   const backend = w.observe;
   if (backend === null) return textOnly("이 플랫폼에서는 화면 관측을 지원하지 않습니다.");
   // ★막을 사유가 이미 있으면 **탐침부터** 하지 않는다 — 탐침도 화면을 1×1 로 읽는다(맥 `screencapture -R0,0,1,1` · Windows `CopyFromScreen`, 양보 구현 R2).
@@ -357,6 +359,8 @@ const captureScene = async (
   }
 
   // ★탐침이 화면 배치를 준 **뒤에** 대상을 확정한다 — `region` 을 넓히려면 배치가 필요하다.
+  if (opts?.source && (!probe.ok || JSON.stringify(opts.source.layout) !== JSON.stringify(probe.screens)))
+    return textOnly("화면 배치가 바뀌었습니다. look으로 원하는 화면을 다시 관측하세요.");
   if (opts?.afterAction === true && probe.ok) target = afterActionTarget(target, probe.screens);
 
   const dir = host?.dataDir ?? path.join(process.cwd(), ".screen-frames");
@@ -408,7 +412,7 @@ const captureScene = async (
   const veto = opts?.beforeCapture?.() ?? null;
   if (veto !== null) return { ...textOnly(veto), vetoed: true };
   const [shot, front] = await Promise.all([
-    backend.capture(okTarget.target, outPath),
+    backend.capture(okTarget.target, outPath, probe.ok ? probe.screens : undefined, w.indicator?.current?.pid),
     ctlForFront === null ? Promise.resolve(null) : ctlForFront.frontWindow(),
   ]);
   if (!shot.ok) {
@@ -423,6 +427,7 @@ const captureScene = async (
   //  등록하지 않는다: 좌표를 지어내느니 «그 화면을 모른다» 가 낫다.
   // ★**찍은 그 화면**의 기하를 쓴다 — `screens[0]` 을 무조건 쓰면 보조 화면 좌표가
   //  조용히 주 화면으로 풀린다(2026-09-18, 회사돌쇠 4차).
+  if (generation !== w.desktop.frames) return textOnly("촬영 중 조작이 끝나 이전 그림을 폐기했습니다. look으로 다시 관측하세요.");
   const previousFrame = w.desktop.frames.get(owner)?.[0];
   const screen = probe.ok ? screenForTarget(okTarget.target, probe.screens) : null;
   if (screen !== null && shot.deliveredPx !== null) {
@@ -432,6 +437,7 @@ const captureScene = async (
         id: frameId,
         atMs: at.getTime(),
         owner,
+        ...(shot.macScene ? { macScene: shot.macScene } : {}),
         geometry: frameGeometry(okTarget.target, screen, shot.deliveredPx),
         // ★**무엇을 보고 한 행동인가** — 사후 관측이 **같은 화면**을 다시 본다(2026-09-19).
         target: okTarget.target,
@@ -491,6 +497,8 @@ const captureScene = async (
       savedNote = "\n저장본 재열람 참조를 만들지 못했습니다. 이 그림의 재열람은 보장되지 않습니다.";
     }
   }
+  // 그림 읽기·저장본 봉인을 기다리는 사이에도 행동이 끝날 수 있다.
+  if (generation !== w.desktop.frames) return textOnly("촬영 중 조작이 끝나 이전 그림을 폐기했습니다. look으로 다시 관측하세요.");
   let repetition = "";
   const frame = w.desktop.frames.get(owner)?.find(f => f.id === frameId);
   if (frame !== undefined) {
@@ -679,7 +687,7 @@ const makeTool = (w: Wiring, host?: PluginHost) =>
               {
                 type: "text" as const,
                 text:
-                  `${frameRejection(fc.why, { gaveUsableId: true })}\n\n★**방금 새로 찍었습니다** — ` +
+                  `${frameRejection(fc.why, { gaveUsableId: true })}\n\n★**방금 새로 찍었습니다** — ${args.display === undefined ? "주 화면" : String(args.display) + "번 화면"}입니다. ` +
                   nextAfterCapture(again.frameId, again.content.some((c) => c.type === "image")),
               },
               ...again.content,
@@ -699,7 +707,7 @@ const makeTool = (w: Wiring, host?: PluginHost) =>
               "보조 모니터를 보고 있어도 그 그림의 왼쪽 위가 (0,0) 입니다.",
           );
         }
-        target = { kind: "region", ...rect };
+        return captureScene(w, { kind: "region", ...rect }, host, { source: fc.frame.macScene });
       } else {
         target =
           args.display !== undefined
@@ -795,6 +803,8 @@ const reportSteps = (describes: readonly string[], oc: StepsOutcome): string => 
         : stopped.why === "user-active"
         ? // 양보(2026-11-30 §3-1) — 그 뒤 기다림의 결과는 `yieldSummary` 가 붙인다.
           `★**${String(stopped.i + 1)}번째부터 입력을 보내지 않았습니다 — 사람이 키보드·마우스를 쓰기 시작해 양보했습니다.**`
+        : stopped.why === "target-unknown"
+        ? `${stopped.i + 1}번째에서 화면 배치나 대상 창을 확인할 수 없어 중단했습니다. 일부 입력은 이미 전달됐을 수 있습니다. look으로 다시 관측하세요.`
         : stopped.why === "front-unknown"
         ? `★**${String(stopped.i + 1)}번째 직전에 멈췄습니다 — 전면 창을 읽을 수 없었습니다.** ` +
           "모르는 상태에서는 누르지 않습니다."
@@ -1285,6 +1295,7 @@ const runStepsIn = async (
   //   묻는다」의 그 기준이다. 조용히 덮어쓰는 것(종전)만은 안 된다.
   let report: string;
   // ★사후 관측 대상 — **행동의 근거가 된 프레임**에서 온다(못 받으면 주 화면).
+  let source: import("./observe.js").MacScene | undefined;
   let sceneTarget: CaptureTarget = { kind: "screen" };
   // ★**쐈나, 쐈는지 모르나** — 프레임을 버릴지 가를 유일한 기준이다(계약: 화면이 안 바뀌었으면
   //  프레임은 여전히 유효하다). 발사 **직전**에 세운다.
@@ -1320,7 +1331,7 @@ const runStepsIn = async (
       // ★첫 입력 전 양보(§8-3) — 잔여 해제(위) 뒤, 프레임 검사·계획보다 **먼저** 기다린다: 프레임 거절의 자동 촬영이 사람이 쓰는 화면을 찍지 않게.
       //  끝나면 이 열은 보내지 않는다(사람이 쓴 뒤 — §8-2). 재관찰 대상은 원 프레임(못 찾으면 주 화면 + 그 이유).
       const fc0 = frameCheck(w.desktop.frames.get(owner), frameId, owner);
-      if (fc0.ok) sceneTarget = fc0.frame.target;
+      if (fc0.ok) { sceneTarget = fc0.frame.target; source = fc0.frame.macScene; }
       host?.log(`조작 양보 — 첫 입력 전 사람 사용(유휴 ${idle === null ? "모름" : `${idle.toFixed(1)}초`})`);
       yieldDone = await yieldWait(w, host, entry, call, restoreStop, signal);
       endYieldDisplay();
@@ -1344,7 +1355,7 @@ const runStepsIn = async (
           {
             type: "text" as const,
             text:
-              `${frameRejection(fc.why, { gaveUsableId: true })}\n\n★**방금 새로 찍었습니다** — ` +
+              `${frameRejection(fc.why, { gaveUsableId: true })}\n\n★**방금 새로 찍었습니다** — 주 화면입니다. ` +
               nextAfterCapture(again.frameId, again.content.some((c) => c.type === "image")),
           },
           ...again.content,
@@ -1352,6 +1363,7 @@ const runStepsIn = async (
       };
     }
     sceneTarget = fc.frame.target;
+    source = fc.frame.macScene;
     // ★플랫폼을 준다 — 없는 키를 **쏘기 전에** 거른다(실행부가 열 한가운데서 던지면 늦다).
     const p = planSteps(steps, fc.frame, w.platform);
     if (!p.ok) {
@@ -1397,7 +1409,7 @@ const runStepsIn = async (
     let sent: Awaited<ReturnType<ControlBackend["post"]>>;
     try {
       // 멈춤 요청 파일은 **본 입력에만** — 해제 post 는 멈추면 안 된다.
-      sent = await ctl.post(p.events, signal, { ...(call.file !== undefined ? { stopFile: call.file } : {}), yield: yieldOpt });
+      sent = await ctl.post(p.events, signal, { ...(source ? { macScene: source, indicatorPid: w.indicator?.current?.pid } : {}), ...(call.file !== undefined ? { stopFile: call.file } : {}), yield: yieldOpt });
     } catch (e) {
       postThrew = true;
       // 실행부의 예상 밖 거부도 정리와 현재 결과를 건너뛰지 않는다. 진행은 알 수 없다.
@@ -1496,7 +1508,8 @@ const runStepsIn = async (
     //  사람의 중지가 겹쳤으면 중지가 이기고(기다리지 않는다), 놓지 못했으면 눌린 채 기다리지 않는다(위 경고로 끝).
     // ★사람 입력의 증거(실행부 줄)와 대기 조건을 가른다(양보 구현 R2) — 증거는 실행부가 실패로 끝나도 남는다(줄을 낸 뒤 취소·판독 실패).
     //  기다리는 것은 정상 종료 + 중지 없음 + 놓기 성공일 때뿐이고, 증거가 있는데 못 기다리면 **사후 화면을 찍지 않는다** — 사람이 쓰는 화면이다.
-    const yieldFrom = oc.stoppedAt?.why === "user-active" ? "mid" : oc.busyAfter === true ? "end" : null;
+    const yieldFrom = oc.stoppedAt?.why === "user-active" || oc.busyAfter === true
+      ? (oc.stoppedAt ? "mid" : "end") : null;
     if (yieldFrom !== null && (!sent.ok || call.requested || releaseFailure !== "")) humanSeenNoWait = true;
     if (yieldFrom !== null && sent.ok && !call.requested) {
       if (releaseFailure !== "") report += "\n\n사람이 쓰기 시작한 것을 봤지만 눌린 입력을 놓지 못해 기다리지 않았습니다(사후 화면은 찍지 않았습니다).";
@@ -1546,7 +1559,7 @@ const runStepsIn = async (
   try {
     // ★★**행동한 그 화면**을 다시 본다 — `{kind:"screen"}` 고정이 아니다(2026-09-19).
     //  보조 모니터 위에서 행동하고 주 모니터를 돌려주면 모델이 **다른 화면으로 판정**한다.
-    const scene = await captureScene(w, sceneTarget, host, { afterAction: true, ...(beforeCapture === undefined ? {} : { beforeCapture }) });
+    const scene = await captureScene(w, sceneTarget, host, { afterAction: true, source, ...(beforeCapture === undefined ? {} : { beforeCapture }) });
     if (scene.vetoed === true) return textOnly(`${report}\n\n${scene.content.map((c) => (c.type === "text" ? c.text : "")).join("")}`);
     // ★**그림이 아니라 «쓸 수 있는 새 id 를 냈나»로 정한다** (2026-09-21 적대 검토 P1·P2).
     //  둘은 갈린다 — 상한 초과는 «그림 없는데 id 유효», 기하 실패는 «그림 있는데 id 없음».

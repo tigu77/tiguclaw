@@ -6,7 +6,7 @@
  *  서로 옮기면서 옛 판 소비자가 읽는 도중 A 를 옮기고 B 를 공개해 A 2회·B 0회가 났다(`evidence/c6-old-consumer.log` overlap).
  *
  * 무엇을 재나(전부 **실행**한다):
- *  ① 실행권 문(`bin/daemon.mjs` `runUpdateCommand`) — 실제 `net`(격리 TMP 의 POSIX 소켓 = Windows 명명 파이프 대역): env 를 읽고 지움 ·
+ *  ① 실행권 문(`bin/daemon.mjs` `runUpdateCommand`) — 실제 `net`(POSIX 호스트: 격리 TMP 의 소켓 = Windows 명명 파이프 대역 · Windows 호스트: 실제 명명 파이프): env 를 읽고 지움 ·
  *     실행 파이프 쥠/거절 · 인계 중 터미널 물러남 · 위임 자식의 보고와 `ok`/끊김 · `listen` 오류의 복구 예외(터미널 + 연결 거부만) · 옛 판 부모 자식의 슬롯 대기·세션 키 버림.
  *  ② 데몬(`runSelfUpdate` Windows 위임 갈래)과 ① 을 한 실행으로(자식 프로세스 — `_update-run-exclusive-child.ts`): 실제 git 저장소에서 acquired/refused/기한/늦은 자식/
  *     다른 실행/남은 기록/최신/인계 창 터미널/토큰.
@@ -46,7 +46,9 @@ export const check: RegressionCheck = {
     };
     const root = mkdtempSync(path.join(os.tmpdir(), "upd-excl-"));
     let n = 0;
-    const sock = (tag: string) => path.join(root, `${tag}-${++n}.sock`);
+    // 실행·인계 이름 — POSIX 호스트는 격리 TMP 의 소켓 경로(명명 파이프 대역), Windows 호스트는 **실제 명명 파이프**다. Windows 에서 파일 경로에 `listen` 하면
+    //  EACCES 로 이 검사 전체가 첫 단언 전에 던졌다(2026-12-17 Windows Sandbox 실측 — 단언 집계 0건).
+    const sock = (tag: string) => (process.platform === "win32" ? `\\\\.\\pipe\\tgx-${process.pid}-${tag}-${++n}` : path.join(root, `${tag}-${++n}.sock`));
     const servers: net.Server[] = [];
     const hold = (p: string, onConn?: (s: net.Socket) => void) =>
       new Promise<net.Server>((res, rej) => { const s = net.createServer((c) => { c.on("error", () => undefined); onConn?.(c); }); s.once("error", rej); s.listen(p, () => { servers.push(s); res(s); }); });
@@ -292,9 +294,14 @@ export const check: RegressionCheck = {
       out.push(assert("★거절 보고가 마감 뒤에 처리됨(루프 지연 — 타이머보다 먼저) → 마감 뒤 관측은 인정하지 않는다: 기록 그대로 · unconfirmed · 부팅이 요청 채널·대상·세션으로 1 · 자식 실행 0",
         rlp?.status === "unconfirmed" && refusalCount(rlp) === 1 && (rlp?.deliveredFull ?? []).filter((v: string) => v === NS_FULL).length === 1 && oneRefusal("refused-late-processed") && rlp?.wire?.okWrites === 0 && rlp?.sinceSpawn >= 850, JSON.stringify(rlp)));
       out.push(assert("★같은 순서(반례 net)에서 거절은 데몬이 기록을 선점해 알린다 — `ok` 를 쓰지 않는다", ru?.status === "busy" && claimedRefusal(ru), JSON.stringify(ru?.wire)));
-      const rcf = by("refused-claim-fails");
-      out.push(assert("★있는 기록의 선점 실패(실제 rename EACCES) → unconfirmed(확정 거절 아님) · 기록 그대로 → 부팅이 그 요청 좌표로 1 · 실행 0",
-        rcf?.status === "unconfirmed" && refusalCount(rcf) === 1 && (rcf?.deliveredFull ?? []).filter((v: string) => v === NS_FULL).length === 1 && oneRefusal("refused-claim-fails") && rcf?.wire?.okWrites === 0, JSON.stringify(rcf)));
+      const rcf = by("refused-claim-fails"), rcfFx = by("refused-claim-fails:fixture");
+      // 픽스처가 이 호스트에서 성립했나 — 막은 직후 자식이 같은 rename 을 직접 해 본 결과(막혔으면 오류 코드, 안 막혔으면 "renamed"). 제품 판정 실패와 가른다.
+      out.push(assert("선점 실패 픽스처 성립 — 거절 기록 1개의 실제 rename 이 이 호스트에서 실패한다(POSIX: 홈 쓰기 권한 회수 · Windows: 공유 금지 핸들)",
+        rcfFx?.records?.length === 1 && Array.isArray(rcfFx?.tried) && rcfFx.tried.length === 1 && rcfFx.tried[0] !== "renamed" && rcfFx?.how === (process.platform === "win32" ? "exclusive-handle" : "chmod-0555"), JSON.stringify(rcfFx)));
+      out.push(assert("★있는 기록의 선점 실패(실제 rename 실패 — POSIX EACCES · Windows 공유 위반) → unconfirmed(확정 거절 아님) · 기록 그대로 → 부팅이 그 요청 좌표로 1 · 실행 0",
+        rcf?.status === "unconfirmed" && refusalCount(rcf) === 1 && (rcf?.deliveredFull ?? []).filter((v: string) => v === NS_FULL).length === 1 && oneRefusal("refused-claim-fails") && rcf?.wire?.okWrites === 0 &&
+        // 마감 초과로 난 unconfirmed 가 아니다 — 막아 둔 바로 그 기록 이름의 거절 보고가 왔고 응답이 인계 마감(1500ms) 안에 났다: 남는 갈래는 선점(rename) 실패뿐이다.
+        JSON.parse(rcf?.wire?.reports?.[0] ?? "null")?.record === rcfFx?.records?.[0] && typeof rcf?.sinceSpawn === "number" && rcf.sinceSpawn < 1500, JSON.stringify(rcf)));
       const rm = by("refused-missing"), rb = by("refused-bad-name"), rbw = by("refused-bad-name:wire"), rn = by("refused-null"), rnf = by("refused-no-field");
       out.push(assert("★저장 실패 부류(상태만): 없는 이름 → unconfirmed · 형식 밖 이름 → unconfirmed·홈 밖 파일 그대로·선점본 0 · null → busy(child) · `record` 필드 없음(모르는 보고) → unconfirmed · 넷 다 `ok` 0",
         rm?.status === "unconfirmed" && rb?.status === "unconfirmed" && rbw?.escapeKept === true && !(rb?.failedLeft ?? []).some((n: string) => n.includes(".claim-")) && rn?.status === "busy" && rn?.reason === "child" && rnf?.status === "unconfirmed" &&

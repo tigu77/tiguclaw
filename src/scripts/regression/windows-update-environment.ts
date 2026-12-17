@@ -231,6 +231,7 @@ export const check: RegressionCheck = { guards: "Windows 업데이트 후 별도
       };
       const otherLinks = () => { if (opts.otherPublishesBeforeFallback !== undefined && !fs.existsSync(marker) && !calls.includes("OTHER-LINKED")) { fs.writeFileSync(marker, opts.otherPublishesBeforeFallback); calls.push("OTHER-LINKED"); } };
       // 진짜 fs 위에 실패만 골라 넣는다 — 무엇을 옮기고 지웠는지 기록한다.
+      const posixRenameStandIn = process.platform === "win32" && (opts.platform ?? "win32") !== "win32";
       const renameW = (a: string, b: string) => {
         // 생산자가 옛 실패를 읽은 뒤 옮기기 직전에 부팅 소비자가 먼저 선점했다 — 실제 ENOENT(code 포함)로 흉내.
         if (opts.claimBeforeUnsent === true && a.endsWith(".update-failed") && b.includes(".unsent-")) { fs.renameSync(a, `${a}.claim-sim`); calls.push("CLAIMED-BY-CONSUMER"); throw Object.assign(new Error("ENOENT: no such file or directory, rename"), { code: "ENOENT" }); }
@@ -238,6 +239,14 @@ export const check: RegressionCheck = { guards: "Windows 업데이트 후 별도
         // 완성본을 고정 경로로 옮기는(link 불가 폴백) 순간 공개 잠금이 있었나 — 잠금 밖 rename 공개는 I3-1 의 덮어쓰기다.
         if (a.includes(".update-failed.next-") && b.endsWith(".update-failed")) { otherLinks(); calls.push(`PUBLISH-BY-RENAME:${fs.existsSync(publishLock) ? "locked" : "UNLOCKED"}`); }
         if (a.endsWith(".d") && b.includes(".update-failed.unsent-")) precreateAside(b, true);
+        // POSIX rename(2) 의 «대체 거부» — 디렉터리를 이미 있는 이름으로 옮기면 대상이 파일일 때 ENOTDIR, 비지 않은 디렉터리일 때 ENOTEMPTY 다. 제품의 디렉터리 기록
+        //  갈래(`putAside`)는 이 뜻에 기대고 POSIX 에서만 닿는다. Windows 호스트의 실제 rename 은 디렉터리로 파일을 대체하고(2026-12-17 Windows Sandbox 실측) 비지 않은
+        //  디렉터리엔 EPERM 을 내므로, **POSIX 플랫폼을 흉내 내는 실행을 Windows 호스트에서 돌릴 때만** 그 뜻을 대역으로 넣는다(`calls` 에 `POSIX-RENAME-STANDIN:` 로 남는다).
+        //  POSIX 호스트에서는 아래 실제 rename 이 그 뜻 그대로다(실측).
+        if (posixRenameStandIn && fs.existsSync(b) && fs.statSync(a).isDirectory()) {
+          const code = !fs.statSync(b).isDirectory() ? "ENOTDIR" : fs.readdirSync(b).length > 0 ? "ENOTEMPTY" : undefined;
+          if (code !== undefined) { calls.push(`POSIX-RENAME-STANDIN:${code}`); throw Object.assign(new Error(`${code}: rename '${short(a)}' -> '${short(b)}' (POSIX rename stand-in on a Windows host)`), { code }); }
+        }
         fs.renameSync(a, b); calls.push(`MV:${short(a)}>${short(b)}`);
         observeAside(b);
       };
@@ -579,9 +588,10 @@ export const check: RegressionCheck = { guards: "Windows 업데이트 후 별도
       }
       return "잠금 무시 · link 홈=link · 불가 홈=비대체 이동";
     });
-    test("★옆 보존 자리도 대체하지 않는다 — 계산한 .unsent-* 이름이 이미 있으면 그 원문은 그대로, 다른 이름으로(link 홈·Windows link 불가·POSIX 디렉터리 기록)", () => {
-      const pre = JSON.stringify({ stage: "build", outcome: "rolled-back", attempt: "earlier" });
-      for (const [label, o] of [["link", {}], ["win link 불가", { linkFail: true }], ["darwin 디렉터리", { linkFail: true, platform: "darwin" as const }]] as const) {
+    // 갈래마다 따로 센다 — 한 갈래가 던져도 뒤 갈래와 «후보 셋이 모두 차 있다» 가 가려지지 않는다(2026-12-17 Windows Sandbox: darwin 갈래의 예외가 뒤 단언을 가렸다).
+    const pre = JSON.stringify({ stage: "build", outcome: "rolled-back", attempt: "earlier" });
+    for (const [label, o] of [["link", {}], ["win link 불가", { linkFail: true }], ["darwin 디렉터리", { linkFail: true, platform: "darwin" as const }]] as const) {
+      test(`★옆 보존 자리도 대체하지 않는다(${label}) — 계산한 .unsent-* 이름이 이미 있으면 그 원문은 그대로, 다른 이름으로`, () => {
         const r = simulate("npm-fail", { notify: true, preFailed: pre, precreateUnsent: "first", ...o } as SimOpts);
         const first = r.calls.find((x) => x.startsWith("PRECREATED-UNSENT:"))?.slice("PRECREATED-UNSENT:".length);
         assert(first !== undefined, `${label}: 충돌 fixture 가 안 걸렸다 ${r.calls.join(" | ")}`);
@@ -594,8 +604,13 @@ export const check: RegressionCheck = { guards: "Windows 업데이트 후 별도
         const oursPath = path.join(r.home, ours[0]!);
         const oursRec = JSON.parse(fs.statSync(oursPath).isDirectory() ? fs.readFileSync(path.join(oursPath, "record.json"), "utf8") : fs.readFileSync(oursPath, "utf8"));
         assert(oursRec.outcome === "rolled-back" && oursRec.attempt !== "earlier", `${label}: ${JSON.stringify(oursRec)}`);
-      }
-      // 이름 후보 셋이 모두 차 있다 — 그 셋은 그대로, 이번 것은 임시본 그대로(쓸기 대상 아님) · 경로 로그.
+        // 디렉터리 기록 갈래의 «이미 있는 파일 이름으로는 옮기지 않는다» 가 무엇으로 재졌나 — POSIX 호스트: 실제 rename(대역 0) · Windows 호스트: 위 대역이 정확히 한 번(ENOTDIR).
+        const standIn = r.calls.filter((x) => x.startsWith("POSIX-RENAME-STANDIN:"));
+        assert.deepEqual(standIn, "platform" in o && process.platform === "win32" ? ["POSIX-RENAME-STANDIN:ENOTDIR"] : [], `${label}: ${r.calls.join(" | ")}`);
+        return "platform" in o ? `ours aside under another name · POSIX rename = ${process.platform === "win32" ? "대역(Windows 호스트)" : "실측(POSIX 호스트)"}` : "ours aside under another name";
+      });
+    }
+    test("★옆 보존 이름 후보 셋이 모두 차 있다 — 그 셋은 그대로, 이번 것은 임시본 그대로(쓸기 대상 아님) · 경로 로그", () => {
       const all = simulate("npm-fail", { notify: true, preFailed: pre, precreateUnsent: "all" });
       for (const n of fs.readdirSync(all.home).filter((x) => x.startsWith(".update-failed.unsent-"))) assert.equal(fs.readFileSync(path.join(all.home, n), "utf8"), `preserved-${n}`, n);
       const staged = fs.readdirSync(all.home).filter((n) => n.startsWith(".update-failed.next-"));

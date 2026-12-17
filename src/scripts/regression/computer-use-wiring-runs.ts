@@ -264,6 +264,56 @@ export const check: RegressionCheck = {
     };
 
     // ── ① 정상 실행 — 순서와 **사후 장면** ────────────────────────────────────
+    // 등록은 성공했지만 비동기 그림 읽기 중 다른 행동이 세대를 교체한다.
+    {
+      const desktop = newDesktop();
+      const frames = desktop['frames'] as Map<string, unknown>;
+      const stubs = makeStubs({ posts: [], captures: [], order: [] }, desktop);
+      frames.set = (key, value) => {
+        Map.prototype.set.call(frames, key, value);
+        queueMicrotask(() => { desktop['frames'] = new Map(); });
+        return frames;
+      };
+      const look = createTools({ platform:'darwin', desktop, ...stubs }, host).find(t => t.name === 'look')!;
+      const stale = await look.handler({}, extra);
+      out.push(assert('등록 뒤 세대 변경: 그림·id 없이 폐기', frames.size === 1 && !frameIdOf(stale) &&
+        stale.content.every(c => c['type'] === 'text') && JSON.stringify(stale).includes('폐기'), frames.size));
+    }
+    // 늦은 관측: 촬영은 시작했지만 조작과 사후 관측이 끝난 뒤에야 반환된다.
+    {
+      const desktop = newDesktop();
+      const log: Log = { posts: [], captures: [], order: [] };
+      const stubs = makeStubs(log, desktop);
+      const capture = stubs.observe['capture'] as (...a: unknown[]) => Promise<Rec>;
+      let resume!: () => void, ready!: () => void;
+      const gate = new Promise<void>(r => { resume = r; });
+      const started = new Promise<void>(r => { ready = r; });
+      let count = 0;
+      stubs.observe['capture'] = async (...args: unknown[]) => {
+        const shot = await capture(...args);
+        if (++count === 2) { ready(); await gate; }
+        return shot;
+      };
+      const tools = createTools({ platform:'darwin', desktop, ...stubs }, host);
+      const look = tools.find(t => t.name === 'look')!;
+      const act = tools.find(t => t.name === 'do')!;
+      const fid = frameIdOf(await look.handler({}, extra));
+      const late = look.handler({}, extra);
+      await started;
+      const steps = [{ t:'click', x:5, y:5 }];
+      const after = frameIdOf(await act.handler({ frameId:fid, steps }, extra));
+      resume();
+      const old = await late;
+      const ids = (desktop['frames'] as Map<string, {id:string}[]>).get('t1')?.map(f=>f.id);
+      out.push(assert('늦은 촬영은 id 미발급·재등록 불가', !!after && ids?.length===1 && ids[0]===after && !frameIdOf(old), ids));
+      for (const display of [2, undefined]) {
+        const again = await look.handler({frameId:fid, display, region:{x:1,y:1,width:10,height:10}}, extra);
+        const target = log.captures.at(-1)?.target;
+        out.push(assert(`무효 look ${display}: 안내와 실제 화면`, JSON.stringify(again).includes(display?'2번 화면':'주 화면') && (display?target?.['index']===2:target?.['kind']==='screen'), target));
+      }
+      const stale = await act.handler({frameId:fid,steps},extra);
+      out.push(assert('무효 do: 주 화면 안내·추가 전송 없음', JSON.stringify(stale).includes('주 화면') && log.captures.at(-1)?.target['kind']==='screen' && log.posts.length===1,log.posts.length));
+    }
     {
       const a = arena();
       const l = await a.look.handler({}, extra);
@@ -1438,6 +1488,106 @@ export const check: RegressionCheck = {
       const exports: Rec = {};
       // `./indicator.js` — 표시 도우미 감시기(2026-11-24 ⑤ Windows 확대로 mac·win 둘 다 import). 이 검사는 발사 배선만 보므로 빈 자리로 둔다.
       runInNewContext(js, { exports, require: (id: string) => id === "node:child_process" ? { execFile: mockExec } : id === "./control.js" ? { postTimeoutMs: () => 8000, keyDryEvents: () => [], yieldEnv: () => "" } : id === "./observe.js" ? {} : id === "./indicator.js" ? { watchIndicatorChild: () => ({ stop: () => {} }), GLOW, SHADE } : req(id), process, Buffer, console, setTimeout, clearTimeout });
+      if (platform === 'mac') {
+        // 제품 capture/post의 JXA를 같은 합성 WindowServer에 연결한다. OS 실행기는 없다.
+        const observe = await loadPluginModule<Rec>('../../../plugins/computer-use/src/observe.ts');
+        const ctrl = await loadPluginModule<Rec>('../../../plugins/computer-use/src/control.ts');
+        const run = async (fault:string, display=2) => {
+          const records: number[][] = [];
+          const ids:number[] = [];
+          const layout = [{id:71,x:0,y:0,w:100,h:100,scale:1,rotation:0},{id:45,x:-100,y:-20,w:100,h:100,scale:2,rotation:0}];
+          let waitedAt = -1, humanAt = 0, waitClock = 0;
+          const busyDrag = fault === 'drag-busy';
+          let size=0, queries=0, clock=0, cursor={x:0,y:0}, changed=false, hits=0, capture=false;
+          const noop = () => {};
+          const windowAt = (x:number) => x<0 ? 22 : 11;
+          const execute = (script:string, env:Record<string,string>) => {
+            let stdout='';
+            capture = !!env['TIGUCLAW_CAPTURE'];
+            const $ = Object.assign((s:string)=>({dataUsingEncoding:()=>s}), {
+              NSProcessInfo:{processInfo:{environment:{objectForKey:(key:string)=>({js:env[key],isNil:()=>!env[key]})},get systemUptime(){return clock+=0.1;}}},
+              NSWorkspace:{},NSFileManager:{},NSDate:{date:{get timeIntervalSince1970(){return humanAt || 1;}}},
+              NSFileHandle:{fileHandleWithStandardOutput:{writeData:(s:string)=>{stdout+=s;}}},
+              CGMainDisplayID:()=>71,NSScreen:{screens:{count:2,objectAtIndex:(i:number)=>({deviceDescription:{objectForKey:()=>({js:layout[1-i]!.id})},backingScaleFactor:layout[1-i]!.scale})}},
+              CGDisplayIsActive:()=>true,CGDisplayRotation:()=>0,
+              CGDisplayBounds:(id:number)=>{const d=layout.find(v=>v.id===id)!;return {origin:{x:d.x,y:d.y},size:{width:d.w,height:d.h}};},
+              CGWindowListCopyWindowInfo:()=>{
+                if (busyDrag && changed) humanAt = Date.now()/1000+2;
+                if (!capture && fault==='query') throw Error('unavailable');
+                const row=(id:number,x:number)=>({kCGWindowOwnerPID:321,kCGWindowNumber:id,kCGWindowBounds:{X:x,Y:-20,Width:100,Height:120},kCGWindowLayer:0,kCGWindowAlpha:1});
+                const rows=[row(11,0),row(changed?23:22,!capture && fault==='move'?-99:-100)];
+                if (capture && fault==='during' && ++queries===4) rows.unshift(row(42,-100));
+                if (fault==='seen-stop'||(capture && fault==='seen-panel')||(!capture && (fault==='stop' || fault==='panel'))) rows.unshift({...row(77,-100),kCGWindowOwnerPID:999,kCGWindowLayer:fault.endsWith('panel')?1000:1001});
+                if (!capture && fault==='cover') rows.unshift(row(33,-100));
+                return rows;
+              },
+              NSMakePoint:(x:number,y:number)=>({x,y}),NSWindow:{windowNumberAtPointBelowWindowWithWindowNumber:(p:{x:number,y:number})=>fault==='unknown'||(display===1?p.y!==90:fault.startsWith('drag')?p.y!==20-p.x:p.y!==105)?0:fault==='seen-stop'?77:changed||fault==='other-number'?23:windowAt(p.x)},
+              CGDisplayCreateImage:(id:number)=>{ ids.push(id); return id===71?100:200; },
+              CGRectMake:(x:number,y:number,w:number,h:number)=>[x,y,w,h],CGImageCreateWithImageInRect:(_:number,r:number[])=>{records.push(r);size=r[2]!;return size;},
+              CGImageGetWidth:(w:number)=>w,CGImageGetHeight:(w:number)=>w,NSDictionary:{},
+              NSBitmapImageRep:{alloc:{initWithCGImage:()=>({representationUsingTypeProperties:()=>({writeToFileAtomically:()=>true})})}},
+              CGEventSourceSecondsSinceLastEventType:()=>humanAt ? 0 : 100,CGEventCreate:noop,CGEventGetLocation:()=>cursor,CGEventSetIntegerValueField:noop,CGEventSetFlags:noop,
+              CGEventCreateMouseEvent:(_:unknown,t:number,p:typeof cursor)=>({t,p}),CGEventCreateScrollWheelEvent:()=>({t:99,p:cursor}),
+              CGEventPost:(_:number,{t,p}:{t:number;p:typeof cursor})=>{
+                cursor=p; if(t===5) hits++;
+                records.push([t,p.x,p.y,changed?23:windowAt(p.x)]);
+                if (fault==='after' && t===2) layout[1]!.id=55;
+                if ((fault==='before-down' && hits===2) || ((busyDrag || fault==='drag-stop') && t===1) || (fault==='second' && t===2)) changed=true;
+                if (fault==='cursor' && t===5) cursor={x:1,y:1};
+                if (fault==='cursor-y' && t===5) cursor={x:p.x,y:p.y+1};
+              },
+            });
+            const identity=(v:unknown)=>v;
+            const result=runInNewContext(script,{$,ObjC:{import:noop,deepUnwrap:identity,castRefToObject:identity},delay:noop},{timeout:1000});
+            return stdout+String(result);
+          };
+          const native:Rec={};
+          const execFile=async (cmd:string,args:string[],o:{env:Record<string,string>},cb:(e:unknown,r:string)=>void)=>{
+            if (cmd==='/usr/bin/sips') {
+              if (args[0]==='-g') return cb(null,`pixelWidth: ${size}\npixelHeight: ${size}`);
+              await fs.writeFile(args.at(-1)!,'stub-frame'); return cb(null,'');
+            }
+            try { cb(null,execute(args.at(-1)!,o.env)); } catch (err) { cb(err,''); }
+          };
+          runInNewContext(js,{exports:native,require:(id:string)=>id==='node:child_process'?{execFile}:id==='./observe.js'?observe:id==='./control.js'?ctrl:id==='./indicator.js'?{GLOW,SHADE}:req(id),process:{env:{}},Buffer});
+          const desktop=newDesktop();
+          const stubs=makeStubs({posts:[],captures:[],order:[]},desktop);
+          const post=native['post'] as (events:Rec[],sig:AbortSignal,opts:Rec)=>Promise<Rec>;
+          const tools=createTools({platform:'darwin',desktop,yieldTiming:{now:()=>waitClock,recheckMs:10,sleep:async(ms:number)=>{waitedAt=ids.length;waitClock+=ms;}},control:{...stubs.control,
+            post:(events:Rec[],sig:AbortSignal,opts:Rec)=>post(events,sig,{...opts,indicatorPid:fault.startsWith('seen-')?888:999}),
+          },observe:{preflight:async()=>({ok:true,screens:await (native['displays'] as ()=>Promise<Rec[]>)()}),capture:(t:Rec,f:string,l:Rec[])=>(native['capture'] as (...a:unknown[])=>Promise<Rec>)(t,f,l,999)}},host);
+          const look=tools.find(t=>t.name==='look')!;
+          let fid=frameIdOf(await look.handler({display},extra));
+          if (fault==='zoom') {
+            layout[1]!.id=55;
+            const res=await look.handler({frameId:fid,region:{x:20,y:20,width:79,height:79}},extra);
+            out.push(assert('확대 전 화면 교체: 재촬영·새 id 없음',!!fid && !frameIdOf(res) && ids.length===1 && JSON.stringify(res).includes('배치'),ids));
+            return;
+          }
+          if (display===2) fid=frameIdOf(await look.handler({frameId:fid,region:{x:20,y:20,width:79,height:79}},extra));
+          if(fault==='replace') layout[1]!.id=55;
+          if(fault==='scale') layout[1]!.scale=1;
+          if(fault==='swap') changed=true;
+          const click={t:'click',x:10,y:10};
+          const steps=fault.startsWith('drag')?[{t:'drag',path:[{x:10,y:10},{x:30,y:30}]}]:fault.startsWith('cursor')||fault==='scroll'?[{t:'scroll',x:10,y:10,dy:60}]:fault==='edge'?[{...click,x:79}]:fault==='second'?[click,click,click]:[click];
+          const result=await tools.find(t=>t.name==='do')!.handler({frameId:fid,steps:busyDrag?[...steps,click]:steps},extra);
+          const events=records.filter(r=>r[0]!==0 && r[0]!==20);
+          const downs=events.filter(r=>r[0]===1);
+          const text=JSON.stringify(result.content.filter(c=>c['type']==='text'));
+          const ok=fault==='after'?downs.length===1 && !frameIdOf(result) && ids.length===2 && text.includes('배치')
+            :fault==='normal'||fault.endsWith('panel')?ids[0]===(display===2?45:71) && JSON.stringify(downs)===JSON.stringify(display===2?[[1,-85,-5,22]]:[[1,10,10,11]]) && (display===1||records.some(r=>r.join()==='20,20,80,80'))
+            :fault==='scroll'?events.filter(r=>r[0]===99 && r[3]===22).length===1
+            :fault==='drag'?events.some(r=>r[0]===6) && events.every(r=>r[3]===22)
+            :busyDrag?!text.includes('모든 단계를 보냈고') && text.includes('자동으로 이어 보내지 않았습니다') && waitedAt===2 && ids.length===3 && downs.length===1 && events.filter(r=>r[0]===2).length===1 && !events.some(r=>r[0]===6) && text.includes('불명') && text.includes('미실행')
+            :fault==='drag-stop'?waitedAt===-1 && downs.length===1 && events.every(r=>r[0]!==6) && events.filter(r=>r[0]===2).length===1
+            :fault==='second'?downs.length===1 && text.includes('미실행') && text.includes('불명')
+            :fault==='edge'?events.length===0 && text.includes('경계')
+            :events.every(r=>r[0]===5) && (['before-down','cursor','cursor-y'].includes(fault)?events.length>0:!events.length) && text.includes('다시 관측');
+          out.push(assert(`맥 실제 JXA 합성 ${display}/${fault}`,ok,{ids,records,text:text.slice(0,160)}));
+        };
+        await run('normal',1);
+        for (const fault of ['normal','zoom','after','during','panel','stop','seen-panel','seen-stop','scroll','drag','drag-stop','drag-busy','second','edge','replace','move','cover','query','swap','unknown','before-down','cursor','other-number','cursor-y','scale']) await run(fault);
+      }
       const post = exports["post"] as (events: Rec[], signal?: AbortSignal) => Promise<Rec>;
       const before = new AbortController(); before.abort();
       const pre = post([{ t: "wait", ms: 100 }], before.signal);

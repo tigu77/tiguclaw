@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - For Codex and OpenAI, including OpenAI-compatible servers, set a compaction window and a target for how much history to keep (1–99%). Each blank model field inherits the adapter setting. Defaults are an automatic window and a target of 60% of the compaction threshold. These settings neither guarantee exact token counts nor raise server limits. If required input exceeds the limit, the request is blocked with an explanation.
 
 ### Fixed
+- On macOS, pointer actions stop if the observed display layout or the window at the target point cannot be verified again. This can interrupt a drag that moves a window.
+- Fixed a Windows issue where a relative symlink to the home settings file could be treated as a separate file.
 - Background failure and usage limit notices no longer blend into the current reply or appear only after a refresh. Delivery retry notices for scheduled tasks use the conversation associated with the task when it fired.
 - In Codex and OpenAI, cancelling while a tool awaits approval prevents a late approval from starting it. Cancellation does not undo work already performed.
 

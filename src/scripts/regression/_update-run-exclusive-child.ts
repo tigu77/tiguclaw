@@ -3,12 +3,13 @@
  * 넘겨받는 쪽은 **실제 `runUpdateCommand`**(`bin/daemon.mjs`)를 같은 프로세스에서 부른다 — 둘의 인계 규약(실행 파이프·인계 파이프·`ok`)을 한 실행으로 잰다.
  *
  * ★자식인 이유: 홈(`TIGUCLAW_HOME`)·PATH·`process.env` 를 바꾸고, 쥔 소켓이 프로세스 끝까지 남는다(그 성질 그대로 잰다).
- * ★외부로 안 나간다: git 원격은 로컬 bare · 소켓은 격리 TMP 의 POSIX 경로(Windows 명명 파이프 대역 — `EADDRINUSE`·닫으면 회수는 같다) · `runUpdate` 는 기록 대역.
+ * ★외부로 안 나간다: git 원격은 로컬 bare · 소켓은 POSIX 호스트에서 격리 TMP 의 경로(Windows 명명 파이프 대역 — `EADDRINUSE`·닫으면 회수는 같다),
+ *   Windows 호스트에서 이 프로세스 전용 이름의 실제 명명 파이프(로컬) · `runUpdate` 는 기록 대역.
  * 결과: 시나리오마다 JSON 한 줄.
  */
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
@@ -24,7 +25,8 @@ process.env.TIGUCLAW_RUNTIME = "built";
 const g = (args: string[], cwd: string): string => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }).trim();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let sock = 0;
-const sockPath = (tag: string) => path.join(root, `${tag}-${++sock}.sock`);
+// Windows 호스트는 실제 명명 파이프 — 파일 경로에는 `listen` 할 수 없다(EACCES, 2026-12-17 Windows Sandbox 실측).
+const sockPath = (tag: string) => (process.platform === "win32" ? `\\\\.\\pipe\\tgx-${process.pid}-${tag}-${++sock}` : path.join(root, `${tag}-${++sock}.sock`));
 
 try {
   // ── 저장소: 앱(c0) · 원격에 c1(받을 커밋) ──
@@ -139,7 +141,7 @@ try {
     const handoffFree = await free(names.handoff);
     const got = o.after === -1 ? { short: [], full: [] } : await consume();
     const delivered = got.short, deliveredFull = got.full;
-    console.log(JSON.stringify({ name, wire, delivered, deliveredFull, status: r.status, reason: r.reason ?? null, rollback: r.rollback ?? null, error: r.error ?? null, from: r.from ?? null, to: r.to ?? null, spawned, runs, handoffFree, elapsed, sinceSpawn, head: g(["rev-parse", "HEAD"], app), failedLeft: (() => { try { return execFileSync("ls", ["-a", home], { encoding: "utf8" }).split("\n").filter((n) => n.startsWith(".update-failed")); } catch { return []; } })() }));
+    console.log(JSON.stringify({ name, wire, delivered, deliveredFull, status: r.status, reason: r.reason ?? null, rollback: r.rollback ?? null, error: r.error ?? null, from: r.from ?? null, to: r.to ?? null, spawned, runs, handoffFree, elapsed, sinceSpawn, head: g(["rev-parse", "HEAD"], app), failedLeft: readdirSync(home).filter((n) => n.startsWith(".update-failed")) }));
   };
 
   // 실제 HTTP 처리기 — 부팅 결과 처리 중이라 아무것도 안 바꾸고 busy(results) + 사유 문장
@@ -192,8 +194,31 @@ try {
     h(sock);
   }), connect: net.connect } as unknown as typeof net);
   await scenario("refused-late-processed", { net: lateDataNet(900), waitMs: 600, after: 600, child: slotRefusingChild("refused-late-processed") });
-  // 있는 기록의 선점이 실패한다 — 거절 기록을 쓴 직후 홈 쓰기 권한을 거둬 데몬의 실제 rename 이 EACCES → unconfirmed · 기록 그대로 → 부팅 1(소비 전 되돌림)
-  await scenario("refused-claim-fails", { after: 600, pre: () => () => chmodSync(home, 0o755), child: slotRefusingChild("refused-claim-fails", () => chmodSync(home, 0o555)) });
+  // 있는 기록의 선점이 실패한다 — 거절 기록을 쓴 직후 데몬의 실제 rename 을 막는다 → unconfirmed · 기록 그대로 → 부팅 1(소비 전 되돌림).
+  //  POSIX 호스트: 홈 쓰기 권한을 거둔다(rename EACCES). Windows 호스트: 디렉터리 chmod 는 그 안의 rename 을 막지 못해 선점이 성공했다(busy — 2026-12-17
+  //  Windows Sandbox 실측) → 기록 파일을 **공유 금지 핸들**로 쥔다(libuv `UV_FS_O_EXLOCK` 0x10000000 = 공유 모드 0 — 다른 열기·rename 이 공유 위반).
+  //  어느 쪽이든 막은 직후 **같은 rename 을 직접 해 보고** 결과를 `:fixture` 줄로 남긴다 — 픽스처 미성립과 제품 판정 실패를 가른다.
+  {
+    const held: number[] = [];
+    /** 거두기 전의 홈 권한 — 거뒀을 때만 그 값으로 되돌린다 */
+    let homeMode: number | null = null;
+    const unblock = () => { for (const fd of held.splice(0)) { try { closeSync(fd); } catch { /* 이미 닫힘 */ } } if (homeMode !== null) { chmodSync(home, homeMode); homeMode = null; } };
+    const block = () => { try { blockNow(); } catch (e) { unblock(); throw e; } }; // 막는 도중에 던져도 쥔 것은 놓는다(이 호출은 떼어 낸 비동기 작업 안이다)
+    const blockNow = () => {
+      const records = readdirSync(home).filter((n) => n.startsWith(".update-failed.unsent-"));
+      if (process.platform === "win32") for (const n of records) held.push(openSync(path.join(home, n), fsConstants.O_RDONLY | 0x1000_0000));
+      else { homeMode = statSync(home).mode & 0o777; chmodSync(home, 0o555); }
+      const probe = path.join(home, ".claim-fixture-probe");
+      const tried = records.map((n) => {
+        try { renameSync(path.join(home, n), probe); } catch (e) { return String((e as NodeJS.ErrnoException).code ?? e); }
+        renameSync(probe, path.join(home, n)); // 안 막혔다 — 제자리로 돌려놓고 그대로 적는다(되돌리기 실패는 던진다)
+        return "renamed";
+      });
+      console.log(JSON.stringify({ name: "refused-claim-fails:fixture", how: process.platform === "win32" ? "exclusive-handle" : "chmod-0555", records, tried }));
+    };
+    // 시나리오가 도중에 던져도 쥔 핸들·거둔 권한은 되돌린다(임시 폴더 삭제·뒤 시나리오가 막히지 않게).
+    try { await scenario("refused-claim-fails", { after: 600, pre: () => unblock, child: slotRefusingChild("refused-claim-fails", block) }); } finally { unblock(); }
+  }
   // 배선 대역 보고(저장 실패 부류 — 상태만): 처음부터 없는 이름 · 형식 밖 이름(홈 밖을 가리킴) · null
   //  · 필드 없음(모르는 보고 — 단정하지 않는다 → unconfirmed)
   for (const [tag, record] of [["refused-missing", ".update-failed.unsent-1-1-nothere"], ["refused-bad-name", "../escape-target"], ["refused-null", null], ["refused-no-field", undefined]] as const) {

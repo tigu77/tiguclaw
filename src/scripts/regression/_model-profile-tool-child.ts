@@ -4,7 +4,7 @@
  * 출력: 마지막 줄 `MODEL_PROFILE_RESULT=<Assertion[] JSON>`.
  */
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, symlinkSync, lstatSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, symlinkSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -412,23 +412,75 @@ try {
     symlinkSync(path.join(otherDir, "sub"), jump);
     rmSync(PROJ_SETTINGS, { force: true });
     mkdirSync(path.dirname(PROJ_SETTINGS), { recursive: true });
-    symlinkSync(`${jump}${path.sep}..${path.sep}settings.json`, PROJ_SETTINGS);
+    /**
+     * 링크 대상 글자를 **그대로** 저장한다 — `anchor`(이미 있는 절대경로) 뒤에 `tail`(`..`·끝 구분자가 든 글자)을 붙인 대상. 반환 = 저장을 요청한 글자.
+     * POSIX 는 종전대로 절대 대상. Windows 의 Node 는 **절대** 대상을 저장 전에 글자로 정규화한다(`..`·끝 구분자가 사라져 아래 네 링크가 모두
+     * `홈/settings.json` 으로 저장됐다 — 2026-12-17 Windows Sandbox 실측) → 픽스처가 성립하지 않으므로 **상대** 대상으로 만든다(상대 대상은 글자를 지우지 않는다).
+     */
+    const linkRaw = (anchor: string, tail: string, at: string): string => {
+      const target = `${process.platform === "win32" ? path.relative(realpathSync(path.dirname(at)), path.join(realpathSync(path.dirname(anchor)), path.basename(anchor))) : anchor}${tail}`;
+      symlinkSync(target, at);
+      return target;
+    };
+    /** 그 링크로 **운영체제가 실제로 읽어 주는 것** — 픽스처 성립과 기대 판정의 기준은 제품 함수가 아니라 이 관측이다. */
+    const readsThrough = (link: string, otherFile?: string): "home" | "other" | "unreadable" | "unknown" => {
+      let raw: Buffer;
+      try { raw = readFileSync(link); } catch { return "unreadable"; }
+      if (raw.equals(readFileSync(HOME_SETTINGS))) return "home";
+      return otherFile !== undefined && raw.equals(readFileSync(otherFile)) ? "other" : "unknown";
+    };
+    const dotdotTarget = linkRaw(jump, `${path.sep}..${path.sep}settings.json`, PROJ_SETTINGS);
+    const dotdotReads = readsThrough(PROJ_SETTINGS, path.join(otherDir, "settings.json"));
+    // 픽스처 성립 — 저장된 대상 글자에 `..` 가 그대로 있고, 그 링크로 읽히는 파일이 확정된다. POSIX 는 **다른 폴더 파일**이어야 한다(파일시스템 순서).
+    //  Windows 는 운영체제가 읽어 주는 쪽을 미리 가정하지 않고 관측해, 아래에서 그 관측에 맞는 판정을 요구한다.
+    check("픽스처 성립: 링크 대상의 `..` — 저장된 대상 글자 그대로 · 그 링크로 실제 읽히는 파일 확정(POSIX = 다른 폴더 파일)",
+      readlinkSync(PROJ_SETTINGS) === dotdotTarget && (process.platform === "win32" ? dotdotReads === "home" || dotdotReads === "other" : dotdotReads === "other"), { stored: readlinkSync(PROJ_SETTINGS), dotdotTarget, dotdotReads });
     const shd = await call({ action: "show", profile: "mid" });
-    await noWrite("링크 대상의 `..` 가 다른 폴더로 — 프로젝트가 덮으므로 기본 지정 거절", { action: "set_default", profile: "low" });
-    check("★링크 대상의 `..`: show 출처 프로젝트(파일시스템 순서로 해석)", shd.ok && shd.text.includes("프로젝트") && settings.readsHomeFile(PROJ_SETTINGS, HOME_SETTINGS) === false, shd.text.slice(0, 80));
+    if (dotdotReads === "home") {
+      // 운영체제가 대상의 `..` 를 글자로 접어 **홈 파일**을 읽어 주는 호스트 — 프로젝트 층이 홈을 다시 읽으므로 기본 지정이 실제로 유효하다.
+      const acc = await call({ action: "set_default", profile: "low" });
+      check("★링크 대상의 `..` 가 이 호스트에서 홈 파일을 읽는다: 기본 지정 성공 · 유효 기본 low · 링크 보존", acc.ok && settings.getDefaultProfileName() === "low" && lstatSync(PROJ_SETTINGS).isSymbolicLink(), { acc: acc.text.slice(0, 120), eff: settings.getDefaultProfileName() });
+      check("★링크 대상의 `..`: show 출처 홈(운영체제가 실제로 읽는 쪽으로 해석)", shd.ok && shd.text.includes("홈 설정") && settings.readsHomeFile(PROJ_SETTINGS, HOME_SETTINGS) === true, shd.text.slice(0, 80));
+      writeHome(BASE);
+    } else {
+      await noWrite("링크 대상의 `..` 가 다른 폴더로 — 프로젝트가 덮으므로 기본 지정 거절", { action: "set_default", profile: "low" });
+      check("★링크 대상의 `..`: show 출처 프로젝트(파일시스템 순서로 해석)", shd.ok && shd.text.includes("프로젝트") && settings.readsHomeFile(PROJ_SETTINGS, HOME_SETTINGS) === false, shd.text.slice(0, 80));
+    }
     rmSync(PROJ_SETTINGS, { force: true });
     rmSync(jump, { force: true });
+    // 링크 부모와 cwd가 다른 상대 대상도 그 부모 기준으로 읽는다.
+    symlinkSync(path.relative(realpathSync(path.dirname(PROJ_SETTINGS)), path.join(realpathSync(home), "settings.json")), PROJ_SETTINGS);
+    check("상대 링크: cwd가 아니라 링크 부모 기준으로 홈을 읽는다", readsThrough(PROJ_SETTINGS) === "home" && settings.readsHomeFile(PROJ_SETTINGS, HOME_SETTINGS));
+    rmSync(PROJ_SETTINGS);
     // 읽을 수 없는 레거시 링크(R8) — `홈/없는폴더/../settings.json` · `홈/settings.json/`: 로더는 그 층을 건너뛰므로 앞의 `.tiguclaw` 기본(mid)이 이긴다
     //  → «홈을 다시 읽는 층» 으로 세지 않고 기본 지정을 무변경 거절.
     writeProj({ models: { default: "mid", profiles: { low: { pool: ["codex:gpt-c"] }, mid: { pool: ["codex:gpt-b"] } } } });
     const legacy2 = path.join(proj, "settings.json");
     // ★홈의 **실경로**로 대상을 만든다 — `/var` 그대로면 글자 정규화 결과(`/var/…`)가 홈의 자리(`/private/var/…`)와 우연히 달라 판별력이 없다.
     const homeReal = realpathSync(home);
-    for (const target of [`${homeReal}${path.sep}nodir${path.sep}..${path.sep}settings.json`, `${homeReal}${path.sep}settings.json${path.sep}`, `${homeReal}${path.sep}settings.json${path.sep}.`]) {
-      symlinkSync(target, legacy2);
-      await noWrite(`읽을 수 없는 레거시 링크(${path.basename(path.dirname(target)) || "끝 구분자"}) — 앞의 프로젝트 기본이 이기므로 거절`, { action: "set_default", profile: "low" });
+    //  마지막 대상(`홈/nodir/settings.json` — 없는 폴더, `..` 없음)은 어느 운영체제에서도 읽을 수 없다: 앞 셋의 글자를 운영체제가 접어 홈으로 읽어 주는
+    //  호스트에서도 «실제로 읽을 수 없는 링크 → 무변경 거절» 갈래가 반드시 한 번은 실측되게 한다.
+    let unreadableSeen = 0;
+    for (const tail of [`${path.sep}nodir${path.sep}..${path.sep}settings.json`, `${path.sep}settings.json${path.sep}`, `${path.sep}settings.json${path.sep}.`, `${path.sep}nodir${path.sep}settings.json`]) {
+      const label = path.basename(path.dirname(`${homeReal}${tail}`)) || "끝 구분자";
+      const stored = linkRaw(homeReal, tail, legacy2);
+      const reads = readsThrough(legacy2);
+      check(`레거시 링크(${tail}): 실제 읽기와 홈 판정 일치`, settings.readsHomeFile(legacy2, HOME_SETTINGS) === (reads === "home"));
+      // 픽스처 성립 — 저장된 대상 글자 그대로 · POSIX 는 그 링크를 **실제로 읽을 수 없어야** 한다. Windows 는 읽을 수 없음/홈 중 관측된 쪽에 맞는 판정을 요구한다.
+      check(`픽스처 성립: 레거시 링크(${label}) — 저장된 대상 글자 그대로 · 실제 읽기 결과 확정(POSIX = 읽을 수 없음)`,
+        readlinkSync(legacy2) === stored && (process.platform === "win32" ? reads === "unreadable" || reads === "home" : reads === "unreadable"), { stored: readlinkSync(legacy2), want: stored, reads });
+      if (reads === "home") {
+        // 운영체제가 그 글자를 접어 **홈 파일**을 읽어 주는 호스트 — 마지막 층이 홈을 다시 읽으므로 기본 지정이 실제로 유효하다.
+        const acc = await call({ action: "set_default", profile: "low" });
+        check(`★레거시 링크(${label})가 이 호스트에서 홈 파일을 읽는다: 기본 지정 성공 · 유효 기본 low`, acc.ok && settings.getDefaultProfileName() === "low" && readlinkSync(legacy2) === stored && readsThrough(legacy2) === "home", { acc: acc.text.slice(0, 120), eff: settings.getDefaultProfileName() });
+        writeHome(BASE);
+      } else {
+        if (reads === "unreadable") unreadableSeen += 1;
+        await noWrite(`읽을 수 없는 레거시 링크(${label}) — 앞의 프로젝트 기본이 이기므로 거절`, { action: "set_default", profile: "low" });
+      }
       rmSync(legacy2, { force: true });
     }
+    check("★읽을 수 없는 레거시 링크의 거절 갈래가 이 호스트에서 실제로 닿았다(실제 읽기 실패 1개 이상)", unreadableSeen >= 1, { unreadableSeen });
     writeProj(null);
     // 상한 경계(R7-2) — 정확히 40번 따라가 홈에 닿으면 «홈을 읽는다», 41번이면 상한에서 멈춘다(판정 함수 직접).
     const chainDir = mkdtempSync(path.join(os.tmpdir(), "mp-chain-"));

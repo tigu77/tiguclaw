@@ -156,6 +156,7 @@ export const stopKeysAt = (steps: readonly Step[]): number | null => {
 // ─── 프레임 — 무엇을 보고 하는 행동인가 ──────────────────────────────────────
 
 export interface Frame {
+  macScene?: import("./observe.js").MacScene;
   id: string;
   /** 캡처 시각(ms). 관측 기록에 쓴다. */
   atMs: number;
@@ -508,7 +509,7 @@ export const endAction = (
 ): void => {
   if (d.active !== null && d.active.owner === owner) d.active = null;
   if (d.lease !== null && d.lease.owner === owner) d.lease.lastTouchedMs = nowMs;
-  if (opts?.keepFrames !== true) d.frames.clear();
+  if (opts?.keepFrames !== true) d.frames = new Map(); // 매 촬영이 잡은 이전 세대도 함께 무효화
 };
 
 /**
@@ -655,7 +656,7 @@ export const userIsActive = (
 export const planRejection = (why: PlanReject, detail?: string): string => {
   switch (why) {
     case "offscreen":
-      return "그 좌표는 이미지 밖입니다. 관측 결과의 이미지 안쪽 픽셀 좌표로 주세요 — 화면 좌표나 0~1 비율이 아닙니다.";
+      return "그 좌표는 이미지 밖입니다(반올림 후 경계 포함). look으로 다시 관측하세요. 관측 결과의 이미지 안쪽 픽셀 좌표로 주세요 — 화면 좌표나 0~1 비율이 아닙니다.";
     case "empty":
       return "할 일이 비어 있습니다(빈 문자열·0 스크롤·빈 키 조합·2점 미만 경로).";
     case "too-many":
@@ -1211,8 +1212,8 @@ export type StepStatus = "완료" | "불명" | "미실행";
  * 실행부가 멈춘 사유. `user-esc` = 사람의 중지 요청 파일 · `user-active` = 사람이 키보드·마우스를 쓰기 시작했다(양보 — 2026-11-30 §3-1, 같은 안전 지점에서만) ·
  * 나머지 둘은 전면 창 가드. 넷 다 «그 단계는 시작 전» 이다.
  */
-export type StopWhy = "front-changed" | "front-unknown" | "user-esc" | "user-active";
-const STOP_WHYS: readonly StopWhy[] = ["front-changed", "front-unknown", "user-esc", "user-active"];
+export type StopWhy = "target-unknown" | "front-changed" | "front-unknown" | "user-esc" | "user-active";
+const STOP_WHYS: readonly StopWhy[] = ["target-unknown", "front-changed", "front-unknown", "user-esc", "user-active"];
 
 export interface StepsOutcome {
   status: StepStatus[];
@@ -1280,7 +1281,7 @@ export const stepsOutcome = (
 
   // 끝 무렵 사람 입력(`busy`)의 증거는 자식이 실패로 끝나도 잃지 않는다(부모가 사후 촬영을 막는 근거 — 양보 구현 R2).
   const busyTag = busy ? { busyAfter: true as const } : {};
-  // 가드가 안 멈췄고 자식이 정상 종료했으면 전부 완료다. ★`busy` 줄은 실행부가 **루프를 멈춤 없이 끝낸 뒤에만** 내므로(§9-2) 그 뒤 자식이 실패로 끝나도
+  // 가드가 안 멈췄고 자식이 정상 종료했으면 전부 완료다. ★중단 정보 없는 `busy` 줄은 **루프를 끝낸 뒤에만** 나오므로(§9-2) 그 뒤 자식이 실패로 끝나도
   //  입력 단계는 전부 나간 것이다(양보 구현 R3 — 최종 응답 실패와 이미 끝난 단계를 가른다). 앱이 받았다는 뜻은 아니다.
   if (stopped === undefined && (childOk || busy)) {
     return { status: Array.from({ length: stepCount }, () => "완료" as const), ...busyTag };
@@ -1290,7 +1291,7 @@ export const stepsOutcome = (
   for (let i = 0; i < stepCount; i += 1) {
     if (stopped !== undefined) {
       // 가드가 멈춘 것은 **쏘기 전**이다 — 그 step 부터는 확실히 «미실행» 이다.
-      status.push(i < stopped.i ? "완료" : "미실행");
+      status.push(i < stopped.i ? "완료" : i === stopped.i && stopped.why === "target-unknown" ? "불명" : "미실행");
       continue;
     }
     if (lastMark === null) status.push("미실행");

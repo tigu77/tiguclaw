@@ -252,7 +252,7 @@ const writePlaceOf = (p: string): string | undefined => {
 export const readsHomeFile = (layerPath: string, home: string): boolean => {
   // 링크를 **한 단계씩** 따라가다 홈의 쓰기 자리에 닿으면 «홈을 읽는다» — 그 홈이 링크이거나 아직 없어도(구현 R6). 최종 실경로만 비교하면
   //  «프로젝트 → 홈 → 다른 파일» 이나 «아직 없는 홈을 가리키는 링크» 를 놓친다.
-  // ★링크 대상은 **글자로 정규화하지 않고** 이어 붙인다 — `a/jump/../x` 의 `..` 는 파일시스템이 `jump` 를 먼저 따라간 뒤 적용한다(구현 R7-1).
+  // ★POSIX 링크 대상은 **글자로 정규화하지 않고** 이어 붙인다 — `a/jump/../x` 의 `..` 는 파일시스템이 `jump` 를 먼저 따라간 뒤 적용한다(구현 R7-1).
   //  자리 비교는 `writePlaceOf`(부모 폴더 실경로)가 그 순서로 푼다. 상한은 **따라가는 횟수** 40 — 마지막에 도착한 자리도 비교한다(R7-2).
   // 홈 폴더가 없으면(아직 만들지 않은 홈) 정규화 경로로 — 홈은 쓰기 때 만들어진다.
   const homePlace = writePlaceOf(home) ?? path.resolve(home);
@@ -270,7 +270,9 @@ export const readsHomeFile = (layerPath: string, home: string): boolean => {
     }
     if (!st.isSymbolicLink()) return false;
     const target = readlinkSync(p);
-    p = path.isAbsolute(target) ? target : `${path.dirname(p)}${path.sep}${target}`;
+    const next = path.isAbsolute(target) ? target : `${path.dirname(p)}${path.sep}${target}`;
+    // Windows는 링크를 따라갈 때 .·..를 먼저 접는다. normalize는 끝 구분자(파일로 읽을 수 없음)는 남긴다.
+    p = process.platform === "win32" ? path.normalize(next) : next;
   }
 };
 

@@ -500,6 +500,50 @@ Files under `web/` are served at `/plugin-asset/<plugin>/<path>`. Link your CSS 
 **Don't hard-code colours.** Use the theme tokens (`var(--fg)` and friends) and your widget
 follows the user's theme.
 
+### 8-1. Example — showing a core value your own way
+
+Resources from the core come through the same door. `session-context` is the measurement from the last completed
+request in **the conversation being viewed** — the value is `null` (not known yet) or `{ threadKey, context }`, and a
+`null` `context` means not measured. Fields of `context`: `provider`, `adapter`, `model`, `measuredAt`, `inputTokens`
+(`null` when not reported), `modelMaxTokens`, `effectiveWindowTokens`, `compaction` (`"sdk"`, `"history"` or `null`),
+`compactionTriggerChars` (when a history summary kicks in — characters, not tokens), `keepPercent`, `basis` (`"effective"`, `"modelMax"` or `null`) and `basisTokens`. The core picks the denominator
+(`basis`) — don't pick another one in your widget, and don't estimate tokens from character counts. Which conversation a
+value belongs to, late responses, and invalidation after a summary or reset are already handled by the core. The
+built-in «Current session context» widget shows a percentage; the example below shows the same value as **what's left
+and a bar**. Put four files in `<home>/plugins/ctx-bar/`.
+
+`package.json` — `"tiguclaw": { "schemaVersion": 1, "kind": "service", "name": "ctx-bar", "entry": "index.js",
+"needs": { "ui": ["chat-widget"] }, "widgets": [{ "id": "bar", "labelKey": "widget.bar" }] }`.
+`index.js` — `export default class CtxBar { async startService() {} }` (no server work, but a `service` still gets its start hook). `web/locales/en.json` —
+`{ "widget.bar": "Context left", "loading": "Loading…", "unmeasured": "Not measured", "left": "{n} tokens left" }`.
+
+```js
+// ctx-bar/web/widget.js
+window.tiguWidgets.register("ctx-bar/bar", {
+  mount(root, _data, ctx) {
+    const label = document.createElement("div");
+    const bar = document.createElement("progress");
+    bar.max = 100;
+    root.append(label, bar);
+    ctx.resource("session-context").subscribe((v) => {
+      const c = v && v.context;
+      // No denominator (not measured, or window unknown) — don't claim what's left.
+      if (!c || c.inputTokens === null || c.basisTokens === null) {
+        label.textContent = ctx.t(v ? "unmeasured" : "loading");
+        bar.hidden = true;
+        return;
+      }
+      const left = Math.max(0, c.basisTokens - c.inputTokens);
+      label.textContent = ctx.t("left", { n: left.toLocaleString(ctx.locale) });
+      bar.hidden = false;
+      bar.value = Math.min(100, Math.round((c.inputTokens / c.basisTokens) * 100));
+    });
+  },
+});
+```
+
+Turn it on with the switch in the widget panel settings (plugins you install are not placed automatically — §5-1).
+
 ---
 
 ## 9. Writing it in TypeScript
@@ -547,7 +591,7 @@ Bundling and npm also mean you **don't have to publish your source**.
   is logged. But throwing from `start()` fails that plugin's load (others are unaffected).
 - ★**You can't use the name of a plugin that ships with the app.** Currently reserved: `claude-subscription-auth`,
   `cli-channel`, `codex-subscription-auth`, `computer-use`, `dashboard`, `file-watch`,
-  `http-bridge`, `running-work`, `scheduler`, `telegram-channel`. What counts is the **`name` in your manifest**, not the folder — name
+  `http-bridge`, `running-work`, `scheduler`, `session-context`, `telegram-channel`. What counts is the **`name` in your manifest**, not the folder — name
   the folder whatever you like. Installing under a reserved name is refused with *"a bundled
   plugin already has that name"*, and that holds even if the bundled one is switched off or
   failed to load. The name is reserved; it doesn't depend on whether it started up today.

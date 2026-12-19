@@ -1270,7 +1270,7 @@ export const runOpenAi = async (
     provider: input.provider ?? "openai",
     adapter: "openai",
     // 요약 기준 = 보낼 수 있는 이력 예산 — codex 와 같은 판정(historyTriggerChars).
-    budget: { ...policy.budget, instructionsChars: instructions.length, promptChars: promptWithMemory.length, capChars },
+    budget: policy.noteBudget({ ...policy.budget, instructionsChars: instructions.length, promptChars: promptWithMemory.length, capChars }),
     capFor,
     signal: input.abortSignal, // 앞선 요약을 기다리는 동안에도 이 턴의 취소를 듣는다.
     // 대기 안내의 받는 곳 = 라우터가 정한 기다리는 사용자의 좌표(codex 와 같다 — 세션 메타는 턴 뒤에야 갱신된다). 합성 턴은 없음.
@@ -1952,6 +1952,7 @@ export const runOpenAi = async (
       ...(reasoningEffort !== undefined ? { reasoning: reasoningEffort } : {}),
       replyToTrigger,
       usage,
+      contextPolicy: policy.contextPolicy(),
       externalToolCalls: externalToolCallsCollected,
       ...(lastTimeline !== undefined ? { timing: lastTimeline.summary() } : {}),
     };
@@ -1981,9 +1982,11 @@ export const runOpenAi = async (
     // 생략 증명(notify-owner-report-contract §3-3) — 보고 기본 생략 턴 · 표시 없음 · 도구를 단 시도로 끝남 · 입력 잘림 없음.
     ...(input.reportOmittable === true && !reportMarked && fallbackQuestions.size === 0 && !toolsNone && !toolsDropped && truncated === null ? { reportOmitted: true as const } : {}),
     usage,
+    contextPolicy: policy.contextPolicy(),
     ...openAiTurnItemsField(turnToolItems, text),
     ...(lastTimeline !== undefined ? { timing: lastTimeline.summary() } : {}),
     ...(picked.choiceEnd === true ? { choiceEnd: true as const } : {}),
+    ...(picked.emptyAnswer === true ? { emptyAnswer: true as const } : {}),
     ...(toolsDropped ? { toolsDropped: true as const } : {}),
   };
 };

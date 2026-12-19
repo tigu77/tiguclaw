@@ -8,6 +8,7 @@
  *
  * 결과를 마지막 줄 `ASK_PROFILE {json}` 으로 낸다.
  */
+import { getEventListeners } from "node:events";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fakeNetwork } from "./_framework.js";
@@ -175,9 +176,23 @@ initStore();
 const { ASK_TIMEOUT_MS, ASK_TURN_DEPTH, createPluginHost } = await import("../../core/plugins/host.js");
 // 시한만 짧게 — `ASK_TIMEOUT_MS` 로 거는 타이머 하나만 바꾼다(제품 코드에 시험 손잡이를 두지 않는다).
 let fastTimeoutMs = 0;
+// ⑤ 경쟁 전용 — 켜 두면 `ASK_TIMEOUT_MS` 타이머의 콜백을 잡아 두고(실제 시한은 그대로 300초) 검사가 **원하는 순간에 직접** 부른다.
+//  벽시계 경주 대신 인과 순서로 «시한 발화» 를 낸다. `clearTimeout` 은 그 타이머가 판정 전에 지워졌는지만 적는다.
+let askTimers: Array<{ fn: () => void; handle: unknown; cleared: boolean }> | undefined;
 const realSetTimeout = globalThis.setTimeout;
-globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: unknown[]) =>
-  realSetTimeout(fn, ms === ASK_TIMEOUT_MS && fastTimeoutMs > 0 ? fastTimeoutMs : ms, ...rest)) as typeof setTimeout;
+globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: unknown[]) => {
+  if (ms === ASK_TIMEOUT_MS && askTimers !== undefined) {
+    const t = { fn, handle: realSetTimeout(fn, ms, ...rest) as unknown, cleared: false };
+    askTimers.push(t);
+    return t.handle;
+  }
+  return realSetTimeout(fn, ms === ASK_TIMEOUT_MS && fastTimeoutMs > 0 ? fastTimeoutMs : ms, ...rest);
+}) as typeof setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+globalThis.clearTimeout = ((h?: Parameters<typeof clearTimeout>[0]) => {
+  for (const t of askTimers ?? []) if (t.handle === h) t.cleared = true;
+  realClearTimeout(h);
+}) as typeof clearTimeout;
 
 const { __setAdapterForTest, runRegionA } = await import("../../core/llm-runtime/index.js");
 const { turnKindOf } = await import("../../core/llm-runtime/capability-reach.js");
@@ -318,24 +333,54 @@ try {
     out.oneTimer = { r: r3, ms: Date.now() - t0, models: since(n3).map((x) => x.model) };
     fastTimeoutMs = 0;
   }
-  // ⑤ 경쟁 — 어댑터가 끊긴 뒤 늦게(60ms) 끝날 때 «먼저 끊은 쪽» 이 반환 사유가 된다(두 순서)
+  // ⑤ 경쟁 — 어댑터가 끊긴 뒤 **반대 신호까지 난 다음에** 끝날 때 «먼저 끊은 쪽» 이 반환 사유가 된다(두 순서).
+  //  ★벽시계 여유를 가정하지 않는다(2026-12-12). 종전엔 시한 30ms·부모 50ms 타이머 경주였는데, 부모 타이머는 `ask` 전에,
+  //   제품의 시한 타이머는 `import()`·프로필 판정 뒤에 걸려 두 등록 사이가 20ms 를 넘으면 부모가 실제로 먼저 발화했다
+  //   (그때 `cancelled` 가 계약상 정답 — 설계 기록 2026-12-11 §15-8). 이제 어댑터 안에서 첫 신호를 내고, 그 신호가 어댑터
+  //   신호에 닿은 것을 **관찰**한 뒤 반대 신호를 내고, 한 바퀴 넘긴 뒤 어댑터를 끝낸다 — 판정 전에 두 신호가 모두 났다.
   {
-    const lateReject = (input: In): Promise<never> =>
-      new Promise((_r, reject) => {
+    const turnBoundary = (): Promise<void> => new Promise((r) => setImmediate(r));
+    const race = async (first: "parent" | "timeout"): Promise<Record<string, unknown>> => {
+      const parent = new AbortController();
+      const parentReason = new Error(first === "parent" ? "regr-stop-first" : "regr-stop-late");
+      const which = (v: unknown): string =>
+        v === parentReason ? "parent" : v instanceof Error && v.message.includes("timed out") ? "timeout" : `other:${String(v)}`;
+      const seen: Record<string, unknown> = {};
+      askTimers = [];
+      const timers = askTimers;
+      behave = async (input) => {
         const sig = input.abortSignal;
-        if (sig === undefined) return;
-        sig.addEventListener("abort", () => realSetTimeout(() => reject(sig.reason as Error), 60), { once: true });
-      });
-    behave = (input) => lateReject(input);
-    fastTimeoutMs = 30;
-    const stopFirst = new AbortController();
-    realSetTimeout(() => stopFirst.abort(new Error("regr-stop-first")), 10);
-    const a = await host(stopFirst.signal).ask({ prompt: "race-1", profile: "x" });
-    const timeFirst = new AbortController();
-    realSetTimeout(() => timeFirst.abort(new Error("regr-stop-late")), 50);
-    const b = await host(timeFirst.signal).ask({ prompt: "race-2", profile: "x" });
-    fastTimeoutMs = 0;
-    out.race = { stopFirst: a, timeFirst: b };
+        if (sig === undefined) throw new Error("regr-no-signal");
+        const timer = timers[0];
+        // 두 신호가 다 걸려 있는가 — 제품의 시한 타이머 1개(아직 안 지워짐) · 부모 신호의 제품 리스너
+        seen.armed = { timers: timers.length, timerLive: timer !== undefined && !timer.cleared, parentListeners: getEventListeners(parent.signal, "abort").length };
+        const order: string[] = [];
+        seen.order = order; // 실제로 낸 신호의 순서
+        const fireParent = (): void => {
+          order.push("parent");
+          parent.abort(parentReason);
+        };
+        const fireTimeout = (): void => {
+          if (timer === undefined) return;
+          order.push("timeout");
+          timer.fn();
+        };
+        (first === "parent" ? fireParent : fireTimeout)();
+        await turnBoundary();
+        seen.firstSeen = sig.aborted ? which(sig.reason) : "not-aborted"; // 실제로 어댑터에 닿은 첫 사유
+        // 반대 신호 — 판정(어댑터 종료) 전에. 아직 받을 자리가 남아 있는지도 적는다.
+        seen.oppositeLive =
+          first === "parent" ? timer !== undefined && !timer.cleared : getEventListeners(parent.signal, "abort").length > 0;
+        (first === "parent" ? fireTimeout : fireParent)();
+        await turnBoundary();
+        seen.afterBoth = sig.aborted ? which(sig.reason) : "not-aborted";
+        throw sig.reason as Error;
+      };
+      const r = await host(parent.signal).ask({ prompt: `race-${first}`, profile: "x" });
+      askTimers = undefined;
+      return { r, ...seen };
+    };
+    out.race = { stopFirst: await race("parent"), timeFirst: await race("timeout") };
   }
   // 빌트인 `default` — 사용자 프로필이 하나도 없으면 고를 수 있다(화면 목록과 같은 판정) · 등급 별칭은 여전히 못 고른다
   {

@@ -52,6 +52,18 @@ export const check: RegressionCheck = {
     const nz = await bash({ command: nodeCommand('console.log("to-out");console.error("to-err");process.exitCode=7;') });
     out.push(assert("종료코드·stdout·stderr 보존", nz.includes("exit code: 7") && nz.includes("to-out") && nz.includes("to-err"), nz.replace(/\n/g, " ").slice(0, 60)));
 
+    // 시그널로 죽은 셸은 «exit code: 0» 이 아니다 (2026-12-18) — 종전 `code ?? 0` 이 성공으로 보고했다.
+    //  시험 셸 **자신만** 끝낸다(`$$`). Windows 의 cmd 에는 이 경로가 없다(종료는 항상 숫자 코드).
+    if (process.platform !== "win32") {
+      const sig = await bash({ command: "echo before-signal; echo err-signal 1>&2; kill -TERM $$; echo after-signal" });
+      out.push(assert("시그널 종료는 성공(exit code: 0)으로 보고되지 않는다", !sig.includes("exit code:") && sig.includes("SIGTERM"), sig.replace(/\n/g, " ").slice(-70)));
+      out.push(assert("시그널 종료 전 stdout·stderr 보존", sig.includes("before-signal") && sig.includes("err-signal") && !sig.includes("after-signal"), sig.replace(/\n/g, " ").slice(0, 70)));
+      // 셸이 **숫자 코드**로 끝난 것(자식이 시그널로 죽어 128+n 을 돌려준 경우 포함)은 그 숫자 그대로다.
+      const num = await bash({ command: "sh -c 'kill -TERM $$'; exit $?" });
+      out.push(assert("셸이 돌려준 숫자 코드(143)는 그대로", num.includes("exit code: 143") && !num.includes("SIGTERM)"), num.replace(/\n/g, " ").slice(-40)));
+    }
+    out.push(assert("성공은 exit code: 0", (await bash({ command: "echo zero-ok" })).endsWith("exit code: 0"), "exit 0"));
+
     // ★핵심 — 손자가 함께 죽는가.
     const pidFile = path.join(tmpdir(), `regression-grandchild-${process.pid}.pid`);
     if (existsSync(pidFile)) unlinkSync(pidFile);

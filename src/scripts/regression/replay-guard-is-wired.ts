@@ -202,22 +202,32 @@ export const check: RegressionCheck = {
     );
 
     // ── ④ claude 의 압축 실패도 **끝을 알린다** ────────────────────────────────
-    const at = adapters.claude.indexOf('subtype === "status"');
+    // 기준점은 상태 메시지 **분기** — 루프 앞의 다른 `subtype === "status"` 비교(#47 성공 대기 확정)를 잡지 않게.
+    const branchAt = adapters.claude.indexOf('msg.subtype === "status") {');
+    // 상태 메시지 판정은 한 함수(`onCompactMessage`, 2026-12-19 #47 — 턴 안 분기와 첫 result 뒤 경계가 같이 쓴다) — 분기가 그것을 부르는지와 그 본문을 본다.
+    const at = branchAt > 0 && /^[\s\S]{0,1200}?onCompactMessage\(msg\)/.test(adapters.claude.slice(branchAt)) ? adapters.claude.indexOf("const onCompactMessage = (") : -1;
     const statusBlock = at < 0 ? "" : adapters.claude.slice(at, at + 900);
+    // 끝 발행은 한 곳(`publishCompactEnd`, 2026-12-19 #47) — 페이로드는 거기서 본다.
+    const endAt = adapters.claude.indexOf("const publishCompactEnd = (");
+    const endBlock = endAt < 0 ? "" : adapters.claude.slice(endAt, adapters.claude.indexOf("const closeCompaction", endAt));
     out.push(
       assert(
         "★claude 압축 실패가 SDK 상태 메시지로 관측돼 끝 신호를 낸다(종전엔 어느 훅도 안 불려 ⏳ 가 남았다)",
         at > 0 &&
           /compact_result === "failed"/.test(statusBlock) &&
-          /"llm\.compact_failed"/.test(statusBlock),
+          /failCompaction\(/.test(statusBlock) &&
+          /"llm\.compact_failed"/.test(endBlock),
         at < 0
           ? "status 메시지를 안 읽는다"
-          : `실패 판정 ${/compact_result === "failed"/.test(statusBlock)} · 끝 신호 ${/"llm\.compact_failed"/.test(statusBlock)}`,
+          : `실패 판정 ${/compact_result === "failed"/.test(statusBlock)} · 끝 신호 ${/failCompaction\(/.test(statusBlock) && /"llm\.compact_failed"/.test(endBlock)}`,
       ),
       assert(
-        "성공은 여기서 안 낸다 — `PostCompact` 가 이미 낸다(이중 발행 0)",
-        !/compact_result === "success"/.test(statusBlock),
-        `status 블록에 성공 발행 ${/compact_result === "success"/.test(statusBlock)}`,
+        // ★2026-12-19 #47: 종전 계약은 «성공은 여기서 안 낸다» 였는데, 그래서 `PostCompact` 없이 상태 메시지로만 성공을
+        //  알린 턴이 마무리에서 가짜 실패가 됐다. 이제 성공도 여기서 알되 **직접 발행하지 않고** 모아 두었다 한 곳에서
+        //  닫는다 — 끝 1회·역순·중복·명시 실패 우선은 `claude-compaction-ends-once` 가 실행으로 지킨다.
+        "성공도 상태 메시지로 안다 — 단 끝 발행은 한 곳(`publishCompactEnd`)뿐이다(이중 발행 0)",
+        /compact_result === "success"/.test(statusBlock) && !/getEventBus\(\)\.publish/.test(statusBlock),
+        `status 성공 판정 ${/compact_result === "success"/.test(statusBlock)} · status 블록 직접 발행 ${/getEventBus\(\)\.publish/.test(statusBlock)}`,
       ),
       assert(
         // ★M7c: `&& msg.status === "compacting"` 처럼 **완료 시점엔 절대 참이 아닌** 게이트를
@@ -235,10 +245,11 @@ export const check: RegressionCheck = {
         // ★M7d: 페이로드의 `threadKey` 를 `""` 로 바꾸면 화면이 스레드를 못 찾아 ⏳ 가 안
         //  걷힌다 — 이 기능의 **존재 이유**인데 아무도 페이로드를 안 봤다.
         "★끝 신호가 **이 스레드**를 가리킨다(빈 값이면 화면이 표식을 못 걷는다 = 기능이 죽는다)",
-        /threadKey:\s*input\.threadKey/.test(statusBlock) &&
-          /adapter:\s*"claude"/.test(statusBlock) &&
-          /reason:/.test(statusBlock),
-        `페이로드 필드: ${(statusBlock.match(/^\s*(\w+):/gm) ?? []).map((x) => x.trim()).join("·") || "(없음)"}`,
+        /threadKey:\s*input\.threadKey/.test(endBlock) &&
+          /adapter:\s*"claude"/.test(endBlock) &&
+          /reason:\s*end\.reason/.test(endBlock) &&
+          /failCompaction\([\s\S]*?st\.compact_error/.test(statusBlock),
+        `페이로드 필드: ${(endBlock.match(/(\w+):/g) ?? []).join("·") || "(없음)"}`,
       ),
     );
 

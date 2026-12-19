@@ -595,6 +595,7 @@
         void loadThreadHistory(tk); // 빈 스트림(새 세션 = 이력 없음) 즉시.
         if (typeof refreshBgScope === "function") refreshBgScope(); // 백그라운드 드로어 세션 스코프 재적용.
         if (window.hydrateModelSelect) window.hydrateModelSelect(); // 새 세션 = 드롭다운 기본으로.
+        if (window.syncSessionContext) window.syncSessionContext(); // 새 세션 = 측정 없음(이전 탭 값을 비운다).
         if (window.refreshSessionProjects) window.refreshSessionProjects(); // 새 세션 = 연결 없음.
         focusChatInput();
       };
@@ -620,6 +621,7 @@
           void loadThreadHistory(activeThreadKey);
           if (typeof refreshBgScope === "function") refreshBgScope(); // 백그라운드 드로어 세션 스코프 재적용.
           if (window.refreshSessionProjects) window.refreshSessionProjects();
+          if (window.syncSessionContext) window.syncSessionContext(); // 옮겨 간 탭의 측정으로.
         } else {
           renderTabBar();
           persistTabs();

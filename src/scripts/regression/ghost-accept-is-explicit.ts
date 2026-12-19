@@ -115,6 +115,26 @@ const run = async (): Promise<Assertion[]> => {
     ),
   );
 
+  // 모바일 입력 규칙 안에서만 확대한다. 실제 히트 테스트는 브라우저 검증 몫.
+  const mobile = css.replace(/\/\*[\s\S]*?\*\//g, "").match(/@media\s*\(max-width:\s*900px\)\s*\{(?:[^{}]|\{[^{}]*\})*\}/g)
+    ?.find((block) => block.includes("--input-size:")) ?? "";
+  const buttonRule = /#chat-ghost-accept\s*\{([^}]*)\}/;
+  const desktop = buttonRule.exec(css)?.[1] ?? "";
+  out.push(assert("PC 수락 버튼은 기존 26px 유지",
+    /width:\s*26px/.test(desktop) && /height:\s*26px/.test(desktop), desktop));
+  const face = buttonRule.exec(mobile)?.[1] ?? "";
+  const hit = /#chat-ghost-accept::after\s*\{([^}]*)\}/.exec(mobile)?.[1] ?? "";
+  // 화살표 글자는 1.25rem — 표준 배율에서 20px, 글자 배율을 따른다(px 폰트 금지: dashboard-theme-tokens).
+  out.push(assert("모바일 수락 버튼은 행 높이와 독립된 36px·1.25rem(표준 20px) 화살표로 중앙 정렬",
+    /position:\s*absolute/.test(face) && /width:\s*36px/.test(face) && /height:\s*36px/.test(face) &&
+    /font-size:\s*1\.25rem;/.test(face) && /top:\s*50%/.test(face) && /transform:\s*translateY\(-50%\);/.test(face) && !/translate\s*:/.test(face) &&
+    /margin:\s*0;/.test(face) && /right:\s*6px/.test(face) && /\.grow-wrap\s*\{\s*position:\s*relative/.test(mobile), face));
+  out.push(assert("테두리 안쪽에서 5px씩 확장해 44px 터치, 제안에만 오른쪽 공간 확보",
+    /\*\s*\{\s*box-sizing:\s*border-box/.test(css) && /border:\s*1px solid/.test(desktop) &&
+    /content:\s*""/.test(hit) && /position:\s*absolute/.test(hit) && /inset:\s*-5px/.test(hit) &&
+    /overflow:\s*visible/.test(face) && !/pointer-events:\s*none/.test(face + hit) &&
+    /#chat-ghost\s*\{[^}]*padding-right:\s*50px/.test(mobile), hit));
+
   return out;
 };
 

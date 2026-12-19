@@ -135,7 +135,7 @@ export const check: RegressionCheck = {
     const { translate } = await import("../../core/i18n.js");
     out.push(assert(
       "토큰을 붙여넣으면 토큰으로 저장 · 발급기가 없을 때 토큰 아닌 글은 «로그인 세션이 끝났다» 안내(이 화면 전용 문구 — 저장 경로로 안 간다)",
-      direct.ok && saved[3]!.includes("B".repeat(90)) && !noSession.ok && saved.length === savedAtNoSession &&
+      direct.ok && saved[3]?.includes("B".repeat(90)) === true && !noSession.ok && saved.length === savedAtNoSession &&
         noSession.message === translate("srv.claudeToken.notFoundSessionOver"),
       { direct, noSession, saved: saved.length },
     ));

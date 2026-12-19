@@ -41,7 +41,7 @@ export const resolveReplyToRef = (replyToText: string, raw: unknown, threadKey: 
 };
 import { ingestAttachments, publishOutboundAttachment } from "./attachments.js";
 import { historyActivities } from "./history-activities.js";
-import { BODY_LIMIT_ATTACHMENTS, readJsonBody, bodyErrorStatus, writeInternalError } from "./http-body.js";
+import { BODY_LIMIT_ATTACHMENTS, readJsonBody, bodyInputErrorStatus, INTERNAL_ERROR_TEXT, writeInternalError } from "./http-body.js";
 import { createMessageOrder } from "./message-order.js";
 import { STAGING_TTL_MS, SWEEP_INTERVAL_MS, uploadsShapeVerdict } from "./upload-verdicts.js";
 import { writeUploadRejection } from "./uploads.js";
@@ -169,8 +169,9 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
   try {
     body = await readJsonBody(req, BODY_LIMIT_ATTACHMENTS); // 첨부(base64)가 오는 경로.
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    writeJson(res, bodyErrorStatus(e), { error: `invalid body: ${msg}` });
+    const status = bodyInputErrorStatus(e);
+    const msg = status !== undefined && e instanceof Error ? e.message : INTERNAL_ERROR_TEXT;
+    writeJson(res, status ?? 400, { error: `invalid body: ${msg}` });
     return;
   }
   const text =
@@ -191,7 +192,7 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
       error:
         e instanceof AttachmentError
           ? e.message
-          : translate("srv.attach.failed", { msg: e instanceof Error ? e.message : String(e) }),
+          : translate("srv.attach.failed", { msg: INTERNAL_ERROR_TEXT }),
     });
     return;
   }
@@ -342,12 +343,13 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
   // 자리 확정 신호 없이 핸들러가 끝나면(끼움·명령·훅 차단·시작 중 멈춤·큐 취소·오류) 그때 놓는다. ★HTTP 응답 시한(504)이 아니라
   //  **핸들러의 실제 종료**다 — 시한에 응답만 끝나고 A 가 아직 준비 중일 때 놓으면 B 가 다시 다음 턴으로 빠졌다(GPT R1 #1).
   void handled.then(admitted, admitted);
+  const deadline = Symbol("handler deadline");
   const racers: Promise<unknown>[] = [handled];
   if (bounded) {
     racers.push(
       new Promise<never>((_, reject) => {
         timeoutHandle = setTimeout(() => {
-          reject(new Error("timeout"));
+          reject(deadline);
         }, HANDLER_TIMEOUT_MS);
       }),
     );
@@ -370,7 +372,6 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
       writeJson(res, 200, { replyText });
     }
   } catch (e) {
-    const reason = e instanceof Error ? e.message : String(e);
     // ★**«받았나» 는 받은 쪽이 말한다** (2026-09-17, 적대 검토 P-1). 여기까지 온 것은
     //  핸들러가 **실제로 돌았다**는 뜻이다 — 그러니 화면이 글을 되돌리면 안 된다(그 메시지는
     //  이미 큐·이력에 있다). 반대로 이 자리에 **도달하지 못한** 5xx 가 둘 있다:
@@ -380,12 +381,12 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
     //  칸에 들어가 **쓴 글이 영구 소실**된다(전송 직전에 컴포저를 비우므로).
     // ★그래서 등급으로 추측하지 않고 **사실을 싣는다.** 새 5xx 출처가 생겨도 이 필드를
     //  안 달면 화면은 «안 받았다» 로 읽어 글을 지킨다 — 틀리는 방향이 안전한 쪽이다.
-    if (reason === "timeout") {
+    if (e === deadline) {
       // `running` 은 시한이 유한할 때만 온다. `Promise.race` 는 기다리기를 그만둘 뿐이고
       // 핸들러는 계속 돌아 턴을 끝낸다 — 화면의 «아직 처리 중» 안내가 여기서 나온다.
       writeJson(res, 504, { error: "timeout", accepted: true, running: true });
     } else {
-      writeJson(res, 500, { error: reason, accepted: true });
+      writeJson(res, 500, { error: INTERNAL_ERROR_TEXT, accepted: true });
     }
   } finally {
     if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
@@ -442,8 +443,7 @@ export const handleChatHistory = async (ctx: RouteCtx): Promise<void> => {
       assistantName: getAssistantName(),
     });
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    writeJson(res, 500, { error: msg });
+    writeInternalError(res, "/chat-history", e);
   }
   return;
 };
@@ -486,9 +486,7 @@ export const handleChatSearch = async (ctx: RouteCtx): Promise<void> => {
       scope: r.scope,
     });
   } catch (err) {
-    writeJson(res, 500, {
-      error: err instanceof Error ? err.message : String(err),
-    });
+    writeInternalError(res, "/chat-search", err);
   }
   return;
 };

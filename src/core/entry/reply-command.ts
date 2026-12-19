@@ -12,7 +12,8 @@ import { translate } from "../i18n.js";
 import { channelRefsField } from "../event-persist.js";
 import { turnSpend } from "../llm-runtime/turn-spend.js";
 import type { RouteOutput } from "../router.js";
-import type { ChannelMessageRef } from "../../channels/types.js";
+import type { ChannelMessageRef, IncomingMessage } from "../../channels/types.js";
+import { isUserTurnMessage } from "../steering.js";
 
 /** 관측 이벤트에 싣는 본문 상한 — 진입점과 명령 응답이 **같은 값**을 써야 한다. */
 export const EVENT_TEXT_MAX = 50_000;
@@ -45,6 +46,18 @@ export const omitsTurnReport = (
   out: { reportOmitted?: true },
   appended: string,
 ): boolean => msg.reportDefault === "omit" && out.reportOmitted === true && appended === "";
+
+/**
+ * **건넬 것이 없는 턴** — 모델이 보일 글도 도구 실행도 없이 끝냈고(`emptyAnswer`), 덧붙은 글(Stop 훅·런타임 안내)도 없어 실제로 나갈 글이 없다
+ *  (2026-12-18). 채널 출구가 «전달됨» 대신 이걸 던지고, 진입점 catch 가
+ *  기존 실패 안내 한 번(`turnFailed`)으로 알린다. 모델을 다시 부르지 않는다 — 런타임은 이미 반환했다.
+ */
+export class EmptyAnswerError extends Error {
+  constructor() {
+    super("the model finished without any answer");
+    this.name = "EmptyAnswerError";
+  }
+}
 
 /**
  * 턴 결과의 마지막 단계 — **생략이면 «내부 처리» 통지만 내고 돌아가고, 아니면 `deliver`(채널 답·기록·사본·제안)를 부른다.**
@@ -91,8 +104,8 @@ export const finishTriggerOutput = async (t: {
  * ★실패는 그대로 던진다 — 진입점 catch 가 실패 안내를 낸다(전송 실패 ≠ 생략).
  */
 export const deliverTurnReply = async (t: {
-  msg: { channel: string; threadKey: string; reply: (text: string, opts?: { replyToTrigger?: boolean }) => Promise<void | ChannelMessageRef> };
-  out: Pick<RouteOutput, "text" | "replyToTrigger" | "model" | "reasoning" | "turn" | "usage" | "runtimeNotice">;
+  msg: Pick<IncomingMessage, "turnOrigin" | "waiterReach"> & { channel: string; threadKey: string; reply: (text: string, opts?: { replyToTrigger?: boolean }) => Promise<void | ChannelMessageRef> };
+  out: Pick<RouteOutput, "text" | "replyToTrigger" | "model" | "reasoning" | "turn" | "usage" | "runtimeNotice" | "emptyAnswer">;
   replyText: string;
   bus: EventBus;
   /**
@@ -111,6 +124,19 @@ export const deliverTurnReply = async (t: {
   //  판정은 **실제로 나갈 글**(`replyText` — Stop 훅 덧붙임·내부 표식 정리 뒤)이다. `out.text` 로 보면 훅 글만 있는 답을 잘못 막는다.
   //  선택지만 띄우고 제안 태그만 남긴 턴이 빈 말풍선·라벨만 있는 텔레그램 사본으로 나가던 자리다. 첨부는 턴 도중 별도 경로로 이미 나갔다.
   //  제안은 그대로 낸다(선택지 카드·턴 종료·사용량·대기 해제는 이 함수 밖 — `turn_done`). 실패·취소·보고 생략은 여기 오지 않는다.
+  // ★사람이 보낸 요청에 모델이 건넬 것 없이 끝났으면 «전달됨» 이 아니다 (2026-12-18) — 선택지·첨부·작업 도구가 돈 턴은 이 표식이 없어 아래로 그대로 간다.
+  //  본문 판정에서 런타임 안내(«도구 없이 답했다»)는 뺀다 — 그건 답이 아니라 답에 붙는 설명이다. Stop 훅이 덧붙인 글은 남아 그대로 나간다.
+  //  안내는 런타임이 붙인 그 한 곳만 뺀다(빈 답이면 글의 맨 앞이다) — 훅이 같은 문장을 다시 냈으면 그건 훅의 글이다.
+  //  내부 합성 턴(작업 점검·완료 재주입·대화 안 스케줄 — 사람 요청이 아니다)은 종전 그대로다: 점검 턴의 침묵은 정상이다.
+  //  사람의 턴 판정은 기존 한 곳(`isUserTurnMessage` — 출처 표식)이고 `synthetic` 으로 가르지 않는다: 끼워넣기 잔여 재주입은 `synthetic` 이지만
+  //  사람이 보낸 말이다. 합성 턴 도중 끼워넣은 사람 말이 새 턴이 된 경우는 `waiterReach`(그 재주입만 싣는다)로 안다.
+  if (out.emptyAnswer === true && (isUserTurnMessage(msg) || msg.waiterReach !== undefined)) {
+    const body = out.runtimeNotice !== undefined ? t.replyText.replace(out.runtimeNotice, () => "") : t.replyText;
+    if (body.trim() === "") {
+      console.warn(`[reply] ${msg.threadKey} 모델이 답 없이 종료 — 실패로 안내합니다(모델 재호출 없음) channel=${msg.channel} replyText=${t.replyText.length}자 outText=${out.text.length}자 runtimeNotice=${out.runtimeNotice !== undefined}`);
+      throw new EmptyAnswerError();
+    }
+  }
   if (t.replyText.trim() === "") {
     console.log(`[reply] ${msg.threadKey} 보낼 본문 없음 — 채널 답·기록·사본 생략(제안은 유지) channel=${msg.channel} replyText=${t.replyText.length}자 outText=${out.text.length}자`);
     t.suggest();

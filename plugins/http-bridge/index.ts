@@ -97,7 +97,7 @@ import {
 } from "./routes-settings.js";
 import { serveMcpOAuthCallback } from "./routes-mcp-oauth.js";
 import { MCP_OAUTH_CALLBACK_PATH } from "../../src/core/mcp-oauth.js";
-import { handleSessions, handleSessionName, handleSessionArchive, handleSessionFork, handleSessionCarry } from "./routes-sessions.js";
+import { handleSessions, handleSessionContext, handleSessionName, handleSessionArchive, handleSessionFork, handleSessionCarry } from "./routes-sessions.js";
 import {
   handleAuthProviders,
   handleAuthUsage,
@@ -432,6 +432,8 @@ class HttpBridge implements Channel, Observer {
               : pathname === "/endpoint-calls" && method === "GET"
                 ? "read"
               : pathname === "/sessions" && method === "GET"
+              ? "read"
+              : pathname === "/session-context" && method === "GET"
               ? "read"
               : pathname === "/projects" && method === "GET"
                 ? "read"
@@ -939,6 +941,12 @@ class HttpBridge implements Channel, Observer {
     // 프리뷰(chat_log 최근 1건 요약) 부착. read 게이트. SSE 는 전체 브로드캐스트 유지(D5).
     if (pathname === "/sessions" && method === "GET") {
       await handleSessions(this.routeCtx(req, res, url));
+      return;
+    }
+
+    // /session-context?threadKey= — «현재 세션 컨텍스트» 위젯의 스냅샷(마지막 완료 메인 요청 측정 한 묶음). read 게이트.
+    if (pathname === "/session-context" && method === "GET") {
+      await handleSessionContext(this.routeCtx(req, res, url));
       return;
     }
 

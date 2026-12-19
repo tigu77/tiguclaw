@@ -1005,10 +1005,14 @@ export const createSpawnAgentMcpServer = (
         .number()
         .optional()
         .describe(`한 번에 읽을 문자 수. 기본·최대 ${RESULT_PAGE_CHARS}.`),
+      run_info: z
+        .boolean()
+        .optional()
+        .describe("true 면 단건 응답에 실행 정보(요청 프로필·관측 모델·폴백·토큰 사용량·종료 유형)를 덧붙입니다. 기본 false(목록에는 붙지 않습니다)."),
     },
     async (args) => {
       try {
-        const { getJobForRead, listChildJobs } = await import("../../worker-jobs.js");
+        const { formatRunInfo, getJobForRead, isJobReadableBy, listChildJobs } = await import("../../worker-jobs.js");
         const { noticeListNote, noticeSingleLine } = await import("../../job-report-delivery.js");
         if (args.job_id === undefined || args.job_id === "") {
           // ★목록 — 압축이 본문과 jobId 를 치운 뒤에도 **대상을 되찾는 자리**다.
@@ -1044,28 +1048,31 @@ export const createSpawnAgentMcpServer = (
                 : `\n— 더 오래된 작업자가 있습니다: read_worker_result(cursor="${page.nextCursor}")`),
           );
         }
-        // ★메모리에 없으면 저장 행에서 — 재시작·정리 뒤에도 같은 도구로 읽힌다(2026-10-31 완료 보고 복구 §4-3). 소유 확인은 종전과 같다(id 로 읽는다).
+        // ★메모리에 없으면 저장 행에서 — 재시작·정리 뒤에도 같은 도구로 읽힌다(2026-10-31 완료 보고 복구 §4-3).
         const job = getJobForRead(args.job_id);
         // ★**빈 문자열로 «성공» 을 흉내 내지 않는다** — 못 읽는 이유를 각각 말한다.
-        if (job === undefined) {
+        // ★다른 대화의 작업은 **없는 id 와 같은 응답**이다 — 상태·라벨·오류·길이·전달 상태 어느 것도 새지 않게, 아래 갈래보다 먼저 거른다(2026-12-19).
+        if (job === undefined || !isJobReadableBy(job, parentInput.threadKey ?? "")) {
           return errText(
             `그런 작업이 없습니다(${args.job_id}) — 이미 정리됐거나 잘못된 id 입니다. read_worker_result() 로 목록을 보세요.`,
           );
         }
+        // 실행 정보는 요청할 때만 — 소유 판정을 지난 뒤라 다른 대화엔 나가지 않는다. 원오류·본문은 싣지 않는다(`formatRunInfo`).
+        const runNote = args.run_info === true ? `\n${formatRunInfo(job)}` : "";
         if (job.status === "running") {
-          return errText(`'${job.label}' 은 아직 진행 중입니다 — 결과가 아직 없습니다.`);
+          return errText(`'${job.label}' 은 아직 진행 중입니다 — 결과가 아직 없습니다.${runNote}`);
         }
-        // 사용자 통지가 갔는지 — 표의 전달 상태(없으면 생략). «이 대화» 라고 쓰지 않는다(다른 대화에서도 단건을 읽는다).
+        // 사용자 통지가 갔는지 — 표의 전달 상태(없으면 생략). «이 대화» 라고 쓰지 않는다(띄운 대화와 보고받은 대화가 다를 수 있다 — `isJobReadableBy`).
         const noticeLine =
-          job.notice === undefined
+          (job.notice === undefined
             ? ""
-            : `\n${noticeSingleLine({ noticeState: job.notice.state, noticeSession: job.notice.session, noticeAttempts: job.notice.attempts })}`;
+            : `\n${noticeSingleLine({ noticeState: job.notice.state, noticeSession: job.notice.session, noticeAttempts: job.notice.attempts })}`) + runNote;
         if (job.status === "cancelled") return errText(`'${job.label}' 은 중지됐습니다.${noticeLine}`);
         if (job.status === "interrupted") {
-          return errText(`'${job.label}' 은 데몬 재시작으로 중단됐습니다 — 결과가 남지 않았습니다.${noticeLine}`);
+          return errText(`'${job.label}' 은 재시작으로 추적이 중단됐습니다. 실행 결과는 불명입니다. 다시 실행하기 전에 기존 작업 내역을 확인하세요.${noticeLine}`);
         }
         if (job.bodyPredates === true) {
-          return errText(`'${job.label}' 은 본문 저장 이전 판에서 끝나 결과가 남아 있지 않습니다 — 상태: ${job.status}${noticeLine}`);
+          return errText(`'${job.label}' 은 본문 저장 이전 판 또는 저장 실패로 원문을 복구할 수 없습니다. 재실행 전에 기존 작업 내역을 확인하세요 — 상태: ${job.status}${noticeLine}`);
         }
         const cappedNote = (c: { kept: number; total: number } | undefined): string =>
           c === undefined ? "" : ` · 저장 상한으로 앞부분만 보존(앞 ${c.kept.toLocaleString()}/전체 ${c.total.toLocaleString()}자)`;

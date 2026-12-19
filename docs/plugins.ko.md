@@ -477,6 +477,48 @@ window.tiguWidgets.register("<플러그인>/<위젯>", {
 
 **색을 직접 쓰지 마세요.** 테마 토큰(`var(--fg)` 등)을 쓰면 사용자 테마를 따라갑니다.
 
+### 8-1. 예시 — 코어 값을 내 방식으로 보이기
+
+코어가 내는 리소스도 같은 문으로 받습니다. `session-context` 는 **지금 보는 대화**의 마지막 완료 요청 측정입니다 —
+값은 `null`(아직 모름) 또는 `{ threadKey, context }` 이고, `context` 가 `null` 이면 미측정입니다. `context` 의 필드:
+`provider`·`adapter`·`model`·`measuredAt`·`inputTokens`(미보고면 `null`)·`modelMaxTokens`·`effectiveWindowTokens`·
+`compaction`(`"sdk"`·`"history"`·`null`)·`compactionTriggerChars`(이력 요약 발동 글자 — 토큰이 아닙니다)·`keepPercent`·`basis`(`"effective"`·`"modelMax"`·`null`)·`basisTokens`.
+분모(`basis`)는 코어가 정합니다 — 위젯이 다시 고르거나 글자 수로 토큰을 추정하지 마세요. 어느 대화의 값인지·늦은 응답·
+요약/초기화 뒤 무효화도 코어가 이미 걸렀습니다. 기본 위젯(«현재 세션 컨텍스트»)은 사용률로 보이고, 아래 예시는 같은 값을
+**남은 양과 막대**로 보입니다. `<홈>/plugins/ctx-bar/` 에 네 파일을 두세요.
+
+`package.json` — `"tiguclaw": { "schemaVersion": 1, "kind": "service", "name": "ctx-bar", "entry": "index.js",
+"needs": { "ui": ["chat-widget"] }, "widgets": [{ "id": "bar", "labelKey": "widget.bar" }] }`.
+`index.js` — `export default class CtxBar { async startService() {} }`(서버 일은 없지만 `service` 의 시작 훅은 둡니다). `web/locales/ko.json` —
+`{ "widget.bar": "컨텍스트 잔량", "loading": "불러오는 중…", "unmeasured": "미측정", "left": "{n} 토큰 남음" }`.
+
+```js
+// ctx-bar/web/widget.js
+window.tiguWidgets.register("ctx-bar/bar", {
+  mount(root, _data, ctx) {
+    const label = document.createElement("div");
+    const bar = document.createElement("progress");
+    bar.max = 100;
+    root.append(label, bar);
+    ctx.resource("session-context").subscribe((v) => {
+      const c = v && v.context;
+      // 분모가 없으면(미측정·기준 미상) 남은 양을 말하지 않는다.
+      if (!c || c.inputTokens === null || c.basisTokens === null) {
+        label.textContent = ctx.t(v ? "unmeasured" : "loading");
+        bar.hidden = true;
+        return;
+      }
+      const left = Math.max(0, c.basisTokens - c.inputTokens);
+      label.textContent = ctx.t("left", { n: left.toLocaleString(ctx.locale) });
+      bar.hidden = false;
+      bar.value = Math.min(100, Math.round((c.inputTokens / c.basisTokens) * 100));
+    });
+  },
+});
+```
+
+위젯 패널의 설정 스위치로 켭니다(사용자가 설치한 플러그인은 자동으로 놓이지 않습니다 — §5-1).
+
 ---
 
 ## 9. TypeScript 로 쓰기
@@ -525,7 +567,7 @@ handler: async (args, host) => `안녕, ${args.text}`,
   `start()` 에서 던지면 그 플러그인만 로드에 실패합니다(다른 플러그인은 무사합니다).
 - ★**앱과 함께 오는 플러그인의 이름은 못 씁니다.** 지금 예약된 이름은 `claude-subscription-auth`·`cli-channel`·
   `codex-subscription-auth`·`computer-use`·`dashboard`·`file-watch`·`http-bridge`·
-  `running-work`·`scheduler`·`telegram-channel` 입니다. 폴더명이 아니라 **매니페스트의 `name`** 으로 봅니다(폴더는 아무렇게나
+  `running-work`·`scheduler`·`session-context`·`telegram-channel` 입니다. 폴더명이 아니라 **매니페스트의 `name`** 으로 봅니다(폴더는 아무렇게나
   둬도 됩니다). 그 이름으로 설치하면 *"같은 이름의 번들 플러그인이 있습니다"* 로 거부됩니다 —
   그 플러그인이 꺼져 있거나 로드에 실패했어도 마찬가지입니다. 이름은 예약된 것이지 그날
   잘 떴느냐에 달린 게 아닙니다.

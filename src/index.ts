@@ -501,6 +501,8 @@ const STOPPED_NOTICE = (): string => translate("srv.turn.stopped");
 // (codex·claude·openai 등 어느 백엔드가 한도에 걸려도 동일). 그 외 에러는 원 detail 그대로 노출.
 const formatRegionAError = (detail: string, errorName?: string): string => {
   const d = detail || "";
+  // 모델이 답 없이 끝냈다(`EmptyAnswerError` — 채널 출구 판정) — 내부 오류 문장 대신 무슨 일인지와 할 일을 말한다. 이름으로만 가른다.
+  if (errorName === "EmptyAnswerError") return translate("srv.turn.emptyAnswer");
   // 처리불가 이미지(400 invalid_request + image) — 원문 JSON 대신 명확한 안내. 스레드 자가치유는
   // 어댑터가 처리(resume 무효화)하므로 여기선 사용자 안내만. [[project_bad_image_poisons_claude_resume]]
   if (/\b400\b/.test(d) && /invalid_request_error/i.test(d) && /\bimage\b/i.test(d)) {

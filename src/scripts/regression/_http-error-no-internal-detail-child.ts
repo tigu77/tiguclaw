@@ -9,7 +9,7 @@
  *  아니면 아무것도 건드리지 않고 끝난다** — 단독 실행하면 기본 홈이 사용자 홈이다. 저장소·경로 모듈은 그 확인 뒤에
  *  불러온다(형제 `_gateway-error-no-internal-detail-child.ts` 와 같은 관용구).
  */
-import { Readable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 import { existsSync, lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type http from "node:http";
@@ -53,6 +53,7 @@ if (!insideRoot(process.cwd())) refuse("cwd 가 임시 루트 밖");
 if (present(path.join(process.cwd(), "data"))) refuse("cwd 에 옛 data 가 있음");
 const dataDirEnv = process.env.DATA_DIR?.trim() ?? "";
 if (dataDirEnv !== "" && !insideRoot(dataDirEnv)) refuse("DATA_DIR 가 임시 루트 밖");
+process.env.HTTP_BRIDGE_HANDLER_TIMEOUT_MS = "50";
 const { initStore } = await import("../../store/sessions.js");
 const { getPaths } = await import("../../core/paths.js");
 const { resolveModelProfiles } = await import("../../core/llm-runtime/builtin-profiles.js");
@@ -77,11 +78,21 @@ interface Captured { status: number | null; body: string; writes: number; escape
 
 /** 첫 `writeHead` 가 `fail` 을 던지는 가짜 응답 — 라우트의 성공 쓰기가 try 안이라 그 catch 로 간다. */
 const fakeRes = (fail?: () => Error): { res: http.ServerResponse; out: Captured } => {
-  const out: Captured = { status: null, body: "", writes: 0 };
+  // 첨부는 pipeline으로 쓰므로 end만 흉내 내면 헤더 이후 전송이 실패한다.
+  const chunks: Buffer[] = [];
+  const out: Captured = {
+    status: null,
+    writes: 0,
+    get body() { return Buffer.concat(chunks).toString("utf8"); },
+  };
   let armed = fail !== undefined;
-  const res = {
+  const res = Object.assign(new Writable({
+    write(chunk: Buffer, _encoding, done) {
+      chunks.push(chunk);
+      done();
+    },
+  }), {
     headersSent: false,
-    writableEnded: false,
     writeHead(status: number) {
       if (armed) {
         armed = false;
@@ -89,13 +100,9 @@ const fakeRes = (fail?: () => Error): { res: http.ServerResponse; out: Captured 
       }
       out.status = status;
       out.writes += 1;
-      return res;
+      return this;
     },
-    end(chunk?: unknown) {
-      if (chunk !== undefined) out.body += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
-      return res;
-    },
-  };
+  });
   return { res: res as unknown as http.ServerResponse, out };
 };
 
@@ -106,7 +113,7 @@ const fakeReq = (raw: string | undefined): http.IncomingMessage => {
   return r;
 };
 
-const call = async (h: Handler, pathname: string, body: unknown, fail?: () => Error): Promise<Captured> => {
+const call = async (h: Handler, pathname: string, body: unknown, fail?: () => Error, overrides: object = {}): Promise<Captured> => {
   const { res, out } = fakeRes(fail);
   const ctx = {
     req: fakeReq(body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body)),
@@ -117,6 +124,7 @@ const call = async (h: Handler, pathname: string, body: unknown, fail?: () => Er
     bus: null,
     sseClients: new Set(),
     channelHandler: null,
+    ...overrides,
   } as never;
   try {
     await h(ctx);
@@ -133,6 +141,8 @@ void (async () => {
     if (!insideRoot(v)) refuse(`${k} 가 임시 루트 밖`);
   }
   initStore();
+  const chat = await plugin("routes-chat.ts");
+  const auth = await plugin("routes-auth.ts");
   const settings = await plugin("routes-settings.ts");
   const activity = await plugin("routes-activity.ts");
   const files = await plugin("routes-files.ts");
@@ -146,6 +156,8 @@ void (async () => {
 
   // 성공 쓰기가 try 안에 있는 라우트 전부 — 같은 입력으로 정상(200)과 합성 예외(500)를 둘 다 본다.
   const cases: Array<[string, Handler, string, unknown]> = [
+    ["history", chat.handleChatHistory, "/chat-history", undefined],
+    ["search", chat.handleChatSearch, "/chat-search?q=probe", undefined],
     ["set-default-profile", settings.handleSetDefaultProfile, "/set-default-profile", { name: profile }],
     ["set-profile-color", settings.handleSetProfileColor, "/set-profile-color", { name: profile, color: "#336699" }],
     ["set-suggestion", settings.handleSetSuggestion, "/set-suggestion", { enabled: true }],
@@ -188,11 +200,65 @@ void (async () => {
     traversal: await call(files.handleAttachmentServe, "/attachments/..%2F..%2Fsettings.json", undefined),
   };
 
+  // 외부 인증·소켓 없이 실제 레지스트리와 메시지 핸들러를 통과시킨다.
+  const { registerAuthProvider } = await import("../../core/llm-runtime/auth-registry.js");
+  const { translate } = await import("../../core/i18n.js");
+  const provider = "probe-login";
+  let failLogin = false;
+  registerAuthProvider({
+    provider, getAccessToken: async () => "",
+    login: {
+      label: "probe",
+      async begin() {
+        if (failLogin) throw synthetic();
+        return { summary: "probe plan" };
+      },
+      async finish(pasted) {
+        if (failLogin) throw pasted;
+        return { ok: false, message: "probe guidance" };
+      },
+    },
+  });
+  const begin = () => call(auth.handleAuthLoginBegin, "/auth-login-begin", { provider });
+  const finish = (pasted: string) => call(auth.handleAuthLoginFinish, "/auth-login-finish", { provider, pasted });
+  const plan = await begin();
+  const guidance = await finish(MARK);
+  failLogin = true;
+  const send = (body: unknown, overrides: object = {}) => call(chat.handleMessages, "/messages", body, undefined, {
+    channelHandler: async () => { throw synthetic(); }, ...overrides,
+  });
+  const broken = fakeReq("{}");
+  Object.assign(broken, { async *[Symbol.asyncIterator]() { throw synthetic(); } });
+  const { BODY_LIMIT_ATTACHMENTS } = await import(new URL("../../../plugins/http-bridge/http-body.ts", import.meta.url).href);
+  const atLimit = fakeReq("{");
+  atLimit.headers["content-length"] = String(BODY_LIMIT_ATTACHMENTS);
+  const large = fakeReq("{");
+  large.headers["content-length"] = String(BODY_LIMIT_ATTACHMENTS + 1);
+  // 첨부 폴더 자리를 일반 파일로 막아 실제 저장 오류를 낸다.
+  writeFileSync(path.join(p.attachmentsDir, "probe-blocked"), "blocked");
+  const edge = {
+    plan, guidance, empty: await finish(" "), begin: await begin(), finish: await finish(MARK),
+    body: await send({}, { req: broken }), large: await send({}, { req: large }), malformed: await send({}, { req: atLimit }),
+    cap: await send({ attachments: Array(11).fill({}) }),
+    save: await send({ attachments: [{ dataBase64: "YQ==" }] }, { channelName: "probe-blocked" }),
+    accepted: await send({ text: MARK }),
+    rejectedTimeout: await send({ text: MARK }, { channelHandler: async () => { throw new Error("timeout"); } }),
+    timeout: await send({ text: MARK }, { channelHandler: () => new Promise(() => {}) }),
+    stopped: await send({ text: MARK }, { channelHandler: null }),
+  };
+  let parserText = "";
+  try { JSON.parse("{"); } catch (e) { if (e instanceof Error) parserText = e.message; }
+  const expected = {
+    malformed: `invalid body: ${parserText}`,
+    large: `invalid body: ${translate("srv.body.tooLarge", { mib: Math.floor(BODY_LIMIT_ATTACHMENTS / (1024 * 1024)) })}`,
+    empty: translate("srv.auth.pasteEmpty"), cap: translate("srv.attach.tooMany", { n: 10 }),
+    save: translate("srv.attach.failed", { msg: "internal error" }) };
+
   // 깨진 설정 파일 위 쓰기 거부 — 사용자에게 전할 안내로 설계된 문장이 그대로 나가는가.
   writeFileSync(p.settings, "{ broken", "utf8");
   const corrupt = await call(settings.handleSetSuggestion, "/set-suggestion", { enabled: false });
 
-  console.log("__J__" + JSON.stringify({ mark: MARK, profile, moduleName, settingsFile: p.settings, normal, injected, input, corrupt }));
+  console.log("__J__" + JSON.stringify({ mark: MARK, profile, moduleName, settingsFile: p.settings, normal, injected, input, corrupt, edge, expected }));
 })().catch((e: unknown) => {
   console.error(`probe crashed: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
   process.exitCode = 1;

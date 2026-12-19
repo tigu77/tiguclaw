@@ -266,20 +266,22 @@ export const check: RegressionCheck = {
         `signal ${/signal:/.test(sumBlock)} · 부모취소 ${/input\.abortSignal/.test(sumBlock)} · 시간예산 ${/createIdleTimer\(/.test(sumBlock)}`,
       ),
       assert(
-        "★claude 는 **턴이 끝날 때** 남은 압축 상태를 닫는다(중단·오류로 끝나면 어느 훅도 안 온다)",
+        // ★2026-12-19 #47: 종전엔 여기서 **무조건 «실패»** 를 냈다 — 성공을 상태 메시지로만 알린 턴까지 실패로 보였다.
+        //  남은 구간은 «끝을 못 들었다» 일 뿐이라, 성공을 알았으면 성공 · 모르면 `llm.compacting_ended` 로 닫는다.
+        //  실제 종류·순서·turn_done 전 여부는 `claude-compaction-ends-once` 가 실행으로 지킨다.
+        "★claude 는 **턴이 끝날 때** 남은 압축 상태를 닫는다(중단·오류로 끝나면 어느 훅도 안 온다) — 모르면 실패라 하지 않는다",
         (() => {
           const at = src.claude.lastIndexOf("} finally {");
           const tail = at < 0 ? "" : src.claude.slice(at, at + 1200);
           return (
-            /compactStartedAt !== null/.test(tail) &&
-            /"llm\.compact_failed"/.test(tail) &&
-            /compactStartedAt = null/.test(tail)
+            /closeCompaction\(\);\s*compactTurnClosed = true;/.test(tail) &&
+            !/"llm\.compact_failed"/.test(tail)
           );
         })(),
         (() => {
           const at = src.claude.lastIndexOf("} finally {");
           const tail = at < 0 ? "" : src.claude.slice(at, at + 1200);
-          return `잔여판정 ${/compactStartedAt !== null/.test(tail)} · 끝신호 ${/"llm\.compact_failed"/.test(tail)} · 상태해제 ${/compactStartedAt = null/.test(tail)}`;
+          return `성공확정·모름종료·늦은훅차단 ${/closeCompaction\(\);\s*compactTurnClosed = true;/.test(tail)} · 무조건 실패 ${/"llm\.compact_failed"/.test(tail)}`;
         })(),
       ),
     );

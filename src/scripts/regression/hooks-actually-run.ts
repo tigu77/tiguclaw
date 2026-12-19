@@ -128,6 +128,33 @@ const run = async (): Promise<Assertion[]> => {
     ),
   );
 
+  // ── ③-2 ★시그널로 끝난 훅의 잔여 출력은 채택되지 않는다 (2026-12-18) ─────────
+  out.push(
+    assert(
+      "★시그널로 끝난 훅의 stdout 은 추가 지침·답변에 채택되지 않고, 비정상으로 진단되며, 차단도 아니다",
+      got.signalHookRan === true && got.signalOutputNotAdopted === true && got.signalDiagnosed === true && got.signalDoesNotBlock === true,
+      `실행=${String(got.signalHookRan)} 미채택=${String(got.signalOutputNotAdopted)} 진단=${String(got.signalDiagnosed)} 무차단=${String(got.signalDoesNotBlock)}`,
+    ),
+  );
+  out.push(
+    assert(
+      "★시한에 걸려 죽은 훅의 stdout 도 채택되지 않고, 비정상으로 진단되며, 턴은 제때 지나간다",
+      got.timeoutHookRan === true &&
+        got.timeoutOutputNotAdopted === true &&
+        got.timeoutDiagnosed === true &&
+        got.timeoutDoesNotBlock === true &&
+        got.timeoutResolved === true,
+      `실행=${String(got.timeoutHookRan)} 미채택=${String(got.timeoutOutputNotAdopted)} 진단=${String(got.timeoutDiagnosed)} 무차단=${String(got.timeoutDoesNotBlock)} ${String(got.timeoutResolvedMs)}ms`,
+    ),
+  );
+  out.push(
+    assert(
+      "대조: 정상 종료(exit 0)한 훅의 stdout 은 그대로 채택된다",
+      got.normalExitOutputAdopted === true,
+      String(got.normalExitOutputAdopted),
+    ),
+  );
+
   // ── ④ 여섯 이벤트 전부 **실제로** 돈다 ──────────────────────────────────────
   out.push(
     assert(

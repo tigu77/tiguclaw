@@ -7,10 +7,20 @@
  * ★프로세스 메모리로 충분하다 — 한 홈엔 데몬 하나이고, 재시작하면 도는 요약도 없다.
  */
 const revisions = new Map<string, number>();
+/** 리비전이 오를 때 알림을 받는 쪽 — 지금은 «현재 세션 컨텍스트» 측정 무효화(`core/session-context.ts`)뿐이다. */
+const listeners = new Set<(threadKey: string) => void>();
 
 /** 요약 저장·삭제·대화 경계 변경마다 부른다. */
 export const bumpThreadRevision = (threadKey: string): void => {
   revisions.set(threadKey, (revisions.get(threadKey) ?? 0) + 1);
+  for (const fn of listeners) {
+    try { fn(threadKey); } catch { /* 듣는 쪽 실패가 요약·경계 저장을 무르지 않는다 */ }
+  }
+};
+
+/** 리비전이 오르면 부를 함수를 건다(요약·초기화로 그 대화의 지난 측정이 낡았다는 신호). */
+export const onThreadRevision = (fn: (threadKey: string) => void): void => {
+  listeners.add(fn);
 };
 
 export const threadRevision = (threadKey: string): number => revisions.get(threadKey) ?? 0;

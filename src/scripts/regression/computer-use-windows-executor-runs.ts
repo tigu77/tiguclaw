@@ -72,6 +72,20 @@ export const check: RegressionCheck = {
     const clixml =
       '#< CLIXML\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04">' +
       "<S S=\"Error\">Add-Type : (10,14) : error CS0246: 'using' 중복 선언_x000D__x000A_</S></Objs>";
+    const entities = cleanPowerShellError(
+      '#< CLIXML\n<Objs><S S="Error">오류: &lt;a&gt;&amp;&quot;x&quot; / &amp;lt;&amp;gt;&amp;amp;&amp;quot;</S></Objs>',
+    );
+    out.push(
+      assert(
+        "CLIXML 오류의 XML 이스케이프는 한 단계만 푼다",
+        entities === '오류: <a>&"x" / &lt;&gt;&amp;&quot;',
+        entities,
+      ),
+    );
+    const denied = cleanPowerShellError(
+      '#< CLIXML\n<Objs><S S="Error">At line:1 char:100</S><S S="Error">Denied</S></Objs>',
+    );
+    out.push(assert("긴 위치 줄보다 실제 오류를 선택한다", denied === "Denied", denied));
     const cleaned = cleanPowerShellError(clixml);
     out.push(
       assert(
@@ -80,12 +94,12 @@ export const check: RegressionCheck = {
         String(cleaned).slice(0, 90),
       ),
     );
+    const plain = "Add-Type : 그냥 오류 &lt; &amp;";
     out.push(
       assert(
         "CLIXML 이 아니면 그대로 준다 · 빈 입력은 «없음»(지어내지 않는다)",
-        cleanPowerShellError("Add-Type : 그냥 오류") === "Add-Type : 그냥 오류" &&
-          cleanPowerShellError("   ") === null,
-        `${String(cleanPowerShellError("Add-Type : 그냥 오류"))} / ${String(cleanPowerShellError("   "))}`,
+        cleanPowerShellError(plain) === plain && cleanPowerShellError("   ") === null,
+        `${String(cleanPowerShellError(plain))} / ${String(cleanPowerShellError("   "))}`,
       ),
     );
 

@@ -78,6 +78,14 @@ const textOf = (r: { content: Array<{ type: string; text?: string }> }): string 
 const readTool = (fromSession: string): ToolReg =>
   toolOf(createSpawnAgentMcpServer({ text: "x", threadKey: fromSession, channel: "http-bridge" } as never), "read_worker_result");
 const read = async (fromSession: string, args: Record<string, unknown>): Promise<string> => textOf(await readTool(fromSession).handler(args, {}));
+/** ★다른 대화의 단건 = «없는 id» 와 **같은 응답 전체**(오류 표시 포함) — 진짜 없는 id 의 응답에서 id 만 바꿔 비교한다. */
+const MISSING_ID = "crr-no-such-job";
+const sameAsMissing = async (from: string, id: string, extra: Record<string, unknown> = {}): Promise<boolean> => {
+  const norm = (r: unknown, from: string): string => JSON.stringify(r).split(from).join("<ID>");
+  const got = await readTool(from).handler({ job_id: id, ...extra }, {});
+  const missing = await readTool(from).handler({ job_id: MISSING_ID, ...extra }, {});
+  return norm(got, id) === norm(missing, MISSING_ID) && (got as { isError?: boolean }).isError === true;
+};
 const listWorkers = async (session: string): Promise<string> =>
   textOf(await toolOf(createWorkerMcpServer({ text: "x", threadKey: session, channel: "http-bridge" } as never), "list_workers").handler({}, {}));
 const dashOne = async (jobId: string): Promise<Record<string, unknown>> => {
@@ -195,6 +203,24 @@ if (phase === "persist-b") {
   out.readLegacyDone = await read(P, { job_id: "legacy-done" });
   out.readLegacyFailed = await read(P, { job_id: "legacy-failed" });
   out.readUnknown = await read(P, { job_id: "no-such-id" });
+  // ★다른 대화의 단건 = «없는 id» 와 같은 응답 — 저장 행(완료·본문 있는 실패·본문 없는 실패·취소·구버전·상한 표기)과 메모리(진행 중·방금 완료).
+  {
+    const asMissing = (id: string, extra: Record<string, unknown> = {}): Promise<boolean> => sameAsMissing("dashboard:crr-other", id, extra);
+    const runningId = mk("진행중", P);
+    const memDone = mk("메모리완료", P);
+    wj.markDone(memDone, "MEM_BODY");
+    out.foreignPersist = {
+      done: await asMissing(ids.D!), failedBody: await asMissing(ids.F1!), failedNoBody: await asMissing(ids.F0!), cancelled: await asMissing(ids.C!),
+      legacyDone: await asMissing("legacy-done"), legacyFailed: await asMissing("legacy-failed"), capped: await asMissing(ids.BIG!),
+      running: await asMissing(runningId), memDone: await asMissing(memDone), memDoneOffset: await asMissing(memDone, { offset: 5 }),
+    };
+    // 빈 대화 키끼리도 일치로 치지 않는다(목록 `listChildJobs` 와 같다) — 소유 키가 빈 작업을 빈 키 호출이 읽어도 «없는 id».
+    const emptyOwned = mk("빈키소유", "");
+    wj.markDone(emptyOwned, "EMPTY_BODY");
+    out.emptyKeyBlocked = await sameAsMissing("", emptyOwned);
+    out.ownMem = { running: (await read(P, { job_id: runningId })).includes("진행 중"), done: (await read(P, { job_id: memDone })).includes("MEM_BODY") };
+    wj.markCancelled(runningId, "정리");
+  }
   out.list = await read(P, {});
   out.listWorkers = await listWorkers(P);
   const big = wj.getJobForRead(ids.BIG!);
@@ -253,6 +279,7 @@ if (phase === "delivery-a") {
   // 정상 경로 — NULL 이어야 한다.
   {
     const parent = mk("부모", S, TG);
+    ids.parent = parent; // 자식 단건은 그 자식을 띄운 대화(`worker:<parent>`)에서 읽는다
     wj.setJobResultChannel(parent, (await import("../../core/steering.js")).createSteeringChannel());
     ids.childBox = mk("결과함자식", `worker:${parent}`, { detached: true });
     await wj.onWorkerComplete(ids.childBox, { result: "자식 결과" });
@@ -267,6 +294,30 @@ if (phase === "delivery-a") {
     wj.releaseJobJoin(claim, { handedOff: true });
     await sleep(50);
     wj.markDone(parent, "끝"); // 아래 재시작 복구가 «도는 중» 으로 잡지 않게(이 프로세스의 진짜 running 행이다)
+    // 소환자가 먼저 끝난 자식의 실패 — 보고가 소유 세션(crr-s10)으로 환원된다(그 세션이 원문을 읽는 대화).
+    const gone2 = mk("끝난부모2", "dashboard:crr-s10", TG);
+    wj.markDone(gone2, "끝");
+    ids.orphanParent = gone2;
+    ids.orphan = mk("고아자식", `worker:${gone2}`, { ...TG, detached: true });
+    await wj.onWorkerComplete(ids.orphan, { error: "ORPHAN_ERR_MARK" });
+    // 재시작 전(메모리 잡 + 표의 전달 상태) — 보고받은 세션·띄운 대화는 읽고, 무관한 대화는 «없는 id».
+    out.orphanMem = {
+      inMemory: wj.getJob(ids.orphan) !== undefined,
+      owner: (await read("dashboard:crr-s10", { job_id: ids.orphan })).includes("ORPHAN_ERR_MARK"),
+      spawner: (await read(`worker:${gone2}`, { job_id: ids.orphan })).includes("ORPHAN_ERR_MARK"),
+      otherBlocked: await sameAsMissing("dashboard:crr-other", ids.orphan),
+    };
+    // 전달 상태 조회가 던지면(표를 잠시 숨긴다) 보고 귀속 근거가 없다 — 띄운 대화만 읽고, 보고받은 세션·무관한 대화는 «없는 id»(닫힌 쪽).
+    sessions.getDb().exec(`ALTER TABLE worker_jobs RENAME TO worker_jobs_hidden`);
+    try {
+      out.orphanNoticeFail = {
+        spawner: (await read(`worker:${gone2}`, { job_id: ids.orphan })).includes("ORPHAN_ERR_MARK"),
+        ownerClosed: await sameAsMissing("dashboard:crr-s10", ids.orphan),
+        otherBlocked: await sameAsMissing("dashboard:crr-other", ids.orphan),
+      };
+    } finally {
+      sessions.getDb().exec(`ALTER TABLE worker_jobs_hidden RENAME TO worker_jobs`);
+    }
   }
   // 재시작 중단 통지 — 이전 프로세스의 running 행
   tgMode = "fail";
@@ -297,11 +348,24 @@ if (phase === "delivery-b") {
 
   // ── 조회 도구 출력(§4-3) — 재시작 뒤 · 다른 대화에서 단건 ───────────────────────────────────────
   out.readA = await read(S, { job_id: ids.A });
-  out.readAOther = await read("dashboard:crr-other", { job_id: ids.A });
+  // ★다른 대화의 단건은 «없는 id» 와 같은 응답 — 재시작 뒤 저장 행에서도.
+  const asMissing = (from: string, id: string): Promise<boolean> => sameAsMissing(from, id);
+  out.foreignRead = {
+    aFromOther: await asMissing("dashboard:crr-other", ids.A!), // 미전달 실패 · 전달 상태 있음
+    bFromOther: await asMissing("dashboard:crr-other", ids.B!), // 전달됨
+    cFromS: await asMissing(S, ids.C!), // 스케줄 소유
+    hFromOther: await asMissing("dashboard:crr-other", ids.H!), // 재시작 중단
+    childFromS: await asMissing(S, ids.childBox!), // 손자 — 띄운 대화는 worker:<parent>
+    orphanFromOther: await asMissing("dashboard:crr-other", ids.orphan!),
+    aFromEmpty: await asMissing("", ids.A!), // 대화 키 없는 호출
+    aFromOtherOffset: await sameAsMissing("dashboard:crr-other", ids.A!, { offset: 99_999 }),
+  };
+  out.readOrphanOwner = await read("dashboard:crr-s10", { job_id: ids.orphan }); // 보고받은 세션
+  out.readOrphanSpawner = await read(`worker:${ids.orphanParent}`, { job_id: ids.orphan }); // 띄운 대화
   out.readARCH = await read("dashboard:crr-arch", { job_id: ids.ARCH });
   out.readC = await read("scheduler:7", { job_id: ids.C });
   out.readB = await read(S, { job_id: ids.B });
-  out.readChild = await read(S, { job_id: ids.childBox });
+  out.readChild = await read(`worker:${ids.parent}`, { job_id: ids.childBox });
   out.listS = await read(S, {});
   out.listWorkersS = await listWorkers(S);
   out.dashA = (await dashOne(ids.A!)).notice;

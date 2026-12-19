@@ -209,7 +209,11 @@ export const redeliveryLimitOf = (row: { jobId: string; threadKey: string; statu
 
 /** 저장 스냅숏 → 재전달 본문(머리 한 줄 + 렌더러 + 저장 상한 표기). 작업을 다시 돌리지 않는다. */
 export const renderRedelivery = (row: PersistedWorkerJob, now: number = Date.now()): string => {
-  const status = row.status === "running" ? "failed" : row.status;
+  // 종료 상태만 남은 경우 원문이 있는 것처럼 꾸미거나 작업 실패로 바꾸지 않는다.
+  if (row.status === "running" || ((row.status === "done" || row.status === "failed") && row.resultText === undefined && row.errorText === undefined)) {
+    return translate("srv.job.reportUnavailable", { label: row.label });
+  }
+  const status = row.status;
   const limit = redeliveryLimitOf(row);
   const body = renderJobNotice(
     {

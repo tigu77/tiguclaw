@@ -343,19 +343,96 @@ export const listMemoriesForIndex = (
 // ★배경: 예전엔 쿼리 전체를 한 phrase 로 quote → 문장 전체가 연속으로 나와야만 매치돼
 //  대화체 입력에 사실상 0건이었다(실증). 트라이그램 OR 은 부분·조사(스케줄"이" → "스케줄"
 //  트라이그램)까지 회수(실증 0→다수). bm25 가 흔한 트라이그램(낮은 IDF)을 자연 down-weight.
+// ★글자는 **코드 포인트**로 센다 (2026-12-19) — FTS5 trigram 이 그렇게 센다. UTF-16 단위로 자르면 보충 평면 글자
+//  (일부 한자·이모지)가 반으로 갈려 그 낱말의 그램이 아무것과도 안 맞았다(재현: «𠮷野家» 0건).
 const QUERY_TRIGRAM_CAP = 64;
-const queryToTrigrams = (q: string): string[] => {
-  const words = q
-    .split(/[\s,.;:!?()[\]{}"'`~/\\|@#$%^&*+=<>·…\n\t-]+/u)
-    .filter((w) => w.length >= 3);
+// 질의를 낱말로 가르는 곳은 여기 하나다 — 긴 낱말(3-그램 → FTS)과 짧은 낱말(이름·설명 직접 일치)이 같은 조각에서 나온다.
+//  · `#`·`+` 는 조각에 남긴다(C# ≠ C++). 긴 낱말은 종전대로 그 둘에서도 갈라 세 글자 이상인 것만 쓴다.
+//  · 세 글자 이상인지는 조각을 감싼 문장부호(종결·인용·괄호 — «「UI」»·«무기。»)와 앞의 `#`(«#버그»)를 벗기고 센다.
+//    친 그대로와 합성형(NFC) 둘 다로 센다 — 분해형으로 친 두 글자가 긴 낱말로 새지 않는다.
+//  · 벗긴 것에 긴 낱말이 있으면 그 조각은 **친 그대로** 그램이 된다(종전과 같은 그램 — «「壱弐参」» 의 괄호도 그램에 남는다).
+//    없으면 벗긴 것이 짧은 낱말이다. 글자·숫자가 없으면(기호뿐) 낱말이 아니다.
+const WRAP_HEAD = /^[#\p{Terminal_Punctuation}\p{Quotation_Mark}\p{Ps}\p{Pe}\p{Pi}\p{Pf}]$/u;
+const WRAP_TAIL = /^[\p{Terminal_Punctuation}\p{Quotation_Mark}\p{Ps}\p{Pe}\p{Pi}\p{Pf}]$/u;
+const isLongWord = (w: string): boolean => Math.min(Array.from(w).length, Array.from(w.normalize("NFC")).length) >= 3;
+const splitQuery = (q: string): { long: string[][]; short: string[] } => {
+  const long: string[][] = [];
+  const short: string[] = [];
+  for (const raw of q.split(/[\s,.;:!?()[\]{}"'`~/\\|@$%^&*=<>·…\n\t-]+/u)) {
+    const chars = Array.from(raw);
+    let from = 0;
+    let to = chars.length;
+    while (from < to && WRAP_HEAD.test(chars[from]!)) from += 1;
+    while (to > from && WRAP_TAIL.test(chars[to - 1]!)) to -= 1;
+    const piece = chars.slice(from, to).join("");
+    if (piece.split(/[#+]+/u).some(isLongWord)) {
+      for (const w of raw.split(/[#+]+/u)) if (isLongWord(w)) long.push(Array.from(w));
+    } else if (/[\p{L}\p{N}]/u.test(piece)) short.push(piece);
+  }
+  return { long, short };
+};
+const wordsToTrigrams = (words: readonly string[][]): string[] => {
   const seen = new Set<string>();
   for (const w of words) {
     for (let i = 0; i + 3 <= w.length; i++) {
-      seen.add(w.slice(i, i + 3));
+      seen.add(w.slice(i, i + 3).join(""));
       if (seen.size >= QUERY_TRIGRAM_CAP) return [...seen];
     }
   }
   return [...seen];
+};
+
+// ─── 짧은 낱말 (2026-12-19) ─────────────────────────────────────────────────
+// 그램이 하나도 안 나오는 낱말(«무기»·«UI»·«C#»·«剣»)은 위 경로에서 통째로 사라진다 — 단독이면 0건이고,
+// 긴 낱말과 섞이면 «Editor UI» 와 «Editor AI» 가 같은 질의가 됐다. 그런 낱말만 **이름·설명**에서 직접 찾는다
+// (본문은 보지 않는다 · 색인·저장 원문 그대로).
+//  · 일치는 **낱말 경계**에서만 센다(앞뒤가 글자·숫자가 아닌 자리) — «UI» 가 build 에, «R» 이 모든 r 에 걸리지 않는다.
+//  · 단, 대소문자가 없는 글자(Unicode Lo·Lm — 한글·한자·가나 등)로만 된 두 글자 이상 낱말은 어디에 있든 센다.
+//    붙여 쓰거나 조사·접사가 붙는 표기(«사신의»·«用户偏好»)를 찾기 위해서다. 언어 목록이 아니라 글자 속성으로 가른다
+//    (같은 속성의 띄어 쓰는 문자 — 아랍 문자 등 — 도 부분 일치가 된다. 알려 둔 한계다).
+//  · 비교는 양쪽을 NFC·소문자로 맞춘다(저장 원문은 그대로).
+const SHORT_TERM_CAP = 16;
+const foldForMatch = (s: string): string => s.normalize("NFC").toLowerCase();
+const WORD_CHAR_AT_START = /^[\p{L}\p{N}\p{M}]/u;
+const WORD_CHAR_AT_END = /[\p{L}\p{N}\p{M}]$/u;
+const shortTermMatcher = (term: string): ((text: string) => boolean) => {
+  if (Array.from(term).length >= 2 && /^[\p{Lo}\p{Lm}\p{M}]+$/u.test(term)) return (text) => text.includes(term);
+  const guardBefore = WORD_CHAR_AT_START.test(term);
+  const guardAfter = WORD_CHAR_AT_END.test(term);
+  return (text) => {
+    for (let at = text.indexOf(term); at >= 0; at = text.indexOf(term, at + 1)) {
+      const joinedBefore = guardBefore && WORD_CHAR_AT_END.test(text.slice(0, at));
+      const joinedAfter = guardAfter && WORD_CHAR_AT_START.test(text.slice(at + term.length));
+      if (!joinedBefore && !joinedAfter) return true;
+    }
+    return false;
+  };
+};
+
+/**
+ * 짧은 낱말이 걸린 행 — 행마다 «그 낱말이 몇 행에 걸렸나» 를 **드문 것부터** 늘어놓는다.
+ * 비교는 앞에서부터 한다(`byRarity`): 가장 드문 낱말이 걸린 행이 먼저고, 같으면 다음 낱말이 가른다. 점수로 더하지 않는다 —
+ * 더하면 흔한 낱말 여럿(«we»·«on»·«to»)이 드문 낱말 하나(«C#»)를 이긴다. 불용어 목록이 없다.
+ */
+const shortTermHits = (
+  heads: readonly { id: number; text: string }[],
+  terms: readonly string[],
+): Map<number, number[]> => {
+  const hit = new Map<number, number[]>();
+  for (const term of terms) {
+    const matches = shortTermMatcher(term);
+    const rows = heads.filter((h) => matches(h.text));
+    for (const h of rows) hit.set(h.id, [...(hit.get(h.id) ?? []), rows.length]);
+  }
+  for (const counts of hit.values()) counts.sort((x, y) => x - y);
+  return hit;
+};
+const byRarity = (a: readonly number[], b: readonly number[]): number => {
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const d = (a[i] ?? Infinity) - (b[i] ?? Infinity);
+    if (d !== 0) return d;
+  }
+  return 0;
 };
 
 /**
@@ -407,9 +484,11 @@ export const searchMemories = (
   if (trimmed === "") return [];
 
   // FTS5 MATCH against description+body+name; bm25 ascending = best first.
-  // 트라이그램 OR (위 queryToTrigrams). 각 그램을 quote 해 FTS5 문법문자 중화.
-  const grams = queryToTrigrams(trimmed);
-  if (grams.length === 0) return [];
+  // 트라이그램 OR (위 wordsToTrigrams). 각 그램을 quote 해 FTS5 문법문자 중화.
+  const words = splitQuery(trimmed);
+  const grams = wordsToTrigrams(words.long);
+  const shortTerms = [...new Set(words.short.map(foldForMatch))].slice(0, SHORT_TERM_CAP);
+  if (grams.length === 0 && shortTerms.length === 0) return [];
   const matchExpr = grams
     .map((g) => `"${g.replace(/"/g, '""')}"`)
     .join(" OR ");
@@ -428,8 +507,8 @@ export const searchMemories = (
   //   ② **아카이브가 매칭되면 최소 한 칸은 준다** — 안 그러면 «검색으로 계속 찾힌다» 는
   //      아카이브의 존재 이유가 live 가 많아지는 순간 조용히 죽는다.
   //  ★상수는 «1» 하나이고 그건 «0 이 아니다» 라는 뜻이다 — 직감으로 고른 임계가 아니다.
-  const pick = (archived: boolean, n: number): MemoryRow[] =>
-    n <= 0
+  const pickLong = (archived: boolean, n: number): MemoryRow[] =>
+    grams.length === 0
       ? []
       : (db
           .prepare(
@@ -442,6 +521,82 @@ export const searchMemories = (
              LIMIT ?`,
           )
           .all(matchExpr, n) as MemoryRow[]);
+  // ★짧은 낱말이 있을 때만 타는 길 (2026-12-19). **종전 FTS 줄에서 바뀌는 것은 많아야 끝 행 하나다.**
+  //  · 고르는 행 ①: 짧은 낱말이 걸린 행 가운데 이름·설명에 질의 그램(긴 낱말)을 가장 많이 가진 것 — «Editor UI» 의 UI 쪽.
+  //    고르는 행 ②: 가장 드문 짧은 낱말이 걸린 것 — «scheduler notification C#» 의 C# 쪽(긴 낱말이 군말일 때의 길).
+  //    둘은 서로를 대신하지 못한다: ①만 보면 군말 긴 낱말이 C# 을 가리고, ②만 보면 우연히 드문 군말(«OK»)이 UI 를 가린다.
+  //    동률은 긴 낱말의 FTS 순서(한도와 무관한 전체 순서 — 본문으로 걸린 것도 센다) → 최근 고친 것 순이다.
+  //  · **줄 밖에서 드는 행은 하나뿐이다**(①이 줄 밖이면 ①, 아니면 ②). 줄이 찼으면 그 행은 FTS 줄의 끝 행과 자리를 바꾼다 —
+  //    짧은 낱말이 군말(«we»·«on»)이어도, 몇 개여도 종전 줄의 나머지는 전부 남는다.
+  //    끝 행이 1위이거나(한도 1) 고른 행이면 들이지 않는다 — 고른 행이 다른 고른 행에 밀려 나가지 않는다.
+  //  · 순서: 결과에 남은 고른 행(①, ②)이 앞이고 FTS 줄의 나머지가 뒤따른다.
+  //    보관분만 다르다 — 합칠 때 보관분은 한 칸뿐일 수 있고 그 칸은 줄의 맨 앞이라, 순서가 곧 «무엇이 실리나» 다.
+  //    그래서 보관분에서는 이름·설명의 질의 그램(긴 낱말)이 FTS 1위가 가진 것(이름·설명·본문)보다 적지 않은 고른 행만 앞에 서고,
+  //    그 밖의 고른 행은 FTS 1위 바로 뒤다(제가 1위면 그대로 1위): 같은 긴 낱말을 가진 두 행(«Editor WX»·«Editor WY»)은
+  //    짧은 낱말에 따라 갈리고, 군말(«we»)이 걸렸을 뿐 긴 낱말은 없거나 우연히 조금 겹친 행은 긴 낱말의 정답을 못 넘는다.
+  //  · FTS 줄이 한도보다 짧으면 남는 칸은 짧은 낱말로 찾은 나머지 행이 ②의 순서로 채운다(짧은 낱말뿐인 질의는 전부 이 줄).
+  //  · 두 경로의 점수는 단위가 달라 섞지 않는다(경위는 작업 기록 참조).
+  const pickWithShortTerms = (archived: boolean, n: number): MemoryRow[] => {
+    const long = pickLong(archived, n);
+    const heads = (
+      db
+        .prepare(
+          `SELECT id, name, description, updated_at FROM memories WHERE archived_at IS ${archived ? "NOT NULL" : "NULL"}`,
+        )
+        .all() as { id: number; name: string; description: string; updated_at: number }[]
+    ).map((h) => ({ id: h.id, text: foldForMatch(`${h.name} ${h.description}`), updatedAt: h.updated_at }));
+    const hit = shortTermHits(heads, shortTerms);
+    if (hit.size === 0) return long;
+    const folded = grams.map(foldForMatch);
+    const inLine = new Set(long.map((r) => r.id));
+    const ftsOrder = new Map<number, number>();
+    if (grams.length > 0) {
+      const ids = db
+        .prepare(
+`SELECT rowid AS id FROM memories_fts WHERE memories_fts MATCH ? ORDER BY bm25(memories_fts)`
+        )
+        .all(matchExpr) as { id: number }[];
+      ids.forEach((r, i) => ftsOrder.set(r.id, i));
+    }
+    type Cand = { id: number; counts: number[]; overlap: number; outside: number; fts: number; updatedAt: number };
+    const cands: Cand[] = heads
+      .filter((h) => hit.has(h.id))
+      .map((h) => ({
+        id: h.id,
+        counts: hit.get(h.id)!,
+        overlap: folded.filter((g) => h.text.includes(g)).length,
+        outside: inLine.has(h.id) ? 0 : 1,
+        fts: ftsOrder.get(h.id) ?? Number.MAX_SAFE_INTEGER,
+        updatedAt: h.updatedAt,
+      }));
+    const tie = (x: Cand, y: Cand): number => x.fts - y.fts || y.updatedAt - x.updatedAt || x.id - y.id;
+    const byTerm = [...cands].sort((x, y) => byRarity(x.counts, y.counts) || tie(x, y));
+    const byTopic = [...cands].sort((x, y) => y.overlap - x.overlap || byRarity(x.counts, y.counts) || tie(x, y));
+    const picks = [...new Set([byTopic[0]!, byTerm[0]!])];
+    const full = long.length >= n;
+    const last = long[long.length - 1];
+    const lastStays = last !== undefined && (long.length === 1 || picks.some((c) => c.id === last.id));
+    const entering = full && lastStays ? undefined : picks.find((c) => c.outside === 1);
+    const line = entering !== undefined && full ? long.slice(0, -1) : long;
+    const chosen = picks.filter((c) => c === entering || c.outside === 0);
+    const top = line[0];
+    const topText = top === undefined ? "" : foldForMatch(`${top.name} ${top.description} ${top.body}`);
+    const topOverlap = folded.filter((g) => topText.includes(g)).length;
+    // 겹침 0 은 앞에 서지 못한다 — 1위의 겹침이 0 으로 세어질 때가 있다(FTS 와 이 비교의 글자 접기가 다르다: 어말 시그마 · 분해형).
+    const ahead = chosen.filter((c) => !archived || c.id === top?.id || (c.overlap > 0 && c.overlap >= topOverlap));
+    const behind = chosen.filter((c) => !ahead.includes(c));
+    const row = db.prepare(
+      `SELECT id, type, name, description, body, created_at, updated_at FROM memories WHERE id = ?`,
+    );
+    const fetch = (cs: readonly { id: number }[]): MemoryRow[] => cs.map((c) => row.get(c.id) as MemoryRow);
+    const others = line.filter((r) => !chosen.some((c) => c.id === r.id));
+    const topRow = others.filter((r) => r.id === top?.id);
+    const main = [...fetch(ahead), ...topRow, ...fetch(behind), ...others.filter((r) => r.id !== top?.id)];
+    const have = new Set(main.map((r) => r.id));
+    return [...main, ...fetch(byTerm.filter((c) => !have.has(c.id)).slice(0, n - main.length))];
+  };
+  const pick = (archived: boolean, n: number): MemoryRow[] =>
+    n <= 0 ? [] : shortTerms.length > 0 ? pickWithShortTerms(archived, n) : pickLong(archived, n);
   const rows =
     opts?.includeArchived === true
       ? mergeSearchHits(pick(false, limit), pick(true, limit), limit)
@@ -925,7 +1080,8 @@ export const indexJsonlIfNeeded = (input: {
       const parsed = parseJsonlLine(line);
       if (parsed === undefined) continue;
       if (parsed.messageUuid !== undefined) lastMessageUuid = parsed.messageUuid;
-      if (parsed.content === "") continue;
+      // 공백뿐인 줄도 빈 줄과 같다(2026-12-18) — 모델이 공백만 내고 끝난 턴이 뒤늦은 색인으로 빈 비서 답 행이 되지 않게.
+      if (parsed.content.trim() === "") continue;
       // ★여기가 부풀던 자리다 — jsonl 의 user 메시지는 우리가 넘긴 **조립 프롬프트 전문**
       //  (헌법+메모리+스킬 인덱스)이라 한 줄 입력이 25KB 로 들어온다. 원문은 그대로 넣고,
       //  색인용만 프리픽스를 뺀다(같을 땐 NULL — 본문 이중 저장 0).

@@ -185,18 +185,24 @@ export const check: RegressionCheck = {
           if ("turns" in claude.params || "from" in claude.params)
             bad.push(`모르는데 숫자를 넘김=${JSON.stringify(claude.params)}`);
           if (zeros.key !== "sys.compact.doneNoCounts") bad.push(`0턴 문구=${zeros.key}`);
+          // 2026-12-19 #47: Claude 가 상태 메시지로만 성공을 알리면 요약 길이도 모른다 — «요약 0자» 를 그리면 거짓이다.
+          const noSize = pick({}, "");
+          if (noSize.key !== "sys.compact.doneNoSize" || "to" in noSize.params)
+            bad.push(`길이 모름 문구=${noSize.key}/${JSON.stringify(noSize.params)}`);
+          const zeroSize = pick({ summaryChars: 0 }, "");
+          if (zeroSize.key !== "sys.compact.doneNoCounts") bad.push(`측정된 0자 문구=${zeroSize.key}`);
           if (!/compactDoneMessage\(p, took\)/.test(sse))
             bad.push("렌더가 이 판정을 안 지남");
           return bad.length === 0;
         })(),
-        bad.length === 0 ? "문구 선택 판정을 실행해 확인(아는/모르는/0턴)" : bad.join(" · "),
+        bad.length === 0 ? "문구 선택 판정을 실행해 확인(아는/모르는/0턴/길이 모름/측정된 0자)" : bad.join(" · "),
       ),
     );
 
     // ── ④ 문구가 실재한다(양문) ─────────────────────────────────────────────────
     const ko = JSON.parse(await readRel("../../../locales/ko.json")) as Record<string, string>;
     const en = JSON.parse(await readRel("../../../locales/en.json")) as Record<string, string>;
-    const need = ["sys.compact.failed", "sys.compact.doneNoCounts"];
+    const need = ["sys.compact.failed", "sys.compact.doneNoCounts", "sys.compact.doneNoSize"];
     const missing = need.flatMap((k) =>
       [
         ["ko", ko[k]],
@@ -238,18 +244,25 @@ export const check: RegressionCheck = {
         //  **성공 직후 턴 마무리가 가짜 «압축 실패»** 를 낸다. 그 catch 가 있는 유일한 이유가
         //  «발행이 던질 수 있다» 인데, 바로 그 경우에 불변식이 깨졌다.
         "★압축 상태 해제가 **발행보다 먼저**다(발행이 던져도 가짜 실패가 안 난다)",
+        // 2026-12-19 #47: 끝 발행이 `publishCompactEnd` 한 곳으로 모였다 — 구간을 닫는 두 함수(성공/모름 `closeCompaction`,
+        //  명시 실패 `failCompaction`)에서 해제가 발행 앞인지 보고, `PostCompact`·상태 메시지 분기는 직접 발행하지 않는지 본다.
         (() => {
-          const at = claudeSrc.indexOf("PostCompact:");
-          const blk = at < 0 ? "" : claudeSrc.slice(at, at + 1500);
-          const clear = blk.indexOf("compactStartedAt = null");
-          const pub = blk.indexOf("getEventBus().publish");
+          const order = (name: string): boolean => {
+            const at = claudeSrc.indexOf(`const ${name} = (`);
+            const blk = at < 0 ? "" : claudeSrc.slice(at, claudeSrc.indexOf("};", at));
+            const clear = blk.indexOf("compactStartedAt = null");
+            const pub = blk.indexOf("publishCompactEnd(");
+            return clear >= 0 && pub >= 0 && clear < pub;
+          };
+          const pAt = claudeSrc.indexOf("PostCompact:");
+          const pBlk = pAt < 0 ? "" : claudeSrc.slice(pAt, claudeSrc.indexOf("] satisfies HookCallbackMatcher[]", pAt));
           const fAt = claudeSrc.indexOf('compact_result === "failed"');
           const fBlk = fAt < 0 ? "" : claudeSrc.slice(fAt, fAt + 700);
-          const fClear = fBlk.indexOf("compactStartedAt = null");
-          const fPub = fBlk.indexOf("getEventBus().publish");
-          return clear >= 0 && pub >= 0 && clear < pub && fClear >= 0 && fPub >= 0 && fClear < fPub;
+          return order("closeCompaction") && order("failCompaction") &&
+            /noteCompactSuccess\(/.test(pBlk) && !/getEventBus\(\)\.publish/.test(pBlk) &&
+            /failCompaction\(/.test(fBlk) && !/getEventBus\(\)\.publish/.test(fBlk);
         })(),
-        "성공·실패 두 경로 모두 해제가 발행 앞",
+        "구간을 닫는 두 함수에서 해제가 발행 앞 · 성공·실패 경로는 직접 발행하지 않음",
       ),
       assert(
         // ★O8: 같은 `/stop` 이 openai 에선 요약을 끊고 codex 에선 계속 돌았다.

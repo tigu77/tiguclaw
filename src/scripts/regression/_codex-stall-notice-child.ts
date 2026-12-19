@@ -6,13 +6,17 @@
  *
  * 출력: 마지막 줄에 JSON 한 줄 `{ turns: { [name]: { stalls: [...], logs: [...], outcome } } }`.
  */
-process.env.CODEX_NO_PROGRESS_MS = "700";
+// `trickle` 인자 — 진전은 계속 흐르는데 턴 벽시계 상한이 먼저 터지는 경로만 돈다(노브가 import 시점 값이라 실행을 가른다).
+const TRICKLE = process.argv[2] === "trickle";
+process.env.CODEX_NO_PROGRESS_MS = TRICKLE ? "5000" : "700";
 process.env.CODEX_STALL_BACKOFF_MS = "300";
+if (TRICKLE) process.env.CODEX_TURN_MAX_MS = "700";
 
 import { fakeNetwork } from "./_framework.js";
 import { registerAuthProvider } from "../../core/llm-runtime/auth-registry.js";
 import { initStore } from "../../store/sessions.js";
 import { getEventBus } from "../../core/eventbus.js";
+import { createReplayGuard } from "../../core/llm-runtime/replay-safety.js";
 import type { RegionASdkInput } from "../../core/llm-runtime/types.js";
 
 const SECRET = "THINKING-SECRET-7731";
@@ -25,7 +29,7 @@ const completedText = (text: string): string =>
   data({ type: "response.completed", response: { id: "resp", usage: { input_tokens: 10, output_tokens: 3 } } });
 
 /** 매달리는 스트림 — 생존 신호(in_progress)·SSE 주석·추론 요약 조각만 주기적으로 흘린다(진전 아님). abort 되면 오류로 끝난다. */
-const hanging = (signal: AbortSignal | undefined, firstText = false, request = 1): ReadableStream<Uint8Array> =>
+const hanging = (signal: AbortSignal | undefined, firstText = false, request = 1, toolName?: string): ReadableStream<Uint8Array> =>
   new ReadableStream<Uint8Array>({
     start(c) {
       c.enqueue(enc.encode(data({ type: "response.created", response: { id: "r" } })));
@@ -35,6 +39,8 @@ const hanging = (signal: AbortSignal | undefined, firstText = false, request = 1
         data({ type: "response.output_item.done", item: { ...reasoning, status: "completed" } })));
       // 답 조각 하나를 낸 뒤 멈춘다 — «진전 뒤 무진전»(마지막 진전 종류가 로그에 남아야 한다).
       if (firstText) c.enqueue(enc.encode(data({ type: "response.output_item.added", item: { type: "message", id: "m0", role: "assistant" } }) + data({ type: "response.output_text.delta", delta: "앞 " })));
+      // 함수 호출 조각(이름 + 인자 일부)을 낸 뒤 멈춘다 — 게이트웨이 외부 함수면 그 조각은 이미 클라이언트로 나갔다.
+      if (toolName !== undefined) c.enqueue(enc.encode(data({ type: "response.output_item.added", item: { type: "function_call", id: "fc_e1", call_id: "e1", name: toolName } }) + data({ type: "response.function_call_arguments.delta", delta: "{\"a\":" })));
       let n = 0;
       const t = setInterval(() => {
         n += 1;
@@ -71,13 +77,31 @@ const slowText = (signal: AbortSignal | undefined): ReadableStream<Uint8Array> =
     },
   });
 
-type Plan = ("hang" | "hangAfterText" | "ok" | "slow" | "fetchRetry")[];
+/** 함수 호출 인자 조각이 100ms 마다 끝없이 흐른다(진전) — 무진전 타이머는 안 터지고 턴 벽시계 상한만 터진다. abort 되면 오류로 끝난다. */
+const trickling = (signal: AbortSignal | undefined, toolName: string): ReadableStream<Uint8Array> =>
+  new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(enc.encode(data({ type: "response.output_item.added", item: { type: "function_call", id: "fc_e1", call_id: "e1", name: toolName } })));
+      const t = setInterval(() => {
+        try { c.enqueue(enc.encode(data({ type: "response.function_call_arguments.delta", delta: " " }))); } catch { clearInterval(t); }
+      }, 100);
+      const stop = (): void => { clearInterval(t); try { c.error(signal?.reason); } catch { /* 닫힘 */ } };
+      if (signal?.aborted === true) stop();
+      else signal?.addEventListener("abort", stop, { once: true });
+    },
+  });
+
+type Plan = ("hang" | "hangAfterText" | "hangAfterExternalDelta" | "hangAfterBuiltinDelta" | "trickleExternal" | "trickleBuiltin" | "ok" | "slow" | "fetchRetry")[];
 
 const run = async (): Promise<void> => {
   initStore();
   registerAuthProvider({ provider: "codex", getAccessToken: async () => "regression-fake-token" });
   const stalls: Record<string, unknown>[] = [];
-  getEventBus().subscribe((e) => { if (e.type === "llm.stream_stall") stalls.push(e.payload as Record<string, unknown>); });
+  const toolDeltas: Record<string, unknown>[] = [];
+  getEventBus().subscribe((e) => {
+    if (e.type === "llm.stream_stall") stalls.push(e.payload as Record<string, unknown>);
+    if (e.type === "llm.tool_call_delta") toolDeltas.push(e.payload as Record<string, unknown>);
+  });
   const logs: string[] = [];
   const keep = (args: unknown[]): void => {
     const line = args.map(String).join(" ");
@@ -95,7 +119,7 @@ const run = async (): Promise<void> => {
 
   const { runOpenAiCodex } = await import("../../core/llm-runtime/adapters/openai-codex-oauth.js");
   const turns: Record<string, unknown> = {};
-  const turn = async (name: string, plan: Plan, cancelAt?: "backoff" | "retry-stream"): Promise<void> => {
+  const turn = async (name: string, plan: Plan, cancelAt?: "backoff" | "retry-stream", external = false): Promise<void> => {
     let call = 0;
     const bodies: string[] = [];
     const ac = new AbortController();
@@ -113,22 +137,38 @@ const run = async (): Promise<void> => {
       if (step === "fetchRetry") return new Response("unavailable", { status: 503 });
       if (step === "hang") return new Response(hanging(init.signal, false, call), { status: 200 });
       if (step === "hangAfterText") return new Response(hanging(init.signal, true, call), { status: 200 });
+      if (step === "hangAfterExternalDelta") return new Response(hanging(init.signal, false, call, "app_fn"), { status: 200 });
+      if (step === "hangAfterBuiltinDelta") return new Response(hanging(init.signal, false, call, "Glob"), { status: 200 });
+      if (step === "trickleExternal") return new Response(trickling(init.signal, "app_fn"), { status: 200 });
+      if (step === "trickleBuiltin") return new Response(trickling(init.signal, "Glob"), { status: 200 });
       if (step === "slow") return new Response(slowText(init.signal), { status: 200 });
       return new Response(completedText("완료"), { status: 200 });
     });
-    const s0 = stalls.length, l0 = logs.length;
+    const s0 = stalls.length, l0 = logs.length, d0 = toolDeltas.length;
+    const replay = createReplayGuard();
     let outcome = "returned";
     try {
-      await runOpenAiCodex({ text: "회귀", threadKey: `regr:stall:${name}`, channel: "cli", abortSignal: ac.signal } as RegionASdkInput);
+      await runOpenAiCodex({
+        text: "회귀", threadKey: `regr:stall:${name}`, channel: "cli", abortSignal: ac.signal, replay,
+        ...(external ? { externalTools: [{ name: "app_fn", description: "회귀용 앱 함수", parameters: { type: "object", properties: {} } }] } : {}),
+      } as RegionASdkInput);
     } catch (e) {
       outcome = e === ac.signal.reason ? "cancelled" : `threw:${e instanceof Error ? e.name : String(e)}`;
     } finally {
       clearTimeout(cancelTimer);
       cancelDuringBackoff = undefined;
     }
-    turns[name] = { stalls: stalls.slice(s0), logs: logs.slice(l0), outcome, calls: call, requestedModels: bodies.map((b) => JSON.parse(b).model), sameBody: bodies.every((b) => b === bodies[0]) };
+    turns[name] = { stalls: stalls.slice(s0), logs: logs.slice(l0), outcome, calls: call, toolDeltas: toolDeltas.slice(d0).map((d) => ({ name: d.name, argumentsDelta: d.argumentsDelta })), replayBlocked: replay.blockedReason, requestedModels: bodies.map((b) => JSON.parse(b).model), sameBody: bodies.every((b) => b === bodies[0]) };
   };
 
+  if (TRICKLE) {
+    // ⑫ 외부 함수 인자 조각이 계속 흐르다 턴 벽시계 상한 초과 → 재개하지 않는다 · 내장 도구 조각이면 종전대로 재개(이 실행이 벽시계 경로임을 보인다)
+    await turn("trickleExternal", ["trickleExternal", "ok"], undefined, true);
+    await turn("trickleBuiltin", ["trickleBuiltin", "ok"], undefined, true);
+    console.warn = ow; console.log = ol;
+    console.log(JSON.stringify({ turns }));
+    return;
+  }
   // ① 같은 요청이 두 번 연달아 멈춘 뒤 세 번째에 끝남 → 이번 요청 1/2 → 2/2 · 결과=완료
   await turn("twice", ["hang", "hang", "ok"]);
   // ② 다음 요청(새 턴) — 다시 멈추면 이번 요청 표시는 1/2 부터
@@ -146,6 +186,12 @@ const run = async (): Promise<void> => {
 
   // ⑧ 503 전송 재시도 후 두 번 무진전: 실제 전송순번은 2,3 (스톨 순번 1,2 아님).
   await turn("fetchRetry", ["fetchRetry", "hang", "hang", "ok"]);
+
+  // ⑨ 게이트웨이 외부 함수 조각이 나간 뒤 무진전 → 같은 요청을 다시 보내지 않는다(반쪽 호출 뒤 새 호출이 이어진다) · 무진전 오류 그대로
+  await turn("externalDeltaStall", ["hangAfterExternalDelta", "ok"], undefined, true);
+  // ⑩ 외부 함수를 받은 턴이라도 조각이 나가기 전(아무것도 안 옴 · 내장 도구 조각만 옴)이면 종전대로 재개한다
+  await turn("externalBeforeDelta", ["hang", "ok"], undefined, true);
+  await turn("externalBuiltinDelta", ["hangAfterBuiltinDelta", "ok"], undefined, true);
 
   console.warn = ow; console.log = ol;
   console.log(JSON.stringify({ turns }));

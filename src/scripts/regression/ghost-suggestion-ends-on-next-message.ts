@@ -27,13 +27,14 @@ type Ghost = {
   };
   shown: () => string | null;
   input: { value: string; dispatchEvent: (e: { type: string; [k: string]: unknown }) => boolean };
+  button: { hidden: boolean; dispatchEvent: Ghost["input"]["dispatchEvent"] };
 };
 
 const boot = (src: string, store: Record<string, string>, opts: { noActiveCheck?: boolean } = {}): Ghost => {
   const mk = () => {
     const l: Record<string, Array<(e: unknown) => void>> = {};
     return {
-      hidden: true, textContent: "", value: "", dataset: {}, parentElement: { dataset: {} },
+      hidden: true, textContent: "", value: "", selectionStart: 0, dataset: {}, parentElement: { dataset: {} },
       addEventListener: (t: string, f: (e: unknown) => void) => { (l[t] ??= []).push(f); },
       dispatchEvent: (e: { type: string }) => { (l[e.type] ?? []).forEach((f) => f(e)); return true; },
       setSelectionRange() {}, focus() {},
@@ -52,7 +53,7 @@ const boot = (src: string, store: Record<string, string>, opts: { noActiveCheck?
   vm.createContext(ctx);
   vm.runInContext(src, ctx);
   const ghost = els["chat-ghost"]!;
-  return { ctx: ctx as Ghost["ctx"], shown: () => (ghost.hidden ? null : ghost.textContent), input: els["chat-input"]! };
+  return { ctx: ctx as Ghost["ctx"], shown: () => (ghost.hidden ? null : ghost.textContent), input: els["chat-input"]!, button: els["chat-ghost-accept"]! };
 };
 
 export const check: RegressionCheck = {
@@ -63,6 +64,21 @@ export const check: RegressionCheck = {
     const sse = await readFile(path.join(DASH, "js/sse.js"), "utf8");
     const T0 = 1_700_000_000_000;
     const out: Assertion[] = [];
+
+    // 같은 제안을 입력창 탭은 남겨 두고 명시적 수락만 채운다.
+    for (const key of ["click", "Tab", "ArrowRight"]) {
+      const g = boot(src, {});
+      const text = "다음 작업을  정확히 이어 주세요";
+      g.ctx.applyChatSuggestion({ threadKey: TK, text }, T0);
+      g.input.dispatchEvent({ type: "focus" });
+      g.input.dispatchEvent({ type: "click" });
+      const pending = !g.input.value && g.shown() === text && !g.button.hidden;
+      const event = { preventDefault() {}, stopPropagation() {} };
+      if (key === "click") g.button.dispatchEvent({ type: "click", ...event });
+      else g.input.dispatchEvent({ type: "keydown", key, ...event });
+      out.push(assert(`입력창 탭은 보류, ${key} 수락 후 정확히 채우고 숨김`,
+        pending && g.input.value === text && g.shown() === null && g.button.hidden, { pending, value: g.input.value }));
+    }
 
     // ② 보낸 뒤 재접속 replay
     {

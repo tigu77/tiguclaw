@@ -540,12 +540,12 @@ export const check: RegressionCheck = {
           const src = chatRouteSrc;
           return (
             /writeJson\(res, 504, \{ error: "timeout", accepted: true, running: true \}\)/.test(src) &&
-            /writeJson\(res, 500, \{ error: reason, accepted: true \}\)/.test(src) &&
+            /writeJson\(res, 500, \{ error: INTERNAL_ERROR_TEXT, accepted: true \}\)/.test(src) &&
             // 안 받은 자리엔 안 단다 — 달면 그게 다시 P-1 이다.
             !/writeJson\(res, 503, \{ error: "channel not started", accepted/.test(src)
           );
         })(),
-        `504 ${/504, \{ error: "timeout", accepted: true/.test(chatRouteSrc)} · 500 ${/500, \{ error: reason, accepted: true/.test(chatRouteSrc)} · 503 미표기 ${!/503, \{ error: "channel not started", accepted/.test(chatRouteSrc)}`,
+        `504 ${/504, \{ error: "timeout", accepted: true/.test(chatRouteSrc)} · 500 ${/500, \{ error: INTERNAL_ERROR_TEXT, accepted: true/.test(chatRouteSrc)} · 503 미표기 ${!/503, \{ error: "channel not started", accepted/.test(chatRouteSrc)}`,
       ),
       assert(
         "★(옛) 504 는 여전히 안 되돌린다 — 정태님 신고 2회의 원래 증상",

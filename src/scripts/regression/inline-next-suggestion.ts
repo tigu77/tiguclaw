@@ -234,7 +234,7 @@ const run = async (): Promise<Assertion[]> => {
   //   유일한 실패 모드라 그물 없이 둘 수는 없다.
   const rt = await readFile(new URL("../../core/llm-runtime/index.js".replace(".js", ".ts"), import.meta.url), "utf8");
   const at = rt.indexOf("applyInlineSuggestion(output)");
-  const persistAt = rt.indexOf("persistOutput(input, output)");
+  const persistAt = rt.indexOf("persistOutput(spec, input, output)");
   const publishAt = rt.indexOf("publishTurnDone(spec, input, output");
   out.push(
     assert(

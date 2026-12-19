@@ -1806,8 +1806,12 @@ const makeFileOpsTools = (
         parts.push(`Error: maxBuffer 초과 (1MB) — stdout/stderr truncated.`);
       } else if (finished.err !== undefined) {
         parts.push(`Error: ${finished.err.message}`);
+      } else if (finished.code === null) {
+        // ★종료 코드가 없는 종료는 «성공(0)» 이 아니다 — 셸이 시그널로 죽은 것이다(밖에서 보낸 kill·OOM). 종전 `code ?? 0` 은
+        //  이를 `exit code: 0` 으로 보고했다(2026-12-18 실측). 백그라운드 셸(`close` 의 bySignal)과 같은 취지다.
+        parts.push(`Error: 셸이 종료 코드 없이 시그널(${finished.signal ?? "unknown"})로 종료됨.`);
       } else {
-        parts.push(`exit code: ${finished.code ?? 0}`);
+        parts.push(`exit code: ${finished.code}`);
       }
       return okText(parts.join("\n\n"));
     },

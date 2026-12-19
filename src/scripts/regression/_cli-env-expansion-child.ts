@@ -15,6 +15,9 @@ assertIsolated();
 const dir = mkdtempSync(path.join(process.env.TIGUCLAW_HOME!, "cli-env-"));
 const fakeHome = path.join(dir, "home");
 mkdirSync(path.join(fakeHome, ".claude"), { recursive: true });
+// CLI 임시 폴더도 이 검사 폴더 안으로 — env 를 새로 짜므로 안 주면 기계 공용 `/tmp/claude-<uid>`(사용자 Claude Code 와 같은 자리)로 샌다.
+const cliTmp = path.join(dir, "tmp");
+mkdirSync(cliTmp);
 const probeOut = path.join(dir, "probe.json");
 const probe = path.join(dir, "probe.mjs");
 writeFileSync(probe, `import { writeFileSync } from "node:fs";
@@ -36,6 +39,7 @@ const env: Record<string, string> = {
   HOME: fakeHome,
   USERPROFILE: fakeHome,
   CLAUDE_CONFIG_DIR: path.join(fakeHome, ".claude"),
+  CLAUDE_CODE_TMPDIR: cliTmp,
   ANTHROPIC_API_KEY: "sk-ant-regression-not-a-key",
   ANTHROPIC_BASE_URL: `http://127.0.0.1:${deadPort}`,
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",

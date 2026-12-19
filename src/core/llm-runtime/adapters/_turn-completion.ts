@@ -70,13 +70,14 @@ export type AnswerStep = { readonly text: string } | { readonly tool: string };
  *   종료 도구뿐이면 그 메시지 원문 + 뒤의 원문(`current` — 태그)을 답으로 한다. 잇지 않고 **하나만** 고르므로 중간 진행·철회한 글·반복은
  *   다시 나오지 않는다. 그 뒤에 작업 도구가 돌았으면 고르지 않는다(«예고 → 작업 → 무보고» 의 예고를 답으로 올리지 않는다).
  * - 이번 턴에 보일 글이 아예 없고 돈 도구가 종료 도구뿐이면 `choiceEnd` — 선택지만 띄운 정상 종료다(저장 판단의 재료).
+ * - 이번 턴에 보일 글이 아예 없고 **돈 도구도 없으면** `emptyAnswer` — 사용자에게 건넬 것이 하나도 없는 종료다(2026-12-18). 도구가 하나라도 돌았으면 싣지 않는다(그 턴은 무언가를 했다 — 종전 그대로).
  * ★«선택지 뒤 짧은 실본문» 턴은 `current` 에 보일 글이 있어 그대로다 — 앞 설명을 되살리지 않는 현 정책 유지(§5 잔여).
  */
 export const pickVisibleAnswer = (
   current: string,
   steps: readonly AnswerStep[],
   visible: (raw: string) => boolean,
-): { text: string; choiceEnd?: true } => {
+): { text: string; choiceEnd?: true; emptyAnswer?: true } => {
   if (visible(current)) return { text: current };
   const after: string[] = [];
   for (let i = steps.length - 1; i >= 0; i -= 1) {
@@ -89,7 +90,8 @@ export const pickVisibleAnswer = (
     if (!after.every((n) => TURN_ENDING_TOOLS.has(n))) return { text: current };
     return { text: current.trim() === "" ? s.text : `${s.text}\n\n${current}` };
   }
-  return onlyTurnEndingTools(after) ? { text: current, choiceEnd: true } : { text: current };
+  if (onlyTurnEndingTools(after)) return { text: current, choiceEnd: true };
+  return after.length === 0 ? { text: current, emptyAnswer: true } : { text: current };
 };
 
 /**

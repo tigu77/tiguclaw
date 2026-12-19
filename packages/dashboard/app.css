@@ -2256,6 +2256,14 @@
         .pi-summary { white-space:normal; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; text-overflow:clip; }
         /* 복제(::after)도 같이 16px — 안 그러면 replica(12px)와 textarea(16px) 높이 불일치. */
         #chat-form { --input-size:1rem; }
+        /* 버튼은 행 높이에 참여하지 않는다. 제안만 터치 영역을 피하고 실제 입력 폭은 그대로. */
+        #chat-form .grow-wrap { position:relative; }
+        .grow-wrap > #chat-ghost { padding-right:50px; }
+        .grow-wrap > #chat-ghost-accept {
+          position:absolute; right:6px; top:50%; transform:translateY(-50%); margin:0;
+          width:36px; height:36px; font-size:1.25rem; overflow:visible; }
+        /* 1px 테두리 안쪽에서 각 5px 확장 → 44px. 숨기면 함께 사라진다. */
+        .grow-wrap > #chat-ghost-accept::after { content:""; position:absolute; inset:-5px; }
         .grow-wrap > #chat-input, .grow-wrap::after, .grow-wrap > #chat-ghost { font-size:var(--input-size); max-height:36vh; }
         /* 모바일 — 멀티라인 입력이 넉넉히 늘어나게 캡 상향(148px→36vh). 하단고정 입력이라 자라도 여유.
            그 이상은 내부 스크롤(overflow-y:auto). --chat-inset(ResizeObserver)이 하단여백 추종. */

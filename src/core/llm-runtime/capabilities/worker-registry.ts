@@ -644,7 +644,7 @@ const STATUS_LABEL: Record<WorkerJobRecord["status"] | "interrupted", string> = 
   failed: "실패",
   cancelled: "취소됨",
   // 재시작 뒤 저장 행에서만 온다(2026-10-31 — 끝난 작업을 재시작 뒤에도 목록에 보인다).
-  interrupted: "중단됨(재시작)",
+  interrupted: "추적 중단(재시작 · 결과 불명)",
 };
 
 /**

@@ -378,6 +378,18 @@ export interface RegionASdkInput {
   externalToolChoice?: "auto" | "none" | "required" | { name: string };
 }
 
+/**
+ * 한 시도의 컨텍스트 기준(`RegionASdkOutput.contextPolicy`). 단위를 섞지 않는다 — 창은 토큰, 이력 요약 발동은 글자.
+ *  - `sdk`: Claude SDK 가 스스로 접는다. 정확한 발동 지점은 SDK 내부 판정이라 모른다(유효 창은 그 판정의 기준으로만 넘긴다).
+ *  - `history`: 우리 이력 요약(Codex·OpenAI). 미요약 이력이 `triggerChars`(글자)를 넘으면 접고, 접은 뒤 `keepPercent`% 를 남긴다.
+ *    `triggerChars` 는 이 요청의 예산으로 잰 값이다(이력 조립 전에 실패했으면 null).
+ */
+export interface TurnContextPolicy {
+  /** 이 요청에 실제로 적용한 창(토큰) — Claude `autoCompactWindow`, Codex·OpenAI `compactWindowTokens`. 없으면 null. */
+  effectiveWindowTokens: number | null;
+  compaction: { kind: "sdk" } | { kind: "history"; triggerChars: number | null; keepPercent: number };
+}
+
 export interface RegionASdkOutput {
   text: string;
   /**
@@ -442,6 +454,13 @@ export interface RegionASdkOutput {
    */
   choiceEnd?: true;
   /**
+   * **건넬 것이 없는 종료**(2026-12-18) — 이 턴은 사용자에게 보일 글도, 실행한 도구도 없이 정상 형식으로 끝났다(빈 글·공백뿐인 글).
+   *  어댑터가 최종 답 선택과 **같은 판정**(`pickVisibleAnswer`)으로만 싣는다 — 도구가 하나라도 돌았거나(첨부·선택지·작업), 앱 도구 호출을
+   *  돌려주거나(`externalToolCalls`), 앞 답을 이어 받은 턴이면 없다. 퍼사드는 이 턴을 대화 기록에 저장하지 않고(`persistOutput`),
+   *  채널 출구는 실제로 나갈 글도 없을 때 «전달됨» 대신 실패로 올린다(`deliverTurnReply`). 모델을 다시 부르는 재료가 아니다.
+   */
+  emptyAnswer?: true;
+  /**
    * **도구 없이 답했다**(2026-12-11) — 도구를 받기로 한 턴인데 모델이 첫 요청에서 도구를 거부해(도구 미지원) 어댑터가 도구 없이
    *  다시 물어 받은 답이다. 퍼사드(`runPool`)가 저장 **뒤** 사용자에게 갈 본문에 안내를 한 번 붙인다(모델 기록엔 안 들어간다).
    *  도구를 이미 부른 뒤의 거부는 이 표식으로 오지 않는다 — 어댑터가 부분 실패로 던진다.
@@ -465,6 +484,12 @@ export interface RegionASdkOutput {
    * facade 가 `llm.turn_done` 에 그대로 싣는다 — 로그만이 아니라 DB 로도 남아 나중에 «어디서 시간을 썼나» 를 조회할 재료.
    */
   timing?: TurnTimingSummary;
+  /**
+   * **이 시도에서 어댑터가 확정한 컨텍스트 기준**(2026-12-19, «현재 세션 컨텍스트») — 요청에 실제로 쓴 창과 압축 발동 조건을 그대로 싣는다.
+   *  퍼사드는 저장에 성공한 시도의 이 값만 기록한다. ★응답 뒤 설정을 다시 읽어 만들지 않는다 — 요청 중 설정이 바뀌거나 보고된 모델명이
+   *  풀 표기와 다르면 다른 기준이 나온다. 어댑터가 싣지 않으면 «기준 모름»(입력만 표시)이다.
+   */
+  contextPolicy?: TurnContextPolicy;
   /**
    * 신규 (additive, /status 개편) — 이 turn 의 토큰 사용량. 세 어댑터 공통 형상.
    * 어댑터가 *이미 받는* result/SSE 에서 추출 (추가 호출 0). 미캡처 시 미지정.

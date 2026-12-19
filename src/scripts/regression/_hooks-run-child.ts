@@ -22,6 +22,14 @@ mkdirSync(marks, { recursive: true });
 const mark = (n: string): string => path.join(marks, n);
 const markCommand = (n: string, extra = ""): string => nodeCommand(`require("fs").writeFileSync(${JSON.stringify(mark(n))}, "");${extra}`);
 const fired = (n: string): boolean => existsSync(mark(n));
+/**
+ * 시그널 종료 사례용 — 출력(`write`)을 낸 **뒤** 실행 표식을 남기고 `then` 으로 간다(죽기 전에 출력이 실렸다는 증거).
+ * ★POSIX 에선 `exec` 로 셸을 대체한다 — 셸이 명령을 따로 띄우면 시그널이 종료 코드(128+n)로만 보여 `close(null, signal)` 경로를 못 잰다.
+ */
+const signalCommand = (n: string, write: string, then: string): string => {
+  const c = nodeCommand(`${write}require("fs").writeFileSync(${JSON.stringify(mark(n))}, "");${then}`);
+  return process.platform === "win32" ? c : `exec ${c}`;
+};
 
 // ── 홈 settings.json — 다섯 이벤트 전부 + matcher·차단·주입·실패·행 케이스 ──────────
 writeFileSync(
@@ -67,6 +75,26 @@ writeFileSync(
           {
             matcher: "^FastExit$",
             hooks: [{ type: "command", command: `exit 0` }],
+          },
+          // ⑥★시그널로 끝난 훅(2026-12-18) — stdout 을 써 놓고 죽는다. 종전엔 `code ?? 0` 이라 정상 종료로 읽혀
+          //  그 잔여 출력이 추가 지침(UserPromptSubmit)·답변(Stop)에 채택됐다. `writeSync` 인 이유: 죽기 전에 확실히 파이프에 싣는다.
+          {
+            matcher: "^SigSelf$",
+            hooks: [
+              { type: "command", command: signalCommand("sig-self", 'require("fs").writeSync(1,"시그널-잔여-출력\\n");', 'process.kill(process.pid,"SIGKILL");') },
+            ],
+          },
+          // ⑥-2 시한(1초)에 걸려 죽는 훅 — spawn timeout 의 SIGTERM 도 같은 시그널 종료다.
+          {
+            matcher: "^SigTimeout$",
+            hooks: [
+              { type: "command", command: signalCommand("sig-timeout", 'require("fs").writeSync(1,"시한-잔여-출력\\n");', "setTimeout(()=>{},8000);"), timeout: 1 },
+            ],
+          },
+          // ⑥-3 대조군 — 같은 호출 모양의 정상 종료(exit 0)는 출력이 채택된다.
+          {
+            matcher: "^SigOk$",
+            hooks: [{ type: "command", command: nodeCommand('require("fs").writeSync(1,"정상-종료-출력\\n");') }],
           },
         ],
         PostToolUse: [
@@ -153,6 +181,46 @@ const base = { cwd, channel: "regr", threadKey: "regr:hooks" };
   });
   out.fastExitSurvived = true;
   out.fastExitDoesNotBlock = r.block === false;
+}
+
+// ── ④-3 ★시그널로 끝난 훅의 출력은 채택되지 않는다(2026-12-18) ───────────────
+//  반환의 `additionalContext` 를 보려고 공용 엔진 `runHooks` 를 직접 부른다(UserPromptSubmit·Stop 이 쓰는 그 값).
+//  차단은 아니다(exit 2 만 차단) — 시한 초과·바깥 kill 이 멀쩡한 턴을 막으면 안 된다.
+{
+  // 사례마다 로그·소요 시간을 따로 잰다 — 한 사례의 진단이 다른 사례의 판정을 대신하지 않게.
+  const probe = async (tool: string): Promise<{ r: Awaited<ReturnType<typeof H.runHooks>>; errs: string[]; ms: number }> => {
+    const errs: string[] = [];
+    const origError = console.error;
+    console.error = (...a: unknown[]): void => { errs.push(a.map(String).join(" ")); };
+    const t0 = Date.now();
+    try {
+      return { r: await H.runHooks("PreToolUse", {}, cwd, tool), errs, ms: Date.now() - t0 };
+    } finally {
+      console.error = origError;
+    }
+  };
+  const posix = process.platform !== "win32";
+  // 진단 — 비정상 종료 줄이 남는다. POSIX 에선 시그널 이름까지(Windows 는 종료 코드나 백스톱으로 보일 수 있어 줄의 존재만 본다).
+  const diagnosed = (errs: string[], sig: string): boolean =>
+    errs.some((l) => l.includes("비정상 종료") && (!posix || l.includes(`signal ${sig}`)));
+
+  const self = await probe("SigSelf");
+  out.signalHookRan = fired("sig-self");
+  out.signalOutputNotAdopted = !self.r.additionalContext.includes("시그널-잔여-출력");
+  out.signalDoesNotBlock = self.r.block === false;
+  out.signalDiagnosed = diagnosed(self.errs, "SIGKILL");
+
+  const timed = await probe("SigTimeout");
+  out.timeoutHookRan = fired("sig-timeout");
+  out.timeoutOutputNotAdopted = !timed.r.additionalContext.includes("시한-잔여-출력");
+  out.timeoutDoesNotBlock = timed.r.block === false;
+  out.timeoutDiagnosed = diagnosed(timed.errs, "SIGTERM");
+  out.timeoutResolvedMs = timed.ms;
+  // POSIX: 시한(1초)의 SIGTERM 으로 바로 끝난다 — 백스톱(1초+5초)이 구제한 것과 구별한다. Windows 는 백스톱까지 갈 수 있다.
+  out.timeoutResolved = timed.ms < (posix ? 4_000 : 7_500);
+
+  const ok = await probe("SigOk");
+  out.normalExitOutputAdopted = ok.r.additionalContext.includes("정상-종료-출력") && ok.r.block === false;
 }
 
 // ── ⑤ stdout 이 컨텍스트로 주입된다 ──────────────────────────────────────────

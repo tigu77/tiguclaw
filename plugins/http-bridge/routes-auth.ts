@@ -19,7 +19,7 @@ import {
 } from "../../src/core/llm-runtime/auth-registry.js";
 import { followHomeCredentials } from "../../src/core/llm-runtime/index.js";
 import { writeJson } from "../../src/core/net/write-json.js";
-import { readJsonBody } from "./http-body.js";
+import { INTERNAL_ERROR_TEXT, readJsonBody } from "./http-body.js";
 import type { RouteCtx } from "./route-ctx.js";
 import { translate } from "../../src/core/i18n.js";
 
@@ -134,9 +134,9 @@ export const handleAuthLoginBegin = async (ctx: RouteCtx): Promise<void> => {
   try {
     const plan = await p.login.begin();
     writeJson(ctx.res, 200, { ok: true, provider, plan, canFinish: p.login.finish !== undefined });
-  } catch (e) {
+  } catch {
     // never-throw — 인증 시작 실패로 브리지가 죽지 않는다(핫경로 격리).
-    writeJson(ctx.res, 200, { ok: false, error: e instanceof Error ? e.message : String(e) });
+    writeJson(ctx.res, 200, { ok: false, error: INTERNAL_ERROR_TEXT });
   }
 };
 
@@ -165,7 +165,7 @@ export const handleAuthLoginFinish = async (ctx: RouteCtx): Promise<void> => {
       // 목록과 **같은** 자격 표지 — 화면이 이 마무리를 «그 provider 의 지금 상태» 로 반영하고, 늦게 온 목록·감시와 같은 자격인지 가른다.
       credential: credentialStampOf(p),
     });
-  } catch (e) {
-    writeJson(ctx.res, 200, { ok: false, message: e instanceof Error ? e.message : String(e) });
+  } catch {
+    writeJson(ctx.res, 200, { ok: false, message: INTERNAL_ERROR_TEXT });
   }
 };

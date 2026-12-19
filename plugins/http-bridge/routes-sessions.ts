@@ -12,6 +12,7 @@ import { SESSION_STORAGE_CHANNEL, getSessionModelProfile, listThreads, sessionDi
 import { readJsonBody, bodyErrorStatus } from "./http-body.js";
 import { getLineage } from "../../src/store/thread-members.js";
 import type { RouteCtx } from "./route-ctx.js";
+import { readSessionContext } from "../../src/core/session-context.js";
 
 /**
  * 세션 목록 프리뷰 — 최근 행(조회 창 3건) 중 **글이 있는 마지막 행** 요약(80자 슬라이스). 없으면 undefined(빈 프리뷰).
@@ -22,6 +23,19 @@ export const sessionPreview = (recent: ReadonlyArray<Pick<ChatLogEntry, "text" |
   const last = recent.filter((e) => e.text !== "" && !isInternalChatEntry(e)).slice(-1)[0];
   const previewText = last !== undefined ? last.text : "";
   return previewText.trim() !== "" ? previewText.replace(/\s+/g, " ").slice(0, 80) : undefined;
+};
+
+/**
+ * `/session-context?threadKey=<대화>` — 그 대화의 **마지막 완료 메인 요청 측정 한 묶음**(`core/session-context.ts`). 읽기 전용·원문 없음.
+ * 사람과의 대화가 아니면(매니저·에이전트·내부 키) 묶음은 언제나 없다. 이후 변화는 `session.context` 이벤트로 온다(폴링 없음).
+ */
+export const handleSessionContext = async (ctx: RouteCtx): Promise<void> => {
+  const threadKey = ctx.url.searchParams.get("threadKey") ?? "";
+  if (threadKey === "") {
+    writeJson(ctx.res, 400, { error: "threadKey required" });
+    return;
+  }
+  writeJson(ctx.res, 200, readSessionContext(threadKey));
 };
 
 export const handleSessions = async (ctx: RouteCtx): Promise<void> => {

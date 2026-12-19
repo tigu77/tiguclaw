@@ -173,12 +173,25 @@ const publishWorkerLifecycle = (
 
 // DB 미러는 best-effort — 영속 실패가 매니저 진행/완료를 막지 않게 격리(데몬 생존, 원칙 3).
 // 런타임 진실 소스는 아래 in-memory Map. DB 는 재시작 생존(정직 통지)만 담당.
-const persistSafe = (label: string, fn: () => void): void => {
+const persistSafe = (label: string, fn: () => void): boolean => {
   try {
     fn();
+    return true;
   } catch (e) {
     const reason = e instanceof Error ? e.message : String(e);
     console.error(`worker-jobs: DB 미러 실패(${label}): ${reason}`);
+    return false;
+  }
+};
+
+// 작업·통지는 반복하지 않는다. 원문 저장만 한 번 더 시도하고, 계속 실패하면
+// 메모리에서 확정한 종료 상태라도 남긴다. 통지 성공 여부로 실행 결과를 추론하지 않는다.
+const persistFinish = (jobId: string, status: "done" | "failed", at: number, body: Parameters<typeof finishWorkerJob>[3]): void => {
+  const save = () => {
+    if (finishWorkerJob(jobId, status, at, body, logStoredCap(jobId)) === 0) throw new Error(`no row updated: ${jobId}`);
+  };
+  if (!persistSafe(status, save) && !persistSafe(`${status}:retry`, save)) {
+    persistSafe(`${status}:status-only`, () => updateWorkerJobStatus(jobId, status, at));
   }
 };
 
@@ -449,7 +462,28 @@ export interface WorkerJobRecord {
    *  런타임 전용(재시작하면 잡이 끝난다).
    */
   effort?: { model: string; reasoning?: string; at: number };
+  /** 완료 턴 기록의 모델과 같은 풀 안 폴백 시도 — 단건 실행 요약(`formatRunInfo`)의 원천. 런타임 전용(`effort` 와 같다). */
+  runTrace?: RunTrace;
 }
+
+/**
+ * 이 잡 좌표의 **완료 턴(`llm.turn_done`)이 보고한 모델**(처음 나온 순·중복 제거·상한 `RUN_TRACE_MODEL_CAP`)과
+ *  **실패 뒤 같은 풀 안 다음 후보를 실제로 시도한 횟수**(`llm.turn_error` 의 `hasFallback` — 발행자가 «실제로 다음 후보를 시도하나» 로 정한 값,
+ *  프로필 간 전환은 포함하지 않는다).
+ * ★턴 끝 모델은 어댑터가 보고한 응답 식별자(없으면 발행자가 그 시도의 후보명으로 채운다 — `publishTurnDone`)라 요청 별칭(`effort.model`)과
+ *  다를 수 있다 — 둘을 섞지 않는다.
+ */
+export interface RunTrace {
+  doneModels: string[];
+  /** 상한을 넘어 더 있는 모델을 싣지 못했다. */
+  moreModels?: boolean;
+  /** 마지막 완료 턴의 모델 — `null` 이면 그 턴은 모델을 보고하지 않았다. */
+  lastDone: string | null;
+  /** 모델을 보고하지 않은 완료 턴 수. */
+  doneModelMissing: number;
+  fallbacks: number;
+}
+const RUN_TRACE_MODEL_CAP = 8;
 
 /** 모듈 전역 레지스트리 — singleton 데몬 (scheduler inFlight 동형). */
 const jobs = new Map<string, WorkerJobRecord>();
@@ -592,9 +626,7 @@ export const markDone = (jobId: string, result: string): void => {
   job.result = result;
   job.finishedAt = Date.now();
   // 상태와 원결과를 **한 UPDATE** 로 — 재시작 뒤에도 정식 조회로 읽힌다(2026-10-31 §4-2).
-  persistSafe("markDone", () =>
-    finishWorkerJob(jobId, "done", job.finishedAt!, { resultText: result }, logStoredCap(jobId)),
-  );
+  persistFinish(jobId, "done", job.finishedAt, { resultText: result });
   dropCheckinEvidence(jobId);
   pruneTerminalJobsSafe(); // 터미널 전이 — worker_jobs 캡(P1, running 은 위 UPDATE 대상 아님).
   publishWorkerLifecycle("worker.done", job, { task: job.task, result });
@@ -690,15 +722,11 @@ export const markFailed = (jobId: string, error: string, errorName?: string, com
       (job.result !== undefined ? ` · 본보고=${job.result.length}자 보존` : ""),
   );
   // 상태·원오류·원결과(있으면)를 **한 UPDATE** 로(2026-10-31 §4-2). 원오류는 빈 문자열이어도 쓴다 — «기록 이전 판» 과 가른다.
-  persistSafe("markFailed", () =>
-    finishWorkerJob(
-      jobId,
-      "failed",
-      job.finishedAt!,
-      { errorText: error, ...(job.result !== undefined ? { resultText: job.result } : {}), ...(errorName !== undefined ? { errorName } : {}) },
-      logStoredCap(jobId),
-    ),
-  );
+  persistFinish(jobId, "failed", job.finishedAt, {
+    errorText: error,
+    ...(job.result !== undefined ? { resultText: job.result } : {}),
+    ...(errorName !== undefined ? { errorName } : {}),
+  });
   dropCheckinEvidence(jobId);
   pruneTerminalJobsSafe(); // 터미널 전이 — worker_jobs 캡(P1).
   publishWorkerLifecycle("worker.failed", job, { error, ...(errorName !== undefined ? { errorName } : {}), task: job.task });
@@ -884,6 +912,8 @@ export const getJob = (jobId: string): WorkerJobRecord | undefined =>
 export interface ReadableJob {
   /** 마지막 턴 시작의 모델·강도 — 메모리 잡만(`WorkerJobRecord.effort`). */
   effort?: { model: string; reasoning?: string; at: number };
+  /** 실행 기록(요청 프로필·토큰 합계·완료 턴 모델·폴백) — 메모리 잡만. 저장 행엔 없다(없으면 «미확인», `formatRunInfo`). */
+  run?: { modelTier?: string; usage?: JobUsage; trace?: RunTrace };
   jobId: string;
   label: string;
   status: PersistedJobStatus;
@@ -898,7 +928,7 @@ export interface ReadableJob {
   /** 저장 상한으로 앞부분만 남았다(저장 행일 때만) — 앞 `kept`/전체 `total` 단위. */
   resultCapped?: { kept: number; total: number };
   errorCapped?: { kept: number; total: number };
-  /** 이 잡이 **본문 저장 이전 판**에서 끝났다(저장 행에 본문 열이 비었다) — «없음» 이 아니라 사유를 말해야 한다. */
+  /** 본문 저장 이전 판 또는 종료 본문 저장 실패 — «없음» 이 아니라 사유를 말해야 한다. */
   bodyPredates?: boolean;
   /** 저장 행에서 읽었다(메모리에 없음 — 재시작·정리 뒤). */
   fromStore: boolean;
@@ -940,6 +970,11 @@ export const getJobForRead = (jobId: string): ReadableJob | undefined => {
       ...(m.errorName !== undefined ? { errorName: m.errorName } : {}),
       // 카드 강도 — 재연결 뒤 끝난 잡을 단건으로 복구할 때도 마지막 턴의 모델·강도가 선다(GPT D-R1 #2). 메모리에 있을 때만(영속 안 함).
       ...(m.effort !== undefined ? { effort: { ...m.effort } } : {}),
+      run: {
+        ...(m.modelTier !== undefined && m.modelTier !== "" ? { modelTier: m.modelTier } : {}),
+        ...(m.usage !== undefined ? { usage: { ...m.usage, ...(m.usage.summary !== undefined ? { summary: { ...m.usage.summary } } : {}) } } : {}),
+        ...(m.runTrace !== undefined ? { trace: { ...m.runTrace, doneModels: [...m.runTrace.doneModels] } } : {}),
+      },
       fromStore: false,
     };
   }
@@ -951,7 +986,7 @@ export const getJobForRead = (jobId: string): ReadableJob | undefined => {
     return undefined;
   }
   if (row === undefined) return undefined;
-  // 종료 기록은 done 이면 원결과, failed 면 원오류를 **반드시** 쓴다(빈 문자열이어도) — 둘 다 비면 그 기록을 안 하던 판이다.
+  // 종료 기록은 done 이면 원결과, failed 면 원오류를 **반드시** 쓴다(빈 문자열이어도) — 둘 다 비면 이전 판 또는 본문 저장 실패다.
   const predates =
     (row.status === "done" && row.resultText === undefined) ||
     (row.status === "failed" && row.errorText === undefined && row.resultText === undefined);
@@ -973,6 +1008,95 @@ export const getJobForRead = (jobId: string): ReadableJob | undefined => {
     fromStore: true,
     notice: noticeOfRow(row),
   };
+};
+
+/**
+ * **단건 조회의 소유 판정** — 이 대화가 띄웠거나(목록 `listChildJobs` 와 같은 `threadKey` 일치) 이 대화로 보고된 작업(`notice.session`)만 읽는다.
+ * ★뒤의 갈래: 소환자가 먼저 끝난 자식의 종료 보고는 소유 세션으로 환원돼 거기서 재전달·회수 안내가 그 id 를 가리킨다(`jobSessionLabel`) —
+ *  그 대화가 안내대로 원문을 읽을 수 있어야 한다. 전달 상태를 못 읽었으면(`notice` 없음) 앞 갈래만 남는다(닫힌 쪽).
+ */
+export const isJobReadableBy = (job: ReadableJob, threadKey: string): boolean =>
+  threadKey !== "" && (job.threadKey === threadKey || job.notice?.session === threadKey);
+
+/**
+ * **단건 실행 요약** — `read_worker_result(run_info)` 가 붙인다(2026-12-19 #46 둘째 항목).
+ * ★관측한 것만 말한다: 요청 프로필 · 마지막 턴 시작의 요청 모델(`effort`) · 완료 턴 기록의 모델(`runTrace`)을 각각 따로 —
+ *  마지막 모델 하나로 전체 실행이나 폴백을 추정하지 않는다. 미보고는 0 으로 쓰지 않고 «미보고» 로, 미보고가 섞인 합계는 «하한» 으로 밝히고
+ *  캐시는 완전히 보고된 때만 합계를 낸다(적중률은 내지 않는다 — 대시보드 `setJobUsage` 와 같은 완전성 규칙). 자식 작업 비용은 그 잡의 몫이라 넣지 않는다.
+ * ★원오류·본문은 싣지 않는다 — 실패는 분류(`failureKind`)만. 저장 행엔 실행 기록이 없으니 «미확인».
+ */
+export const formatRunInfo = (job: ReadableJob): string => {
+  const end =
+    job.status === "running" ? "아직 진행 중 — 아래는 지금까지의 관측"
+    : job.status === "done" ? "완료"
+    : job.status === "failed" ? `실패 · 오류 유형 ${failureKind(job.error ?? "", job.errorName)}`
+    : job.status === "cancelled" ? "중지"
+    : "데몬 재시작으로 추적 중단 · 실행 결과 불명";
+  const lines = ["실행 정보(관측 기록 기준 · 자식 작업 비용 제외):", `· 종료: ${end}`];
+  if (job.run === undefined) {
+    lines.push("· 모델·폴백·사용량: 미확인 — 실행 기록은 실행 중 메모리에만 있어 재시작·정리 뒤의 저장본에는 없습니다.");
+    return lines.join("\n");
+  }
+  const { modelTier, usage: u, trace: t } = job.run;
+  const e = job.effort;
+  lines.push(
+    `· 요청 프로필: ${modelTier ?? "기록 없음"} · 마지막 턴 시작의 요청 모델: ` +
+      (e === undefined ? "관측 없음" : `${e.model}${e.reasoning !== undefined ? `(강도 ${e.reasoning})` : ""}`),
+  );
+  lines.push(
+    t === undefined || (t.doneModels.length === 0 && t.doneModelMissing === 0)
+      ? "· 완료 턴 기록의 모델: 완료 턴 없음"
+      : `· 완료 턴 기록의 모델: ${t.doneModels.length > 0 ? t.doneModels.join(", ") + (t.moreModels === true ? " 외" : "") : "없음"}` +
+          ` · 마지막 완료 턴: ${t.lastDone ?? "모델 미보고"}` +
+          (t.doneModelMissing > 0 ? ` · 모델 미보고 완료 턴 ${t.doneModelMissing}회` : ""),
+  );
+  // ★`hasFallback` 은 **같은 풀 안** 다음 후보 시도만 말한다 — 프로필 간 전환(`runRegionA` 체인)은 따로 기록되지 않는다(검토 i1).
+  //  그래서 «미발생» 은 실패 시도가 하나도 관측되지 않았을 때만, 실패가 있었는데 풀 안 전환이 0 이면 «미확인».
+  const failed = u?.unreportedFailedAttempts ?? 0;
+  const fallbacks = t?.fallbacks ?? 0;
+  lines.push(
+    t === undefined
+      ? "· 폴백: 미확인 — 관측된 완료 턴·실패 시도 없음"
+      : fallbacks > 0
+        ? `· 폴백: 발생 — 실패 뒤 다음 후보 시도 최소 ${fallbacks}회 관측`
+        : failed > 0
+          ? `· 폴백: 미확인 — 실패 시도 ${failed}회 뒤 같은 풀 안 다음 후보 시도는 관측 0, 프로필 간 전환은 기록되지 않음`
+          : "· 폴백: 미발생 — 관측된 실패 시도 0",
+  );
+  const turns = u?.turns ?? 0;
+  const missingTurns = u?.unreportedTurns ?? 0;
+  const missingRequests = u?.unreportedRequests ?? 0;
+  if (u === undefined || turns === 0) {
+    lines.push(`· 사용량: 완료 턴 0 — 관측 없음${failed > 0 ? ` · 실패 시도 ${failed}회의 사용량 미확인` : ""}`);
+  } else if (u.inputTokens <= 0) {
+    lines.push(
+      `· 사용량: 완료 턴 ${turns}회 모두 미보고 — 토큰 합계 없음(0 이 아님)` +
+        (missingRequests > 0 ? ` · 전송 시도 ${missingRequests}회의 사용량 미확인` : "") +
+        (failed > 0 ? ` · 실패 시도 ${failed}회의 사용량 미확인` : ""),
+    );
+  } else {
+    const gaps = [
+      missingTurns > 0 ? `사용량 미보고 턴 ${missingTurns}회` : "",
+      missingRequests > 0 ? `사용량 미확인 전송 시도 ${missingRequests}회` : "",
+      failed > 0 ? `사용량 미확인 실패 시도 ${failed}회` : "",
+    ].filter((g) => g !== "");
+    const cacheComplete = u.unreportedCacheTurns === 0 && gaps.length === 0;
+    lines.push(
+      `· 사용량${gaps.length > 0 ? `(하한 — 미포함: ${gaps.join(" · ")})` : ""}: 턴 ${turns}회 · API 호출 ${u.requests}회 · ` +
+        `입력 ${u.inputTokens} · 출력 ${u.outputTokens} 토큰 · ` +
+        (cacheComplete ? `캐시 ${u.cachedTokens} 토큰` : "캐시: 미보고가 있어 합계·적중률을 내지 않음"),
+    );
+  }
+  const s = u?.summary;
+  if (s !== undefined && s.executions > 0) {
+    lines.push(
+      s.unreported === s.executions && s.inputTokens === 0 && s.outputTokens === 0
+        ? `· 별도 요약 실행 ${s.executions}회(본 작업 합계와 별도): 사용량 미확인`
+        : `· 별도 요약 실행 ${s.executions}회(본 작업 합계와 별도${s.unreported > 0 ? ` · 하한 — ${s.unreported}회 사용량 미확인` : ""}): ` +
+            `입력 ${s.inputTokens} · 출력 ${s.outputTokens} 토큰`,
+    );
+  }
+  return lines.join("\n");
 };
 
 export interface ListJobsOpts {
@@ -1102,6 +1226,28 @@ const recordJobEffort = (payload: Record<string, unknown>, at: number): void => 
   job.effort = { model, ...(typeof payload.reasoning === "string" && payload.reasoning !== "" ? { reasoning: payload.reasoning } : {}), at };
 };
 
+/** 완료 턴의 보고 모델·실패 뒤 다음 모델 시도를 그 좌표의 잡에 — 모르는 좌표·잡이면 무시. */
+const recordJobRunTrace = (type: "llm.turn_done" | "llm.turn_error", payload: Record<string, unknown>): void => {
+  const id = typeof payload.threadKey === "string" ? parentJobIdOf(payload.threadKey) : undefined;
+  const job = id === undefined ? undefined : jobs.get(id);
+  if (job === undefined) return;
+  const t = (job.runTrace ??= { doneModels: [], lastDone: null, doneModelMissing: 0, fallbacks: 0 });
+  if (type === "llm.turn_error") {
+    if (payload.hasFallback === true) t.fallbacks += 1;
+    return;
+  }
+  const model = typeof payload.model === "string" ? payload.model.trim() : "";
+  if (model === "") {
+    t.doneModelMissing += 1;
+    t.lastDone = null;
+    return;
+  }
+  t.lastDone = model;
+  if (t.doneModels.includes(model)) return;
+  if (t.doneModels.length < RUN_TRACE_MODEL_CAP) t.doneModels.push(model);
+  else t.moreModels = true;
+};
+
 let usageLedgerOn = false;
 /** 합계 구독 — 멱등, 첫 잡 등록 때 켠다(버스는 싱글턴). 점검 시계와 따로 둔다(점검은 꺼질 수 있다). */
 const ensureUsageLedger = (): void => {
@@ -1114,6 +1260,7 @@ const ensureUsageLedger = (): void => {
     // 턴 시작의 **요청 모델**·실제 전송 강도(어댑터가 보낼 변수 그대로 — `turn-meta.ts`). 턴 끝(`turn_done`)은 쓰지 않는다 — 거기 모델은
     //  SDK 가 보고한 응답 식별자라 요청 별칭과 다를 수 있다(GPT D-R1 #1). 요약 실행·실패 시도도 안 바꾼다.
     if (ev.type === "llm.turn_meta") { recordJobEffort(p, ev.ts); return; }
+    if (ev.type === "llm.turn_done" || ev.type === "llm.turn_error") recordJobRunTrace(ev.type, p);
     if (ev.type === "llm.turn_done") recordJobTurnUsage(p);
     else {
       const id = typeof p.threadKey === "string" ? parentJobIdOf(p.threadKey) : undefined;
@@ -4700,8 +4847,9 @@ export const recoverInterruptedJobs = async (): Promise<void> => {
     //  이미 놓았고 **소환자(세션·매니저)는 재시작 후에도 살아 있다.** 그런데도 kind 로
     //  거르면 그 결과는 아무에게도 안 가고 사용자는 시킨 일이 사라진 걸 모른다 —
     //  조용한 손실이라 신고조차 안 들어온다. 근거가 실행 축이었으니 판정도 실행 축으로 한다.
-    if (!job.detached) {
-      persistSafe("recover-agent", () =>
+    // 종료 통지 흔적이 있으면 이미 완료 경로에 진입했다. 추적만 종료하고 기존 전달·회수 상태를 보존한다.
+    if (!job.detached || job.noticeState !== undefined) {
+      persistSafe("recover-untracked", () =>
         updateWorkerJobStatus(job.jobId, "interrupted", Date.now()),
       );
       publishInterrupted(job);
@@ -4746,7 +4894,7 @@ export const recoverInterruptedJobs = async (): Promise<void> => {
   if (interrupted.length > 0) pruneTerminalJobsSafe();
   if (interrupted.length > 0) {
     console.log(
-      `worker-jobs: 재시작으로 중단된 매니저 ${interrupted.length}건 정직 통지`,
+      `worker-jobs: 재시작 시 종료 기록 없는 작업 ${interrupted.length}건 확인`,
     );
   }
 };

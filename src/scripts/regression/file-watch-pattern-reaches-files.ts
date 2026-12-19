@@ -25,6 +25,8 @@ const collect = async (dir: string, pattern: string | null): Promise<string[]> =
   const w = watch(dir, chokidarOptionsFor({ path: dir, recursive: true, debounceMs: 50, pattern }));
   // ★여기서 다시 거르지 않는다 — 제품의 `ignored` 만으로 걸러지는지 본다(검사가 필터를 스스로 걸면 제품 필터를 지워도 초록이었다).
   w.on("add", (p) => { seen.push(path.relative(dir, p).split(path.sep).join("/")); });
+  // 감시 오류(EMFILE 등)는 미처리 거부로 러너를 죽이지 말고 이 검사의 실패로 보이게 한다.
+  w.on("error", (e) => { seen.push(`!watch-error:${String((e as NodeJS.ErrnoException)?.code ?? e)}`); });
   await new Promise<void>((r) => w.once("ready", () => r()));
   // ★«ready» 는 «운영체제 감시가 켜졌다» 가 아니다 (2026-10-17 실측) — 맥에서 chokidar 가 ready 를 낸 뒤에도 그 아래 감시가 아직
   //  안 켜졌을 수 있고, 부하가 있으면 그 틈이 길어진다. 그 틈에 만든 파일은 운영체제가 아예 안 알린다(`raw` 0건 — 나중 변경 때 폴더를

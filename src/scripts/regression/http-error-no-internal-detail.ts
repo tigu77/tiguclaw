@@ -1,5 +1,5 @@
 /**
- * 회귀: **설정·활동·첨부 라우트의 예상 밖 500 이 예외 원문을 싣지 않는다** (2026-11-28, CodeQL #28
+ * 회귀: **설정·활동·첨부·인증·채팅 라우트의 예상 밖 오류 이 예외 원문을 싣지 않는다** (2026-11-28, CodeQL #28
  *  `js/stack-trace-exposure`, 출시 `3b8f3256`).
  *
  * ★사고 부류: 라우트가 잡은 예외의 `e.message`/`String(e)` 를 그대로 `{ error }` 에 담아, 파일 경로·스택이
@@ -29,10 +29,12 @@ interface Probe {
   injected: Record<string, Captured>;
   input: Record<string, Captured>;
   corrupt: Captured;
+  edge: Record<string, Captured>;
+  expected: { malformed: string; large: string; empty: string; cap: string; save: string };
 }
 
 /** 자식이 부르는 라우트 수 — 줄면 그물이 조용히 작아진 것이다. */
-const ROUTE_CASES = 17;
+const ROUTE_CASES = 19;
 const FIXED = JSON.stringify({ error: "internal error" });
 
 const errorOf = (c: Captured | undefined): unknown => {
@@ -46,7 +48,7 @@ const errorOf = (c: Captured | undefined): unknown => {
 export const check: RegressionCheck = {
   name: "http-error-no-internal-detail",
   guards:
-    "설정·활동·첨부 라우트가 잡은 예상 밖 예외의 원문(파일 경로·스택)을 500 응답 본문에 그대로 싣던 것(CodeQL #28, 3b8f3256) — 정상 응답·입력 오류 안내·권한 거부·깨진 설정 파일 안내는 그대로",
+    "설정·활동·첨부·인증·채팅 라우트가 잡은 예상 밖 예외의 원문(파일 경로·스택)을 응답 본문에 그대로 싣던 것(CodeQL #28, 3b8f3256) — 정상 응답·입력 오류 안내·권한 거부·깨진 설정 파일 안내는 그대로",
   run: async (): Promise<Assertion[]> => {
     const out: Assertion[] = [];
     const tmp = mkdtempSync(path.join(os.tmpdir(), "tgc-a28-"));
@@ -128,7 +130,7 @@ export const check: RegressionCheck = {
         refused.push({ name, code: r0.status, trace: traced() });
       }
       const r = spawnProbe(REPO, [child], { cwd: path.join(root, "cwd"), env: { ...env, HTTP_PROBE_ROOT: root }, timeout: 120_000 });
-      stderr = `${r.stderr ?? ""}`;
+      stderr = `${r.stderr ?? ""}` + (r.stdout ?? "").split("\n").filter((l) => !l.startsWith("__J__")).join("\n");
       const line = `${r.stdout ?? ""}`.split("\n").find((l) => l.startsWith("__J__"));
       p = line === undefined ? undefined : (JSON.parse(line.slice(5)) as Probe);
     } finally {
@@ -150,6 +152,27 @@ export const check: RegressionCheck = {
       ),
     );
     if (p === undefined) return out;
+    const { edge, expected } = p;
+    const exact = (key: string, status: number, body: object): boolean =>
+      edge[key]?.status === status && edge[key].writes === 1 && edge[key].body === JSON.stringify(body);
+    const accepted = { error: "internal error", accepted: true };
+    out.push(
+      assert("인증 시작·마무리 예외는 200 + ok:false, 각자의 고정 필드",
+        exact("begin", 200, { ok: false, error: "internal error" }) && exact("finish", 200, { ok: false, message: "internal error" }), edge),
+      assert("공급자 안내와 빈 값 안내는 그대로",
+        exact("plan", 200, { ok: true, provider: "probe-login", plan: { summary: "probe plan" }, canFinish: true }) &&
+        exact("guidance", 200, { ok: false, message: "probe guidance", authenticated: null, credential: null }) &&
+        exact("empty", 200, { ok: false, message: expected.empty }), edge),
+      assert("수락 전 본문·첨부 I/O 실패는 400 고정 안내, 채널 미기동은 503",
+        exact("body", 400, { error: "invalid body: internal error" }) && exact("save", 400, { error: expected.save }) &&
+        exact("stopped", 503, { error: "channel not started" }), edge),
+      assert("첨부 개수·잘못된 JSON·크기 초과 안내",
+        exact("cap", 400, { error: expected.cap }) && exact("malformed", 400, { error: expected.malformed }) &&
+        exact("large", 413, { error: expected.large }), edge),
+      assert("수락 뒤 예외는 500 accepted, 실제 시한만 504 running",
+        exact("accepted", 500, accepted) && exact("rejectedTimeout", 500, accepted) &&
+        exact("timeout", 504, { error: "timeout", accepted: true, running: true }), edge),
+    );
     const names = Object.keys(p.normal);
 
     const notOk = names.filter((n) => p!.normal[n]?.status !== 200 || p!.normal[n]?.escaped !== undefined);
@@ -158,6 +181,15 @@ export const check: RegressionCheck = {
         "★같은 입력의 정상 응답은 그대로 200 이다(합성 예외가 닿는 자리가 성공 쓰기라는 전제)",
         notOk.length === 0,
         notOk.length === 0 ? `${names.length}곳 200` : notOk.map((n) => `${n}=${String(p!.normal[n]?.status)}${p!.normal[n]?.escaped ?? ""}`).join(" · "),
+      ),
+    );
+
+    const attachment = p.normal.attachments;
+    out.push(
+      assert(
+        "첨부 다운로드는 200 헤더뿐 아니라 파일 본문도 그대로 전달한다",
+        attachment?.status === 200 && attachment.body === "probe",
+        `status=${String(attachment?.status)} · body bytes=${Buffer.byteLength(attachment?.body ?? "")}`,
       ),
     );
 
@@ -175,8 +207,8 @@ export const check: RegressionCheck = {
     out.push(
       assert(
         "★로그에도 원문을 남기지 않는다(최상위 catch 와 같이 이름만)",
-        !stderr.includes(p.mark) && stderr.includes("http-bridge: /set-suggestion failed (Error)"),
-        stderr.includes(p.mark) ? "로그에 합성 경로 노출" : `이름만 기록=${String(stderr.includes("failed (Error)"))}`,
+        !stderr.includes("SYNTH-SECRET") && stderr.includes("http-bridge: /set-suggestion failed (Error)"),
+        stderr.includes("SYNTH-SECRET") ? "로그에 합성 경로 노출" : `이름만 기록=${String(stderr.includes("failed (Error)"))}`,
       ),
     );
 

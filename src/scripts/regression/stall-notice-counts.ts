@@ -15,7 +15,7 @@ import { registerChannelOutbound } from "../../core/channel-outbound.js";
 import { __resetJobsForTest, registerJob, registerWorkerHandler, stallNoticeText } from "../../core/worker-jobs.js";
 import { assert, spawnWithin, type Assertion, type RegressionCheck } from "./_framework.js";
 
-type Turn = { stalls: { attempt?: number; maxRetries?: number; stallId?: string; kind?: string; events?: Record<string, number>; lastProgressKind?: string; noProgressMs?: number }[]; logs: string[]; outcome: string; sameBody?: boolean; requestedModels: string[] };
+type Turn = { calls?: number; toolDeltas?: { name?: string; argumentsDelta?: string }[]; replayBlocked?: string; stalls: { attempt?: number; maxRetries?: number; stallId?: string; kind?: string; events?: Record<string, number>; lastProgressKind?: string; noProgressMs?: number }[]; logs: string[]; outcome: string; sameBody?: boolean; requestedModels: string[] };
 
 export const check: RegressionCheck = {
   name: "stall-notice-counts",
@@ -27,6 +27,11 @@ export const check: RegressionCheck = {
     const r = await spawnWithin(90_000, "무진전 재개 e2e", ["--import", "tsx", child], { stdio: ["ignore", "pipe", "pipe"], env: process.env });
     const line = r.out.trim().split("\n").filter((l) => l.startsWith("{")).pop() ?? "{}";
     const turns = ((): Record<string, Turn> => { try { return (JSON.parse(line) as { turns?: Record<string, Turn> }).turns ?? {}; } catch { return {}; } })();
+    // 턴 벽시계 상한(trickle) 경로 — 노브가 import 시점 값이라 같은 자식을 따로 한 번 더 돈다.
+    const r2 = await spawnWithin(60_000, "벽시계 상한 e2e", ["--import", "tsx", child, "trickle"], { stdio: ["ignore", "pipe", "pipe"], env: process.env });
+    const line2 = r2.out.trim().split("\n").filter((l) => l.startsWith("{")).pop() ?? "{}";
+    const wall = ((): Record<string, Turn> => { try { return (JSON.parse(line2) as { turns?: Record<string, Turn> }).turns ?? {}; } catch { return {}; } })();
+    const w = (k: string): Turn => wall[k] ?? { stalls: [], logs: [], outcome: "missing", requestedModels: [] };
     const t = (k: string): Turn => turns[k] ?? { stalls: [], logs: [], outcome: "missing", requestedModels: [] };
     const allLogs = Object.values(turns).flatMap((x) => x.logs).join("\n");
 
@@ -107,6 +112,27 @@ export const check: RegressionCheck = {
         t("afterText").logs.some((l) => /마지막진전=text \d+s 전/.test(l)) && t("afterText").stalls[0]?.lastProgressKind === "text" &&
           t("afterText").stalls[0]?.noProgressMs === 700,
         { logs: t("afterText").logs.filter((l) => l.includes("진전")).map((l) => l.slice(0, 160)), stall: t("afterText").stalls[0] },
+      ),
+      assert(
+        "★게이트웨이 외부 함수 조각이 나간 뒤 무진전이면 같은 요청을 다시 보내지 않는다 — 실제 요청 1회 · 조각 중복 0 · 재개 알림 0 · 무진전 오류 그대로 · 턴 전체 재실행도 막힘",
+        t("externalDeltaStall").calls === 1 && t("externalDeltaStall").outcome === "threw:IdleTimeoutError" && t("externalDeltaStall").stalls.length === 0 &&
+          t("externalDeltaStall").toolDeltas?.map((d) => `${d.name ?? ""}|${d.argumentsDelta ?? ""}`).join(",") === 'app_fn|,|{"a":' &&
+          t("externalDeltaStall").replayBlocked !== undefined,
+        { calls: t("externalDeltaStall").calls, outcome: t("externalDeltaStall").outcome, deltas: t("externalDeltaStall").toolDeltas, blocked: t("externalDeltaStall").replayBlocked, logs: t("externalDeltaStall").logs.filter((l) => l.includes("codex-stall]")) },
+      ),
+      assert(
+        "★외부 함수를 받은 턴도 조각이 나가기 전(무응답 · 내장 도구 조각뿐)이면 종전대로 같은 요청으로 재개해 끝난다",
+        t("externalBeforeDelta").calls === 2 && t("externalBeforeDelta").outcome === "returned" && t("externalBeforeDelta").stalls.length === 1 &&
+          t("externalBuiltinDelta").calls === 2 && t("externalBuiltinDelta").outcome === "returned" && t("externalBuiltinDelta").toolDeltas?.length === 0,
+        { before: [t("externalBeforeDelta").calls, t("externalBeforeDelta").outcome], builtin: [t("externalBuiltinDelta").calls, t("externalBuiltinDelta").outcome, t("externalBuiltinDelta").toolDeltas] },
+      ),
+      assert(
+        "★외부 함수 조각이 계속 흐르다 턴 벽시계 상한(trickle)에 걸려도 재요청 0 · 이름 조각 1회뿐 · 재개 알림 0 — 내장 도구 조각이면 같은 상한에서 종전대로 trickle 재개",
+        w("trickleExternal").calls === 1 && w("trickleExternal").outcome === "threw:IdleTimeoutError" && w("trickleExternal").stalls.length === 0 &&
+          w("trickleExternal").toolDeltas?.filter((d) => d.name !== undefined).length === 1 && (w("trickleExternal").toolDeltas?.length ?? 0) > 2 &&
+          w("trickleExternal").replayBlocked !== undefined &&
+          w("trickleBuiltin").calls === 2 && w("trickleBuiltin").outcome === "returned" && w("trickleBuiltin").stalls.map((x) => x.kind).join(",") === "trickle",
+        { external: [w("trickleExternal").calls, w("trickleExternal").outcome, w("trickleExternal").stalls.length, w("trickleExternal").toolDeltas?.length, w("trickleExternal").replayBlocked], builtin: [w("trickleBuiltin").calls, w("trickleBuiltin").outcome, w("trickleBuiltin").stalls.map((x) => x.kind)], err: r2.err.slice(-300) },
       ),
       assert(
         "★매니저 알림: 이번 요청 n/2 · 이 작업 누적 n회 — 같은 사건은 한 번만 · 다음 요청은 1부터 누적은 계속 · 로그와 같은 숫자",

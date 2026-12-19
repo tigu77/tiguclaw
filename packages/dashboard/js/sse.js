@@ -81,6 +81,8 @@
         if (!hasFoldCounts(p) && Number(p && p.recompacted) > 0) {
           return { key: "sys.compact.recompacted", params: { to: (Number(p.recompactedTo) || 0).toLocaleString(), took } };
         }
+        // 요약 길이도 모르면(Claude 가 상태 메시지로만 성공을 알림, 2026-12-19 #47) 길이를 말하지 않는다 — «0자» 는 거짓이다.
+        if (!hasFoldCounts(p) && typeof (p && p.summaryChars) !== "number") return { key: "sys.compact.doneNoSize", params: { took } };
         if (!hasFoldCounts(p)) return { key: "sys.compact.doneNoCounts", params: { to, took } };
         return {
           key: "sys.compact.done",
@@ -312,6 +314,8 @@
         // (이벤트 카운트·로그·채팅 어디에도 안 샘).
         if (ev && ev.type === "stream.heartbeat") return;
         // 첨부 메시지의 자리 확정(브리지 — 2026-12-13 순서 `reply.js` `noteMessagePlaced`) — 순서 상태만 고치고 끝(이벤트 수·로그·개요에 안 샘).
+        // «현재 세션 컨텍스트» 측정(세션 저장 뒤·무효화) — 리소스만 고치고 끝(`session-context.js` 가 지금 보는 대화·리비전을 대조한다).
+        if (ev && ev.type === "session.context") { if (typeof window.offerSessionContext === "function") window.offerSessionContext(ev.payload); return; }
         if (ev && ev.type === "channel.message.placed") { if (typeof noteMessagePlaced === "function" && ev.payload) noteMessagePlaced(ev.payload.threadKey, ev.payload.correlationId); return; }
         if (firstEvent) {
           const logEmpty = document.getElementById("log-empty");

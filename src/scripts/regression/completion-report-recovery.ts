@@ -78,6 +78,17 @@ export const check: RegressionCheck = {
       ),
       assert("모르는 id 는 종전 안내 그대로", str("readUnknown").includes("그런 작업이 없습니다"), str("readUnknown").slice(0, 80)),
       assert(
+        "★다른 대화의 단건은 «없는 id» 와 같은 응답 — 저장 행(완료·실패 2종·취소·구버전 2종·상한)·메모리(진행 중·완료·offset)",
+        Object.values((pb.foreignPersist ?? {}) as J).length === 10 && Object.values((pb.foreignPersist ?? {}) as J).every((v) => v === true),
+        s(pb.foreignPersist),
+      ),
+      assert("★빈 대화 키끼리는 일치가 아니다 — 소유 키가 빈 작업도 빈 키 호출엔 «없는 id»", pb.emptyKeyBlocked === true, s(pb.emptyKeyBlocked)),
+      assert(
+        "같은 대화는 메모리 잡도 그대로 읽는다(진행 중 안내 · 완료 원문)",
+        (pb.ownMem as J | undefined)?.running === true && (pb.ownMem as J | undefined)?.done === true,
+        s(pb.ownMem),
+      ),
+      assert(
         "★재시작 뒤 목록(`read_worker_result()`)·`list_workers` 에 끝난 작업이 다 보인다(구버전 행 포함)",
         ["이모지완료", "마무리실패", "그냥실패", "취소", "큰결과", "큰오류", "옛 완료", "옛 실패"].every((l) => str("list").includes(l) && str("listWorkers").includes(l)),
         `${str("list").slice(0, 120)} / ${str("listWorkers").slice(0, 120)}`,
@@ -146,10 +157,35 @@ export const check: RegressionCheck = {
       ),
       // 조회 도구 출력(§4-3)
       assert(
-        "★조회 도구 — 미전달·자동: «작업을 띄운 대화에 다음 일반 메시지가 오면 그 메시지가 온 곳으로 자동 재전달(시도 0/3)» — 다른 대화에서 읽어도 «이 대화» 아님",
-        B("readA").includes("작업을 띄운 대화에 다음 일반 메시지가 오면 그 메시지가 온 곳으로 자동 재전달(시도 0/3)") &&
-          B("readAOther").includes("작업을 띄운 대화에") && !B("readAOther").includes("이 대화"),
-        B("readAOther").slice(0, 200),
+        "★조회 도구 — 미전달·자동: «작업을 띄운 대화에 다음 일반 메시지가 오면 그 메시지가 온 곳으로 자동 재전달(시도 0/3)»",
+        B("readA").includes("작업을 띄운 대화에 다음 일반 메시지가 오면 그 메시지가 온 곳으로 자동 재전달(시도 0/3)"),
+        B("readA").slice(0, 200),
+      ),
+      assert(
+        "★재시작 뒤 다른 대화의 단건은 «없는 id» 와 같은 응답(미전달·전달됨·스케줄 소유·재시작 중단·손자·고아·대화 키 없음·범위 밖 offset)",
+        Object.values(g(db, "foreignRead")).length === 8 && Object.values(g(db, "foreignRead")).every((v) => v === true),
+        s(db.foreignRead),
+      ),
+      assert(
+        "★소환자가 먼저 끝난 자식 — 보고받은 세션과 띄운 대화는 원오류를 읽는다",
+        B("readOrphanOwner").includes("ORPHAN_ERR_MARK") && B("readOrphanSpawner").includes("ORPHAN_ERR_MARK") && st.orphan?.session === "dashboard:crr-s10",
+        `${B("readOrphanOwner").slice(0, 120)} / ${s(st.orphan)}`,
+      ),
+      assert(
+        "★재시작 전(메모리 잡)에도 — 보고받은 세션·띄운 대화는 원오류를 읽고, 무관한 대화는 «없는 id»",
+        (() => {
+          const m = (da.orphanMem ?? {}) as J;
+          return m.inMemory === true && m.owner === true && m.spawner === true && m.otherBlocked === true;
+        })(),
+        s(da.orphanMem),
+      ),
+      assert(
+        "★전달 상태 조회가 실패하면 보고 귀속으로 열지 않는다 — 띄운 대화만 원오류, 보고받은 세션·무관한 대화는 «없는 id»",
+        (() => {
+          const m = (da.orphanNoticeFail ?? {}) as J;
+          return m.spawner === true && m.ownerClosed === true && m.otherBlocked === true;
+        })(),
+        s(da.orphanNoticeFail),
       ),
       assert("조회 도구 — 보관 대화 · 사람 소유 아님 · 전달됨 · 정상 경로 NULL 이 각각 갈린다",
         B("readARCH").includes("보관돼 자동 재전달 보류") && B("readC").includes("자동 재전달 대상 아님") && B("readB").includes("보고 전달: 전달됨") &&
@@ -157,7 +193,7 @@ export const check: RegressionCheck = {
         `${B("readARCH").slice(-60)} / ${B("readC").slice(-50)} / ${B("readB").slice(-20)}`,
       ),
       assert("목록·`list_workers` 에 «보고 미전달» 짧은 표시 · 재시작 중단 작업도 보인다",
-        B("listS").includes("A실패") && B("listS").includes("· 보고 미전달") && B("listWorkersS").includes("중단됨(재시작)") && B("listWorkersS").includes("· 보고 미전달"),
+        B("listS").includes("A실패") && B("listS").includes("· 보고 미전달") && B("listWorkersS").includes("추적 중단(재시작 · 결과 불명)") && B("listWorkersS").includes("· 보고 미전달"),
         B("listWorkersS").slice(0, 200),
       ),
       assert("★대시보드 단건 `notice.recover` 가 선점과 같은 판정(auto / not_human_owner)",
@@ -198,8 +234,8 @@ export const check: RegressionCheck = {
           (g(db, "tgReply").labels as string[]).every((l) => l === S) && g(db, "tgReply").mapped === S && g(db, "tgReply").leftAuto === 0,
         s(db.tgReply),
       ),
-      assert("★재시작 중단 통지의 회수 본문은 «데몬 재시작으로 중단» 분기(원인 미상 실패 아님)",
-        (g(db, "tgReply").texts as string[]).some((t) => t.includes("데몬 재시작으로 중단")), s(g(db, "tgReply").texts)),
+      assert("★재시작 중단 통지의 회수 본문은 «데몬 재시작으로 추적이 중단» 분기(원인 미상 실패 아님)",
+        (g(db, "tgReply").texts as string[]).some((t) => t.includes("데몬 재시작으로 추적이 중단")), s(g(db, "tgReply").texts)),
       assert("★같은 세션 메시지 둘을 같은 틱에 → 발송 1회", g(db, "sameTick").secondNone === true && g(db, "sameTick").sends === 1 && g(db, "sameTick").state === "delivered", s(db.sameTick)),
       assert(
         "★서로 다른 채널 동시 → 먼저 잡은 쪽(텔레그램)으로만 · 그 실패는 시도로 셈 → 다음 대시보드 메시지가 대시보드로",

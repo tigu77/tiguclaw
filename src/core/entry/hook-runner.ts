@@ -334,7 +334,7 @@ const runShellHook = (
   cwd: string,
   /** 플러그인 훅만 — 데몬 환경에 `CLAUDE_PLUGIN_*` 를 덧붙인 것. 홈·프로젝트 훅은 넘기지 않는다(종전처럼 상속). */
   env?: NodeJS.ProcessEnv,
-): Promise<{ stdout: string; stderr: string; code: number }> =>
+): Promise<{ stdout: string; stderr: string; code: number; signal: NodeJS.Signals | null }> =>
   new Promise((resolve) => {
     const at = existsSync(cwd) ? { cwd } : {};
     const withEnv = env !== undefined ? { env } : {};
@@ -362,7 +362,7 @@ const runShellHook = (
               // maxBuffer 는 spawn 에 없음 — stdout 누적 직접 cap.
             });
     } catch {
-      resolve({ stdout: "", stderr: "", code: -1 });
+      resolve({ stdout: "", stderr: "", code: -1, signal: null });
       return;
     }
     let stdout = "";
@@ -387,13 +387,13 @@ const runShellHook = (
     //  → 종료 신호가 안 와도 반드시 풀리게 한다. 이미 resolve 됐으면 no-op(멱등).
     let settled = false;
     // close·error·백스톱이 모두 여기로 모인다 — 잡아 둔 미완 줄을 확정한 뒤 낸다.
-    const done = (code: number): void => {
+    const done = (code: number, signal: NodeJS.Signals | null = null): void => {
       if (settled) return;
       settled = true;
       clearTimeout(backstop);
       { const t = outDec.end(); if (stdout.length < CAP) stdout += t; }
       { const t = errDec.end(); if (stderr.length < CAP) stderr += t; }
-      resolve({ stdout, stderr, code });
+      resolve({ stdout, stderr, code, signal });
     };
     const backstop = setTimeout(() => {
       try {
@@ -408,8 +408,11 @@ const runShellHook = (
     }, timeoutMs + HOOK_BACKSTOP_GRACE_MS);
     backstop.unref?.();
 
-    child.on("close", (code) => {
-      done(code ?? 0);
+    child.on("close", (code, signal) => {
+      // ★시그널로 끝난 것은 «정상(0)» 이 아니다 (2026-12-18). 종전 `code ?? 0` 은 시한 초과(spawn timeout 의 SIGTERM)·바깥 kill·OOM 으로
+      //  죽은 훅을 exit 0 으로 읽어, 죽기 전에 쓴 stdout 이 추가 지침·답변에 채택됐다. 실패(-1)로 내면 호출자가 종전 «그 외 exit» 처럼
+      //  출력을 버리고 로그만 남긴다 — 차단은 아니다(exit 2 만 차단).
+      done(code ?? -1, signal);
     });
     child.on("error", () => {
       // spawn 실패 (sh 부재 등) — 에러 격리 (데몬 보호).
@@ -525,7 +528,7 @@ export const runHooks = async (
   let additionalContext = "";
   for (const q of queue) {
     const env = q.vars !== undefined ? { ...process.env, ...q.vars } : undefined;
-    const { stdout, stderr, code } = await runShellHook(
+    const { stdout, stderr, code, signal } = await runShellHook(
       q.command,
       stdinJson,
       q.timeoutMs,
@@ -552,7 +555,7 @@ export const runHooks = async (
     }
     if (code !== 0 && code !== 2) {
       console.error(
-        `[hook] ${event} 명령 비정상 종료 (code ${code}): ${q.command}${q.plugin !== undefined ? ` [플러그인 ${q.plugin.plugin}]` : ""}`,
+        `[hook] ${event} 명령 비정상 종료 (code ${code}${signal !== null ? `, signal ${signal}` : ""}): ${q.command}${q.plugin !== undefined ? ` [플러그인 ${q.plugin.plugin}]` : ""}`,
       );
     }
   }

@@ -70,7 +70,8 @@ import {
 } from "../../store/cooldowns.js";
 import { getEventBus } from "../eventbus.js";
 import { translate } from "../i18n.js";
-import { contextWindowContradiction } from "./context-windows.js";
+import { contextWindowContradiction, lookupContextWindow } from "./context-windows.js";
+import { recordSessionContext } from "../session-context.js";
 // 통지 좌표 도출 — 어댑터 3종·update_self 와 **같은 함수**를 쓴다(좌표 판정 단일 진실).
 import { notifyDestFromCoords } from "../self-update.js";
 import {
@@ -1513,7 +1514,38 @@ const clearCooldownsWhere = (match: (key: string) => boolean): string[] => {
 
 
 // V5 — 응답 후 어댑터 무관 통합 처리. 어댑터 차이는 jsonlPath 유무로 표현.
+/**
+ * «현재 세션 컨텍스트» 묶음 — **이 요청**의 값만(`core/session-context.ts`). 창·압축 기준은 어댑터가 그 시도에서 확정해 실은 것
+ *  (`output.contextPolicy`)을 그대로 쓴다 — 응답 뒤 설정을 다시 읽지 않는다(요청 중 설정 변경·보고 모델명 차이로 기준이 갈린다).
+ *  어댑터가 싣지 않았으면 기준 모름(입력만). 모델 최대치는 `/status` 와 같은 표(`lookupContextWindow`).
+ */
+const recordMainContext = (spec: ModelSpec, input: RegionASdkInput, output: RegionASdkOutput): void => {
+  try {
+    const provider = spec.provider ?? ADAPTER_TO_PROVIDER[spec.adapter];
+    const model = output.model !== undefined && output.model !== null && output.model !== "" ? output.model : spec.model;
+    const input_ = currentUsage(output).input;
+    const policy = output.contextPolicy;
+    const c = policy?.compaction;
+    recordSessionContext(input.threadKey, {
+      provider,
+      adapter: adapterLabel(spec.adapter),
+      model,
+      measuredAt: Date.now(),
+      // 미보고(undefined)·마지막 호출 모름(null) 모두 «미측정» — 세션 행과 달리 이전 값을 들고 오지 않는다.
+      inputTokens: typeof input_ === "number" ? input_ : null,
+      modelMaxTokens: lookupContextWindow(model) ?? null,
+      effectiveWindowTokens: policy?.effectiveWindowTokens ?? null,
+      compaction: c?.kind ?? null,
+      compactionTriggerChars: c?.kind === "history" ? c.triggerChars : null,
+      keepPercent: c?.kind === "history" ? c.keepPercent : null,
+    });
+  } catch (e) {
+    console.error("llm-runtime: session context record failed:", e);
+  }
+};
+
 const persistOutput = (
+  spec: ModelSpec,
   input: RegionASdkInput,
   output: RegionASdkOutput,
 ): void => {
@@ -1522,6 +1554,8 @@ const persistOutput = (
   //  그 밖의 빈 글(외부 도구 패스스루·무글 종료·명시 보고 생략 무글 턴·예상 밖 빈 결과)은 지금처럼 건너뛴다. 내부 호출·실패·취소는 여기 오지 않는다.
   if (output.sessionId === undefined) return;
   if (output.text === "" && output.choiceEnd !== true) return;
+  // 건넬 것이 없는 종료(`emptyAnswer` — 보일 글도 돈 도구도 없다)는 공백뿐인 글이어도 남기지 않는다(2026-12-18) — 빈 비서 답이 다음 턴 이력에 실리지 않게.
+  if (output.emptyAnswer === true) return;
   const sessionId = output.sessionId;
 
   // 채널/세션 분리(ADR 2026-07-15 §D1) — 세션-정체성(threads resume sid / transcript_index)
@@ -1530,6 +1564,8 @@ const persistOutput = (
   // Phase 1 이전 채널) → channel 폴백(현행 (channel, threadKey) 키잉 그대로, 회귀 0).
   // 어댑터의 getSession(idChannel) 과 대칭 — 저장·조회가 같은 canonical 키를 봐야 계승됨.
   const idChannel = input.sessionChannel ?? input.channel;
+  // 세션 행을 실제로 저장했나 — «현재 세션 컨텍스트» 는 저장 **뒤**에만 알린다.
+  let saved = false;
 
   if (output.jsonlPath !== undefined) {
     // claude 어댑터 — SDK 자체 jsonl 이 진실 소스. saveSession 으로 claude resume sid
@@ -1546,6 +1582,7 @@ const persistOutput = (
         lastInputTokens: currentUsage(output).input,
         lastOutputTokens: currentUsage(output).output,
       });
+      saved = true;
     } catch (e) {
       console.error("llm-runtime: saveSession failed:", e);
     }
@@ -1581,6 +1618,7 @@ const persistOutput = (
         lastInputTokens: currentUsage(output).input,
         lastOutputTokens: currentUsage(output).output,
       });
+      saved = true;
     } catch (e) {
       console.error("llm-runtime: saveSession failed:", e);
     }
@@ -1617,6 +1655,8 @@ const persistOutput = (
   //  회사돌쇠 매 턴 3~6분). 이번 턴에 이력을 조립한 어댑터가 없으면(claude 단독 등) 아무것도 안 한다. 기다리지 않는다.
   // ★두 저장 갈래 **뒤**에 둔다 (2026-10-15 적대 검토 P1) — Codex 가 이력을 조립하고 실패해 Claude 가 답하면 저장은 Claude 갈래로
   //  가는데, 이 호출이 Codex 갈래 안에만 있어 정리가 빠졌다. 요청 때 접기는 «들어가면 멈춤» 이라 그동안 경계에서 매번 접었다.
+  // ★뒤 요약을 걸기 **전**에 넣는다 — 그 요약이 저장되면 스레드 리비전이 올라 이 측정을 무효로 알린다(순서가 반대면 요약 뒤 측정이 남는다).
+  if (saved) recordMainContext(spec, input, output);
   void compactHistoryAfterTurn(input.threadKey);
 };
 
@@ -1692,7 +1732,7 @@ const runPool = async (
           // 섞는 양 = 이 턴이 이력에 붙이는 것 — 발화 둘 + **도구 항목이 다음 요청에 실려 갈 크기**(OpenAI 턴은 도구 기록을 남긴다).
           try { blendTokenDensity(input.threadKey, input.text.length + output.text.length + turnItemsReplayedChars(output.turnItems)); } catch { /* 저장소 실패가 턴을 무르지 않는다 */ }
         }
-        persistOutput(input, output);
+        persistOutput(spec, input, output);
       }
       // 성공 — 조기 회복(만료 전이라도 쿨다운 해제). internal 호출도 해제(어댑터 헬스는
       // 대화 여부와 무관) — 엔트리 없으면 no-op.
@@ -2013,7 +2053,8 @@ export const runRegionA = async (
       const { reportOmitted: _attemptOmitted, ...kept } = output;
       return {
         ...kept,
-        text: output.text === "" ? output.text : `${output.text}${notice}`,
+        // 건넬 것이 없는 종료(`emptyAnswer` — 공백뿐인 글 포함)엔 빈 글과 똑같이 고지를 붙이지 않는다(2026-12-18) — 고지만 답으로 나가 «전달됨» 이 되지 않게.
+        text: output.text === "" || output.emptyAnswer === true ? output.text : `${output.text}${notice}`,
         modelOverrideRejected: {
           requested: requestedLabel,
           fellBackTo: fellBackToLabel,

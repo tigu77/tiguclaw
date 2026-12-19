@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.93.0] - Unreleased candidate
+
+### Added
+
+- The dashboard shows reported input tokens for the last completed request in the current conversation and their share of the context window. If the window size is unknown, it shows only the input count.
+- When retrieving a completed job’s result, you can also request recorded run details such as model and usage.
+
+### Changed
+
+- Memory search now includes one- and two-character terms.
+- If the model finishes without an answer or tool calls and there is nothing to deliver, the assistant reports a failure instead of marking the reply as delivered.
+
 ## [0.92.0] - 2026-12-16
 
 ### Added
@@ -1465,7 +1477,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries before 0.40.0 are available in Korean only — see [CHANGELOG.ko.md](CHANGELOG.ko.md).
 
-[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.92.0...HEAD
+[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.93.0...HEAD
+[0.93.0]: https://github.com/tigu77/tiguclaw/compare/v0.92.0...v0.93.0
 [0.92.0]: https://github.com/tigu77/tiguclaw/compare/v0.91.0...v0.92.0
 [0.91.0]: https://github.com/tigu77/tiguclaw/compare/v0.90.1...v0.91.0
 [0.90.1]: https://github.com/tigu77/tiguclaw/compare/v0.90.0...v0.90.1

@@ -33,6 +33,7 @@
   "sse.js",
   "activity.js",
   "tabs.js",
+  "session-context.js",
   "chat-search.js",
   "model-select.js",
   "session-projects.js",

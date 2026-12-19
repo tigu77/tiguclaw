@@ -142,10 +142,10 @@ export const check: RegressionCheck = {
     const oa = await src("../../core/llm-runtime/adapters/openai-agents-sdk.ts");
     const oaCap = /const policy = turnCompaction\("openai", input\.provider \?\? "openai", model, input\.threadKey, input\.cwd\)/.test(oa) &&
       /capFor = policy\.withFixed\(instructions\.length \+ promptWithMemory\.length, toolChars\);[^]*?const capChars = capFor\(\);/.test(oa) &&
-      /budget: \{ \.\.\.policy\.budget, instructionsChars: instructions\.length, promptChars: promptWithMemory\.length, capChars \},\s*capFor,/.test(oa) &&
+      /budget: policy\.noteBudget\(\{ \.\.\.policy\.budget, instructionsChars: instructions\.length, promptChars: promptWithMemory\.length, capChars \}\),\s*capFor,/.test(oa) &&
       /budgetUsedChars: instructions\.length \+ promptWithMemory\.length \+ summary\.length,\s*charCap: capChars,/.test(oa);
     const facade = await src("../../core/llm-runtime/index.ts");
-    const blendBeforePersist = /blendTokenDensity\(input\.threadKey, input\.text\.length \+ output\.text\.length \+ turnItemsReplayedChars\(output\.turnItems\)\);[^]*?\}\s*persistOutput\(input, output\);/.test(facade);
+    const blendBeforePersist = /blendTokenDensity\(input\.threadKey, input\.text\.length \+ output\.text\.length \+ turnItemsReplayedChars\(output\.turnItems\)\);[^]*?\}\s*persistOutput\(spec, input, output\);/.test(facade);
     const cx = await src("../../core/llm-runtime/adapters/openai-codex-oauth.ts");
     const cxCeiling = /ceilingChars: requestCeilingChars\(model, input\.threadKey, loadModelInputLimits\(\)\.get\(`codex:\$\{model\}`\)\),/.test(cx) &&
       /requestChars: lastReqBytes\.total - lastReqBytes\.mediaChars,/.test(cx) && /mediaChars: mediaCharsOf\(body\.input\),/.test(cx) &&

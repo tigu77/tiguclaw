@@ -2427,6 +2427,8 @@ export const runOpenAiCodex = async (
         // in_progress 만 흐름)을 드러낸다.
         if (
           reason instanceof IdleTimeoutError &&
+          // 게이트웨이 외부 도구 조각이 이미 밖으로 나갔으면 재개하지 않는다 — 반쪽 호출 뒤에 새 호출이 이어진다(끊김·백엔드 실패와 같은 규칙). 무진전 오류로 그대로 올린다.
+          !attemptToolDeltaOut &&
           stallAttempt < CODEX_STALL_MAX_RETRIES &&
           input.abortSignal?.aborted !== true
         ) {
@@ -3550,6 +3552,7 @@ export const runOpenAiCodex = async (
       replyToTrigger,
       usage: (logCacheCollapses(), withTurnTotals(finalUsage, turnTotals(), requestUsageEntries, attemptedRequests)),
       timing: summarizeTurnTiming(turnSpans, turnBounds()),
+      contextPolicy: policy.contextPolicy(),
       externalToolCalls: pendingExternalToolCalls,
       turnItems: collectTurnItems(inputArray.slice(turnStart), answerText, answerItems),
       sentUserText: promptWithMemory,
@@ -3633,6 +3636,7 @@ export const runOpenAiCodex = async (
     ...(input.reportOmittable === true && !reportMarked && fallbackQuestions.size === 0 && !hostComposedEnd && !finalFlushRequested ? { reportOmitted: true as const } : {}),
     usage: (logCacheCollapses(), withTurnTotals(finalUsage, turnTotals(), requestUsageEntries, attemptedRequests)),
     timing: summarizeTurnTiming(turnSpans, turnBounds()),
+    contextPolicy: policy.contextPolicy(),
     turnItems: collectTurnItems(inputArray.slice(turnStart), answerText, answerItems),
     sentUserText: promptWithMemory,
     ...(choiceEnd && finalText === "" ? { choiceEnd: true as const } : {}),

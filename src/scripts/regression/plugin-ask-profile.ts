@@ -132,8 +132,21 @@ export const check: RegressionCheck = {
         s(g.oneTimer),
       ),
       assert(
-        "★★⑤ 경쟁 — 부모가 먼저 끊고 어댑터가 시한 뒤에 끝나도 `cancelled` · 시한이 먼저면 부모가 뒤에 끊어도 `timeout`(먼저 끊은 쪽 하나)",
-        g.race?.stopFirst?.reason === "cancelled" && g.race?.timeFirst?.reason === "timeout",
+        "⑤ 경쟁의 전제 — 두 순서 모두 첫 신호가 실제로 어댑터에 먼저 닿았고, 반대 신호도 받을 자리가 살아 있을 때 판정 전에 났다(벽시계 여유 가정 없음)",
+        (["stopFirst", "timeFirst"] as const).every((k) => {
+          const x = g.race?.[k];
+          const [first, opposite] = k === "stopFirst" ? ["parent", "timeout"] : ["timeout", "parent"];
+          return (
+            x?.armed?.timers === 1 && x?.armed?.timerLive === true && x?.armed?.parentListeners >= 1 &&
+            s(x?.order) === s([first, opposite]) && x?.firstSeen === first && x?.oppositeLive === true && x?.afterBoth === first
+          );
+        }),
+        s(g.race),
+      ),
+      assert(
+        "★★⑤ 경쟁 — 부모가 먼저 끊고 시한이 뒤에 발화한 뒤 어댑터가 끝나도 `cancelled`(부모 사유) · 시한이 먼저면 부모가 뒤에 끊어도 `timeout`(시한 사유) — 먼저 끊은 쪽 하나가 반환 사유와 오류를 함께 정한다",
+        g.race?.stopFirst?.r?.reason === "cancelled" && g.race?.stopFirst?.r?.error === "regr-stop-first" &&
+          g.race?.timeFirst?.r?.reason === "timeout" && String(g.race?.timeFirst?.r?.error ?? "").includes("timed out"),
         s(g.race),
       ),
       assert(

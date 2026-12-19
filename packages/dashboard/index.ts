@@ -978,6 +978,11 @@ const server = http.createServer((req, res) => {
       await proxyJson(res, `/mcp-tools?name=${encodeURIComponent(name)}`);
       return;
     }
+    // «현재 세션 컨텍스트» 스냅샷 — 쿼리(`threadKey`)를 통째로 넘긴다(아래 worker-jobs 와 같은 규칙).
+    if (pathname === "/api/session-context" && method === "GET") {
+      await proxyJson(res, `/session-context${url.search}`);
+      return;
+    }
     // 실행 중 백그라운드 잡 하이드레이션(대시보드 부팅 시 라벨 복원 — worker.started SSE 놓친 경우).
     if (pathname === "/api/worker-jobs" && method === "GET") {
       // ★쿼리를 **통째로** 넘긴다 — `?jobId=` 단건 갈래(카드 펼침 시 지시문 원문)가 이 프록시를

@@ -1,0 +1,11 @@
+.sc { display:grid; gap:6px; padding:10px 12px; border:1px solid var(--border); border-radius:16px; background:var(--card); min-width:0; }
+.sc-title { color:var(--text-mute); font-size:.6875rem; font-weight:700; }
+.sc-main { display:flex; align-items:baseline; gap:8px; min-width:0; }
+.sc-pct { font-size:1.25rem; font-weight:750; color:var(--text); }
+.sc-basis { color:var(--text-mute); font-size:.75rem; }
+.sc-usage, .sc-hint { color:var(--text-mute); font-size:.75rem; overflow-wrap:anywhere; }
+.sc-state { color:var(--text); font-weight:700; font-size:.875rem; }
+.sc-details summary { cursor:pointer; color:var(--text-mute); font-size:.6875rem; }
+.sc-details dl { display:grid; grid-template-columns:auto 1fr; gap:2px 8px; margin:4px 0 0; font-size:.6875rem; }
+.sc-details dt { color:var(--text-mute); }
+.sc-details dd { margin:0; color:var(--text); overflow-wrap:anywhere; }

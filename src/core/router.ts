@@ -48,6 +48,8 @@ export interface RouteOutput {
   replyToTrigger?: boolean;
   /** 생략 증명 — 런타임 output 그대로(어댑터가 깨끗한 종료에서만 싣고, 호스트 안내가 붙으면 지워진 뒤). 소비는 핸들러(허용 메시지일 때만). */
   reportOmitted?: true;
+  /** 건넬 것이 없는 종료 — 런타임 output 그대로(보일 글도 돈 도구도 없다). 소비는 채널 출구(`deliverTurnReply` — 실제로 나갈 글도 없을 때만 실패로 올린다). */
+  emptyAnswer?: true;
   /**
    * 인라인 다음-메시지 제안 — 런타임이 답변 꼬리에서 뜯어낸 한 줄(2026-08-25).
    * `text` 에선 이미 제거돼 있다. 없으면 미지정("확신 없음"이지 실패가 아니다).
@@ -268,6 +270,7 @@ export const route = async (
     text: out.text,
     replyToTrigger: out.replyToTrigger,
     ...(out.reportOmitted === true ? { reportOmitted: true as const } : {}),
+    ...(out.emptyAnswer === true ? { emptyAnswer: true as const } : {}),
     nextSuggestion: out.nextSuggestion,
     modelOverrideRejected: out.modelOverrideRejected,
     ...(typeof out.model === "string" && out.model !== "" ? { model: out.model } : {}),

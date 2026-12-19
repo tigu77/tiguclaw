@@ -34,7 +34,7 @@ import {
   getThreadSummary,
   upsertThreadSummary,
 } from "../../../store/thread-summaries.js";
-import type { RegionASdkInput } from "../types.js";
+import type { RegionASdkInput, TurnContextPolicy } from "../types.js";
 import type { SteeringInput } from "../../steering.js";
 import { isDerivedThread } from "../../threadkey.js";
 import { threadRevision } from "../../../store/thread-revision.js";
@@ -1663,7 +1663,15 @@ export function turnCompaction(adapter: "codex" | "openai", provider: string, mo
     if (fixed > available) throw new Error(`${key}: instructions, tools and current input exceed ${ceiling} chars; request not sent.`);
     return () => Math.min(available, fixed + capFor());
   };
-  return { capFor, withFixed, ceiling, check, budget: { bounded, ratio: (keep.value ?? 60) / 100 } };
+  // 이 시도에서 확정한 압축 기준 — 출력(`contextPolicy`)으로 그대로 넘긴다(«현재 세션 컨텍스트», 응답 뒤 재조회 없음).
+  //  발동 글자는 이력 조립 때 그 요청의 예산으로 한 번 잰다(`noteBudget` — 드라이버와 같은 함수 `historyHighWaterChars`).
+  let triggerChars: number | null = null;
+  const noteBudget = <B extends CompactBudget>(b: B): B => { triggerChars = historyHighWaterChars(b); return b; };
+  const contextPolicy = (): TurnContextPolicy => ({
+    effectiveWindowTokens: tokens,
+    compaction: { kind: "history", triggerChars, keepPercent: keep.value ?? 60 },
+  });
+  return { capFor, withFixed, ceiling, check, noteBudget, contextPolicy, budget: { bounded, ratio: (keep.value ?? 60) / 100 } };
 }
 
 export const requestCeilingChars = (model: string | undefined, threadKey: string, limitChars?: number): number => {
@@ -2834,12 +2842,10 @@ const compactThreadHistoryUnlocked = async (args: {
   // ★저수위까지 **여러 번** 접는다 (2026-08-09). 1회차는 고수위(임계)로 판정하고, 2회차부터는
   //  저수위를 임계로 삼아 그 아래로 내려갈 때까지 반복한다. 각 패스의 크기는 적응 예산 그대로라
   //  요약 호출은 안전하고, 한 번 정리하면 한동안 안 돌아온다(진동 제거).
-  const { bounded, ratio, instructionsChars, promptChars, capChars } = args.budget;
-  const trigger = (prompt: number) => bounded && capChars !== undefined
-    ? Math.max(1, Math.min(CODEX_HISTORY_COMPACT_TRIGGER_CHARS, capChars - instructionsChars - prompt - summaryCap - indexReserve(capChars)))
-    : historyTriggerChars(historyFixedChars(instructionsChars, prompt), capChars);
+  const { bounded, ratio, promptChars, capChars } = args.budget;
+  const trigger = (prompt: number) => historyHighWaterChars(args.budget, prompt);
   // 누적 요약 상한 — 이력 상한과 같은 창 기준(`summaryCapChars`). 기준과 재압축이 **같은 값**을 본다.
-  const summaryCap = Math.min(summaryCapChars(capChars), bounded && capChars !== undefined ? Math.max(1, Math.floor(capChars / 5)) : Infinity);
+  const summaryCap = historySummaryCapOf(args.budget);
   const highWater = trigger(promptChars);
   const foldLimit = () => Math.min(currentFoldBudget(args.threadKey), bounded ? capChars ?? Infinity : Infinity);
   // ★뒤에서 접을 땐 **접을지**는 직전 턴 크기로(요청이라면 접었을 때만), **얼마나**는 프롬프트 몫 0 기준 저수위까지 —
@@ -3148,6 +3154,19 @@ const compactThreadHistoryUnlocked = async (args: {
 };
 
 type CompactArgs = Parameters<typeof compactThreadHistoryUnlocked>[0];
+type CompactBudget = CompactArgs["budget"];
+
+/** 누적 요약 상한(자) — 이력 상한과 같은 창 기준. 드라이버의 기준·재압축이 이 값을 본다. */
+const historySummaryCapOf = (b: CompactBudget): number =>
+  Math.min(summaryCapChars(b.capChars), b.bounded === true && b.capChars !== undefined ? Math.max(1, Math.floor(b.capChars / 5)) : Infinity);
+/**
+ * **요약 발동 고수위(자)** — 미요약 이력이 이 글자를 넘으면 접는다. 드라이버(`compactThreadHistoryUnlocked`)와 출력 기준(`turnCompaction` 의
+ *  `contextPolicy`)이 이 **한 함수**를 쓴다. 글자 단위다 — 토큰으로 환산하지 않는다.
+ */
+export const historyHighWaterChars = (b: CompactBudget, promptChars: number = b.promptChars): number =>
+  b.bounded === true && b.capChars !== undefined
+    ? Math.max(1, Math.min(CODEX_HISTORY_COMPACT_TRIGGER_CHARS, b.capChars - b.instructionsChars - promptChars - historySummaryCapOf(b) - indexReserve(b.capChars)))
+    : historyTriggerChars(historyFixedChars(b.instructionsChars, promptChars), b.capChars);
 
 /**
  * 이력 요약 드라이버 — **스레드 잠금 안에서** 돈다(요청 때·뒤에서·수동이 같은 줄). 요청 때 부르면 이 턴의 요약 설정을
@@ -3361,7 +3380,7 @@ export const buildTurnHistory = async (
     threadKey: input.threadKey,
     provider: input.provider ?? "codex-oauth", // 쿨다운 키 — 이 어댑터의 기본값은 여기 산다.
     adapter: "codex",
-    budget: { ...policy.budget, instructionsChars, promptChars: currentPromptWithMemory.length, capChars },
+    budget: policy.noteBudget({ ...policy.budget, instructionsChars, promptChars: currentPromptWithMemory.length, capChars }),
     capFor,
     signal: input.abortSignal, // 앞선 요약을 기다리는 동안에도 이 턴의 취소를 듣는다.
     // 대기 안내의 받는 곳 = 라우터가 정한 기다리는 사용자의 좌표(세션 메타는 턴 뒤에야 갱신된다 — 1-1). 합성 턴은 없음.

@@ -1,0 +1,28 @@
+{
+  "name": "session-context",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "tiguclaw": {
+    "schemaVersion": 1,
+    "kind": [
+      "service"
+    ],
+    "name": "session-context",
+    "entry": "./src/index.ts",
+    "widgets": [
+      {
+        "id": "current",
+        "size": "small",
+        "labelKey": "widget.current"
+      }
+    ]
+  },
+  "description": {
+    "ko": "지금 보고 있는 대화가 마지막 요청에서 컨텍스트를 얼마나 썼는지 보여줍니다.",
+    "en": "Shows how much context the conversation you're viewing used on its last request."
+  },
+  "author": "tiguclaw",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/tigu77/tiguclaw"
+}

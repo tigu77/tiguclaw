@@ -185,7 +185,8 @@
       const bgObserveCard = (el) => { if (bgCardRO) bgCardRO.observe(el); };
       const bgUnobserveCard = (el) => { if (bgCardRO) bgCardRO.unobserve(el); };
       const BG_STATUS = {
-        running: i18n("bg.status.running"), done: i18n("common.status.done"), failed: i18n("bg.status.failed"), cancelled: i18n("bg.status.cancelled"),
+        // done = 작업자 실행이 정상 종료했다는 뜻뿐이다 — 맡긴 임무의 충족은 서버가 모른다(필수 검증 보류·실패로 끝난 결과도 done). «완료» 로 단정하지 않는다.
+        running: i18n("bg.status.running"), done: i18n("bg.status.done"), failed: i18n("bg.status.failed"), cancelled: i18n("bg.status.cancelled"),
         // 종료된 건 확실한데 결과를 못 받은 경우(연결이 끊긴 사이 종료·데몬 재시작).
         // "완료"로 단정하지 않는다 — 성공 여부를 모르는데 성공처럼 보이면 거짓값이다.
         interrupted: i18n("bg.status.interrupted"),

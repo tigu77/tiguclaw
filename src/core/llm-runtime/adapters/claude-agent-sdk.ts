@@ -186,8 +186,10 @@ import type {
   RegionAActivityPayload,
   RegionASdkInput,
   RegionASdkOutput,
+  TurnContextPolicy,
 } from "../types.js";
 import { claudeFlagSettings } from "../types.js";
+import { invalidateSessionContext } from "../../session-context.js";
 import { loadAutoCompactWindowCommon, loadModelAutoCompactWindows } from "../../settings.js";
 import { lookupContextWindow } from "../context-windows.js";
 
@@ -474,7 +476,7 @@ export const claudeAnswerSteps = (frames: readonly ClaudeAnswerFrame[]): AnswerS
 };
 
 /** 이번 SDK 턴의 답 — 고른 답(`current`)에 보일 글이 없으면 B1 으로 다시 고른다(`pickVisibleAnswer`). */
-export const claudeVisibleAnswer = (current: string, frames: readonly ClaudeAnswerFrame[]): { text: string; choiceEnd?: true } =>
+export const claudeVisibleAnswer = (current: string, frames: readonly ClaudeAnswerFrame[]): { text: string; choiceEnd?: true; emptyAnswer?: true } =>
   pickVisibleAnswer(current, claudeAnswerSteps(frames), hasVisibleReply);
 
 /**
@@ -672,6 +674,8 @@ export const runClaude = async (
   //  키는 풀 표기 그대로(정규화 없음). 매 턴 읽는다 — 새 세션·resume·resume 실패 뒤 새 세션 모두 이 턴의 `options` 를 쓴다. 설계 §4·§7.
   const compact = resolveClaudeAutoCompactWindow(input.provider ?? "anthropic", input.model, cwd);
   const autoCompactWindow = compact?.window;
+  // «현재 세션 컨텍스트» 에 넘길 이 시도의 기준 — 옵션에 실은 창 그대로(응답 뒤 재조회 없음). 발동 지점은 SDK 내부 판정이라 모른다.
+  const contextPolicy: TurnContextPolicy = { effectiveWindowTokens: autoCompactWindow ?? null, compaction: { kind: "sdk" } };
   publishTurnMeta({ threadKey: input.threadKey, internal: input.internal, adapter: "claude", model: input.model, reasoning: shownEffort });
   const depth = input.subagentDepth ?? 0;
   // ★**도구 노출 사다리** (2026-08-28) — 어느 칸의 턴인가를 **한 번** 도출한다.
@@ -938,8 +942,145 @@ export const runClaude = async (
   // 두 콜백 모두 이 파일이 아니라 `runPreToolUseHooks`/`runPostToolUseHooks` 로
   // 즉시 위임 — codex/openai 와 동일 엔진을 통과해 #2(멀티 LLM 대칭) 를 물리적으로
   // 보장한다(계약 §4-1). 차단 문자열은 `formatToolBlock` 단일 포맷(계약 §2).
-  /** 압축 시작 시각 — `PostCompact` 가 경과를 실으려고 본다(codex 의 `compactStartedAt` 동형). */
+  /** 압축 시작 시각 — 끝이 경과를 실으려고 본다(codex 의 `compactStartedAt` 동형). null = 열린 구간 없음. */
   let compactStartedAt: number | null = null;
+  /**
+   * ★**압축의 끝은 실제 결과대로 · 구간당 한 번** (2026-12-19 #47). 종전엔 성공을 `PostCompact` 만 알아, SDK 가 성공을
+   *  `status`(`compact_result:"success"`)·`compact_boundary` 로만 알린 턴은 마무리가 «압축 중 턴이 끝났다» 는
+   *  **가짜 실패**를 냈다(운영: PreCompact 9.6초 뒤 result/success → 3ms 뒤 compact_failed).
+   *  - 성공 = `PostCompact`·`status success`·`compact_boundary` 무엇이든 → `compactSuccess` 에 모아 두고 **모델이 다시
+   *    일하기 시작한 메시지**(assistant·stream_event·user·result — 압축은 다음 모델 요청 전에 끝난다)·새 시작·재시도·턴 끝에
+   *    한 번 닫는다. 그 사이 온 명시 실패가 이기고, 역순으로 온 `PostCompact` 의 길이(`summaryChars`)도 잃지 않는다.
+   *    길이는 `PostCompact` 값만 — 모르면 필드 없음(0 도 아니다).
+   *  - 실패 = SDK 가 **명시한** `compact_result:"failed"` 뿐(사유 원문, 비면 대체 문구). 숨기지 않는다 — 열린 구간이
+   *    없어도 낸다. 거르는 것은 **방금 낸 실패와 사유가 같고 그 사이 모델 재개·새 시작·재시도가 없을 때**뿐이다
+   *    (CLI 는 취소된 압축의 실패를 안쪽·바깥쪽에서 같은 사유로 두 번 낸다 — R6). 사유가 다르거나 그 사이 모델이 다시
+   *    일했으면 별개 실패다.
+   *  - 결과 모름(턴 끝·취소·오류·재시도·끝 없이 새 시작) = `llm.compacting_ended` — 표시만 걷는다(codex 의 «성공도
+   *    실패도 아닌 끝» 과 같은 이벤트).
+   *  - 닫힌 구간에 늦게 온 성공 신호·끝난 턴의 훅·버린 시도의 세션 훅은 무시한다.
+   *  - ★**첫 result 뒤 · 우리 uuid 확인 전**(`turnResultSeen` — 자동 턴일 수 있는 창)엔 새 시작(`PreCompact`·
+   *    `status:"compacting"`)이 구간을 열지도 닫지도 않는다(`compactForeignSeen` 표시만). 그 창에서 짝 없는
+   *    `PostCompact` 는 버린다. 첫 result 전에 연 구간의 늦은
+   *    신호(Post·status·boundary)는 그 창에서도 받는다 — 단 그 사이 다른 시작을 봤으면 누구 것인지 가를 수 없으므로
+   *    성공은 붙이지 않고, 명시 실패는 우리 구간을 결과 모름으로 닫은 뒤 **시작 없는 실패로** 낸다(귀속 0·은폐 0).
+   *    훅 입력의 `prompt_id` 는 우리 uuid 와 같은 값인지 확인되지 않아 쓰지 않는다. 가를 수 없는 관측열은 회귀
+   *    `claude-compaction-ends-once` ⑥과 결정 기록에 둔다.
+   */
+  let compactSuccess: { at: number; summaryChars?: number } | undefined;
+  /** 이 시도에서 마지막 구간이 어떻게 닫혔나 — 시작 없는 `PostCompact` 의 중복만 거른다(실패 중복은 아래 `compactLastFailure`). undefined = 이 시도에서 닫힌 적 없음. */
+  let compactLastEnd: "compacted" | "failed" | "ended" | undefined;
+  /**
+   * 방금 낸 실패의 사유 — 같은 사유가 새 시작·모델 재개·재시도 없이 다시 오면 그 중복으로 거른다. 다른 끝이 나거나
+   *  모델이 다시 일하거나(메시지 루프) 새 시작(`PreCompact`·`status:"compacting"` — 미리 만든 요약을 재사용하는 압축은
+   *  훅 없이 이 상태만 낸다)·재시도를 보면 비운다. undefined = 거를 실패 없음.
+   */
+  let compactLastFailure: string | undefined;
+  /** 첫 result 뒤 우리 uuid 확인 전에 다른 압축 시작을 봤다 — 다음 시작을 받기 전까지 성공 신호는 누구 것인지 모른다. */
+  let compactForeignSeen = false;
+  /**
+   * 새 압축 시작을 봤다(`PreCompact`·`status:"compacting"` 공용, R6b) — 실패 중복 기준을 비우고, 첫 result 뒤 · 우리 uuid 확인
+   *  전이면 자동 턴일 수 있어 누구 것인지 모른다고 표시한다(#47). 반환 = 이 시작으로 구간을 열어도 되나(여는 것은 Pre 만).
+   */
+  const noteCompactStart = (): boolean => {
+    compactLastFailure = undefined; // 새 시작을 봤다 — 그 뒤 실패는 앞 실패의 중복이 아니다(숨기지 않는다).
+    if (!turnResultSeen) return true;
+    compactForeignSeen = true;
+    return false;
+  };
+  /** 지금 온 성공·실패 신호를 열린 우리 구간에 붙일 수 없나(위 ★첫 result 뒤 규칙). */
+  const compactSignalUnowned = (): boolean => compactForeignSeen || (turnResultSeen && compactStartedAt === null);
+  /** 이 턴이 끝났다(finally) — 그 뒤 도착한 압축 훅은 이 턴 것이 아니다. */
+  let compactTurnClosed = false;
+  /** resume 폴백으로 버린 시도의 세션 — 그 세션에서 늦게 온 압축 훅은 새 시도에 섞지 않는다. */
+  const retiredCompactSessions = new Set<string>();
+  const isForeignCompactHook = (hookInput: unknown): boolean => {
+    const sid = (hookInput as { session_id?: unknown } | undefined)?.session_id;
+    return compactTurnClosed || (typeof sid === "string" && retiredCompactSessions.has(sid));
+  };
+  /** 끝 발행 — 유일한 자리. 시작을 못 봤으면(`startedAt` null) 경과를 싣지 않는다. */
+  const publishCompactEnd = (
+    end:
+      | { kind: "compacted"; summaryChars?: number }
+      | { kind: "failed"; reason: string }
+      | { kind: "ended" },
+    startedAt: number | null,
+    at: number = Date.now(),
+  ): void => {
+    compactLastEnd = end.kind;
+    compactLastFailure = end.kind === "failed" ? end.reason : undefined;
+    // SDK 가 이 대화를 실제로 접었다 — 압축 전 측정은 지금 맥락이 아니다(«현재 세션 컨텍스트» 무효화, 이력 요약 저장과 같은 함수).
+    //  이 요청이 정상으로 끝나면 저장 뒤 새 측정이 들어오고, 실패·취소면 «미측정» 이 남는다. 실패·끝남(결과 모름)은 무효화하지 않는다.
+    if (end.kind === "compacted") invalidateSessionContext(input.threadKey);
+    try {
+      const base = { threadKey: input.threadKey, adapter: "claude" as const };
+      const elapsed = startedAt !== null ? { elapsedMs: at - startedAt } : {};
+      getEventBus().publish(
+        end.kind === "compacted"
+          ? {
+              type: "llm.compacted",
+              ts: Date.now(),
+              payload: {
+                ...base,
+                ...(end.summaryChars !== undefined ? { summaryChars: end.summaryChars } : {}),
+                ...elapsed,
+              },
+            }
+          : end.kind === "failed"
+            ? { type: "llm.compact_failed", ts: Date.now(), payload: { ...base, reason: end.reason } }
+            : { type: "llm.compacting_ended", ts: Date.now(), payload: { ...base, ...elapsed } },
+      );
+    } catch {
+      /* 관측 발행 실패가 턴을 무르지 않는다(원칙 3). */
+    }
+  };
+  /** 열린 구간을 닫는다 — 성공을 알았으면 성공, 아니면 결과 모름. */
+  const closeCompaction = (): void => {
+    if (compactStartedAt === null) return;
+    // ★상태를 먼저 지운다 — 발행이 던져도 다음 끝 판정에 남지 않는다(레드팀 O3).
+    const startedAt = compactStartedAt;
+    const ok = compactSuccess;
+    compactStartedAt = null;
+    compactSuccess = undefined;
+    publishCompactEnd(ok !== undefined ? { kind: "compacted", summaryChars: ok.summaryChars } : { kind: "ended" }, startedAt, ok?.at);
+  };
+  /** 성공 신호(셋 중 무엇이든). 열린 구간이면 모아 두고, 시작을 못 본 `PostCompact` 는 종전처럼 바로 성공을 알린다. */
+  const noteCompactSuccess = (summaryChars?: number, fromPost = false): void => {
+    if (compactSignalUnowned()) return; // 누구 것인지 모르는 성공은 붙이지 않는다
+    if (compactStartedAt !== null) {
+      compactSuccess = { at: compactSuccess?.at ?? Date.now(), summaryChars: summaryChars ?? compactSuccess?.summaryChars };
+    } else if (fromPost && compactLastEnd === undefined) {
+      publishCompactEnd({ kind: "compacted", summaryChars }, null);
+    }
+  };
+  /** SDK 가 명시한 실패 — 모아 둔 성공보다 이기고, 열린 구간이 없어도 숨기지 않는다. */
+  const failCompaction = (reason: string): void => {
+    // 누구 것인지 모르는 실패 — 우리 구간은 결과 모름으로 닫고, 실패는 시작 없는 실패로 숨기지 않고 낸다.
+    if (compactSignalUnowned()) closeCompaction();
+    const startedAt = compactStartedAt;
+    // 같은 실패의 중복(사유까지 같고 그 사이 재개·새 시작·재시도 없음). 구간을 연 시작이 기준을 비우므로 열린 구간의 실패는 걸리지 않는다.
+    if (compactLastFailure === reason) return;
+    compactStartedAt = null;
+    compactSuccess = undefined;
+    publishCompactEnd({ kind: "failed", reason }, startedAt);
+  };
+  /** status·compact_boundary 메시지의 압축 신호 — 턴 안(메시지 분기)과 첫 result 뒤(턴 경계) 두 자리가 같이 쓴다. */
+  const onCompactMessage = (msg: { subtype?: unknown; status?: unknown; compact_result?: unknown; compact_error?: unknown }): void => {
+    // 새 압축 시도가 시작됐다 — Pre 와 같은 판단(구간은 열지 않는다). 미리 만든 요약을 재사용하는 압축은 훅 없이 이 상태만 낸다(R6b).
+    if (msg.status === "compacting") noteCompactStart();
+    // 압축이 대화에 경계를 남겼다 = 성공했다(#47) — `status` 성공과 같은 처리.
+    if (msg.subtype === "compact_boundary") return noteCompactSuccess();
+    const st = msg;
+    if (st.compact_result === "failed") {
+      failCompaction(
+        typeof st.compact_error === "string" && st.compact_error !== ""
+          ? st.compact_error
+          : translate("srv.compact.failedNoReason"),
+      );
+    } else if (st.compact_result === "success") {
+      noteCompactSuccess();
+    }
+  };
   const hooksOption: Options["hooks"] = {
     PreToolUse: [
       {
@@ -1033,7 +1174,12 @@ export const runClaude = async (
     PreCompact: [
       {
         hooks: [
-          async () => {
+          async (hookInput: unknown) => {
+            if (isForeignCompactHook(hookInput)) return {};
+            if (!noteCompactStart()) return {};
+            // 앞 구간이 열려 있으면 먼저 닫는다(성공을 알았으면 성공, 아니면 결과 모름) — 새 시작이 덮어 끝이 사라지지 않게.
+            closeCompaction();
+            compactForeignSeen = false;
             try {
               compactStartedAt = Date.now();
               getEventBus().publish({
@@ -1063,30 +1209,10 @@ export const runClaude = async (
       {
         hooks: [
           async (hookInput: unknown) => {
-            // ★**상태를 먼저 지운다** (2026-09-15, 레드팀 O3). 종전엔 `publish()` **뒤**·
-            //  `try` **안**에서 지웠다 — 발행이 던지면(그 `catch` 가 존재하는 유일한
-            //  이유다) 상태가 살아남아, **성공한 압축 직후 턴 마무리가 가짜 «압축 실패»**
-            //  를 낸다. 지우는 것은 관측과 무관한 장부이므로 앞당겨도 안전하다.
-            const startedAt = compactStartedAt;
-            compactStartedAt = null;
-            try {
-              const summary = (hookInput as { compact_summary?: unknown })
-                ?.compact_summary;
-              getEventBus().publish({
-                type: "llm.compacted",
-                ts: Date.now(),
-                payload: {
-                  threadKey: input.threadKey,
-                  adapter: "claude",
-                  ...(typeof summary === "string" ? { summaryChars: summary.length } : {}),
-                  ...(startedAt !== null
-                    ? { elapsedMs: Date.now() - startedAt }
-                    : {}),
-                },
-              });
-            } catch {
-              /* 관측 발행 실패가 턴을 무르지 않는다(원칙 3). */
-            }
+            // 성공 신호 셋 중 하나 — 길이를 아는 유일한 신호다. 닫는 것은 `closeCompaction`(#47).
+            if (isForeignCompactHook(hookInput)) return {};
+            const summary = (hookInput as { compact_summary?: unknown } | undefined)?.compact_summary;
+            noteCompactSuccess(typeof summary === "string" ? summary.length : undefined, true);
             return {};
           },
         ],
@@ -1788,6 +1914,13 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
     // 유휴 타임아웃 heartbeat — 매 SDK message 도착 = 살아있음 신호. 타이머 reset.
     idleTimer.beat();
     queuedSteer.observe(msg); // 실행기가 우리 입력을 집었으면 줄에서 뺀다.
+    // 압축 성공을 알고 있으면 모델이 다시 일하기 시작한 메시지에서 닫는다(#47) — 압축은 다음 모델 요청 전에 끝나므로
+    //  그 전의 상태·알림 메시지 사이에 온 명시 실패는 같은 구간의 것으로 이긴다. 모델이 다시 일한 뒤의 실패는 앞 실패의
+    //  중복이 아니다(R6 — 같은 사유여도 별개 시도).
+    if (msg.type === "assistant" || msg.type === "stream_event" || msg.type === "user" || msg.type === "result") {
+      compactLastFailure = undefined;
+      if (compactSuccess !== undefined) closeCompaction();
+    }
     if (steeringHeldOpen && (msg as { type: string }).type === "command_lifecycle") {
       if ((msg as { state?: unknown }).state === "started") heldTurnStarted = true;
       // 열어 둔 입력이 **하나도 시작되지 않은 채** 다 끝났다(cancelled·dropped 등) — 닫아 줄 턴이 오지 않는다(재검토 P-A S1).
@@ -1865,6 +1998,8 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
       // uuid 를 달면 CLI 가 결과 뒤 `command_lifecycle` 을 보낸다 — 턴이 아니다(아래 경고가 틀린 원인을 찍지 않게).
       if ((msg as { type: string }).type === "command_lifecycle") continue;
       postResultMsgs += 1;
+      // 첫 result 전에 연 압축 구간의 늦은 결과는 받는다 — 붙일지는 `onCompactMessage` 가 소유권으로 가른다(#47).
+      if (msg.type === "system" && (msg.subtype === "status" || msg.subtype === "compact_boundary")) onCompactMessage(msg);
       // 이어 받지 못한 턴(프레임에 우리 uuid 가 없다)의 result 도 판정에 보인다 — 안 보이면 줄이 비었는데도
       //  입력이 영영 안 닫힌다(재검토 P-A S2: SDK 는 delivery-failure·zeroed result 에서 uuid 를 뺀다).
       if (steeringHeldOpen && msg.type === "result") closeSteeringUnlessQueued();
@@ -1965,30 +2100,11 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
       //  안 불려 화면의 «압축 중 ⏳» 이 영영 남았다(codex 가 겪은 것과 같은 모양).
       //  SDK 는 상태 메시지로 `compact_result:"failed"` 와 `compact_error` 를 주는데
       //  우리는 이 메시지를 **아예 안 읽고 있었다.**
-      // ★성공은 여기서 안 낸다 — `PostCompact` 가 이미 `llm.compacted` 를 낸다(이중 발행 0).
-      const st = msg as {
-        compact_result?: unknown;
-        compact_error?: unknown;
-      };
-      if (st.compact_result === "failed") {
-        compactStartedAt = null; // 발행이 던져도 상태는 남지 않는다(레드팀 O3).
-        try {
-          getEventBus().publish({
-            type: "llm.compact_failed",
-            ts: Date.now(),
-            payload: {
-              threadKey: input.threadKey,
-              adapter: "claude",
-              reason:
-                typeof st.compact_error === "string" && st.compact_error !== ""
-                  ? st.compact_error
-                  : translate("srv.compact.failedNoReason"),
-            },
-          });
-        } catch {
-          /* 관측 발행 실패가 턴을 무르지 않는다(원칙 3). */
-        }
-      }
+      // ★성공도 여기서 안다 (2026-12-19 #47) — `PostCompact` 없이 이것만 온 턴이 가짜 실패로 끝났다. 성공은 모아 두고
+      //  닫기는 한 곳(`closeCompaction`)이라 다른 성공 신호와 겹쳐도 끝은 한 번이다.
+      onCompactMessage(msg);
+    } else if (msg.type === "system" && msg.subtype === "compact_boundary") {
+      onCompactMessage(msg);
     } else if (msg.type === "stream_event") {
       // ★델타 스트리밍 파리티(2026-07-17) — `includePartialMessages: true` 로 켠
       // SDKPartialAssistantMessage. content_block_delta/text_delta 만 다룬다(다른
@@ -2603,6 +2719,12 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
       canReplay(input.replay)
     ) {
       resumeRetried = true;
+      // 버린 시도의 압축은 새 시도 전에 닫고(성공을 알았으면 성공, 아니면 결과 모름), 그 세션의 늦은 훅은 막는다(#47).
+      if (lastSessionId !== undefined) retiredCompactSessions.add(lastSessionId);
+      if (typeof options.resume === "string") retiredCompactSessions.add(options.resume);
+      closeCompaction();
+      compactLastEnd = undefined; // 새 시도의 신호는 옛 시도의 끝과 중복이 아니다.
+      compactLastFailure = undefined;
       resultText = undefined;
       assistantTextChunks = [];
       answerFrames = [];
@@ -2707,24 +2829,11 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
     //  실패를 말한다. 그런데 **중단·에러·SDK abort 로 턴이 먼저 끝나면** 셋 중 아무것도
     //  안 온다 — 화면의 «압축 중 ⏳» 이 그대로 남는다. 아래 타이머 해제와 같은 이유로
     //  «성공·throw·abort 모든 경로»에서 정리한다.
-    // ★`compactStartedAt` 은 성공(`PostCompact`)·실패(`status`) 경로가 **null 로 지운다** —
-    //  즉 여기 남아 있다는 것 자체가 «시작만 하고 끝을 못 말했다» 는 뜻이다(이중 발행 0).
-    if (compactStartedAt !== null) {
-      try {
-        getEventBus().publish({
-          type: "llm.compact_failed",
-          ts: Date.now(),
-          payload: {
-            threadKey: input.threadKey,
-            adapter: "claude",
-            reason: translate("srv.compact.turnEnded"),
-          },
-        });
-      } catch {
-        /* 관측 발행 실패가 턴을 무르지 않는다(원칙 3). */
-      }
-      compactStartedAt = null;
-    }
+    // ★여기 남은 구간은 «끝을 못 들었다» 일 뿐 **실패가 확인된 것이 아니다** (2026-12-19 #47) — 종전엔
+    //  «압축 중 턴이 끝났다» 실패를 냈는데, 성공을 상태 메시지로만 알린 턴까지 실패로 보였다. 성공을 알았으면
+    //  성공으로, 모르면 `llm.compacting_ended`(표시만 걷기)로 닫는다. 턴 반환(→ turn_done) 전에 닫고, 그 뒤 훅은 막는다.
+    closeCompaction();
+    compactTurnClosed = true;
     // 타이머 누수 0 (I-6) — 성공·throw·abort 모든 경로에서 해제.
     idleTimer.done();
     // 도구 지연 감시 잔여 해제 — tool_result 없이 턴이 끝난 경우(중단·에러·SDK abort)
@@ -2787,11 +2896,13 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
       : settleAnswer(settledAnswer, picked.text, steerTurnFailed);
   // 정상 선택지 종료 — 이 턴 전체에 보일 글이 없고 선택지만 돌았다(앞 답을 이어 받은 턴이면 답이 이미 있다).
   const choiceEnd = settledAnswer === undefined && picked.choiceEnd === true;
+  // 건넬 것이 없는 종료 — 이 턴 전체에 보일 글도 돈 도구도 없다(앞 답을 이어 받은 턴이면 답이 이미 있다). 앱 도구 캡처 반환엔 싣지 않는다.
+  const emptyAnswer = settledAnswer === undefined && picked.emptyAnswer === true;
   console.log(
     `[claude-complete] ${input.threadKey} FINALIZE (loop 이후 마감 진입) textLen=${text.length} ` +
       `succeeded=${succeeded} (result=${resultText === undefined ? "없음" : String(resultText.length) + "자"} chunks=${chunkText.length}자)` +
       // 보일 글이 없어 B1 으로 다시 골랐나 · 선택지만 띄운 정상 종료인가 — 로그만으로 «왜 이 답인가» 를 가르게(원격 진단).
-      `${picked.text !== currentText ? ` picked=앞메시지(${picked.text.length}자)` : ""}${choiceEnd ? " choiceEnd" : ""}`,
+      `${picked.text !== currentText ? ` picked=앞메시지(${picked.text.length}자)` : ""}${choiceEnd ? " choiceEnd" : ""}${emptyAnswer ? " emptyAnswer" : ""}`,
   );
   // ★함수콜 턴은 **텍스트가 없어도 성공**이다 (externalTools, 2026-08-09). 모델이 도구만
   //  부르고 말을 안 하는 건 정상이고, 그게 caller 가 원한 결과다. 이 한 줄이 없으면 오늘
@@ -2824,6 +2935,7 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
       ...(lastModel !== undefined && lastModel !== null ? { model: lastModel } : {}),
       reasoning: shownEffort,
       replyToTrigger,
+      contextPolicy,
       externalToolCalls: pendingExternalToolCalls,
       ...(toolCallUsage !== undefined ? { usage: requestUsage.withUsage(toolCallUsage) } : {}),
       timing: requestTimeline.summary(),
@@ -2846,6 +2958,7 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
       ...(lastAssistantUuid !== undefined && !turnHadFailure && !steerTurnFailed ? { lastMessageUuid: lastAssistantUuid } : {}),
       replyToTrigger,
       ...(choiceEnd && succeeded && !turnHadFailure ? { choiceEnd: true as const } : {}),
+      ...(emptyAnswer ? { emptyAnswer: true as const } : {}),
       // 생략 증명(notify-owner-report-contract §3-3) — 보고 기본 생략 턴 · 표시 없음 · **깨끗한 종료**(성공 결과를 받았고 흡수한 실패 없음).
       //  성공 없이 글만 있는 반환·흡수된 실패(`turnHadFailure`·`keepAnswerOnThrow`)·이어 받던 턴 실패·성공 result 가 덮지 않은 글 조각
       //  (`answerFromResult` — 빈 성공 result 뒤에 온 답)은 여기서 빠져 평소대로 전달된다. 글이 없는 깨끗한 종료는 증명된다.
@@ -2855,8 +2968,9 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
         : {}),
       usage: requestUsage.withUsage(lastUsage),
       timing: requestTimeline.summary(),
+      contextPolicy,
     };
   }
 
-  return { text, replyToTrigger, timing: requestTimeline.summary() };
+  return { text, replyToTrigger, ...(emptyAnswer ? { emptyAnswer: true as const } : {}), timing: requestTimeline.summary(), contextPolicy };
 };

@@ -447,8 +447,8 @@ export const cleanPowerShellError = (raw: string): string | null => {
     .replace(/<[^>]*>/g, "\n")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&")
     .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&") // 마지막에 풀어 &amp;quot; 등을 두 번 해석하지 않는다.
     .replace(/_x000D__x000A_|_x000A_/g, "\n")
     .split("\n")
     .map((l) => l.trim())

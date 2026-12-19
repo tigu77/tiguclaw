@@ -8,6 +8,18 @@
 
 ## [Unreleased]
 
+## [0.93.0] - 미발행 후보
+
+### 추가
+
+- 대시보드에서 현재 대화의 마지막 완료 요청에 대해 보고된 입력 토큰 수와 컨텍스트 창 대비 비율을 확인할 수 있습니다. 창 크기를 모르면 입력량만 표시합니다.
+- 완료된 작업의 결과를 조회할 때 실행 모델과 사용량 등 기록된 실행 정보를 함께 요청할 수 있습니다.
+
+### 변경
+
+- 메모리 검색에 한두 글자짜리 검색어도 반영합니다.
+- 모델이 답변도 도구 실행도 없이 끝나 전달할 내용이 없으면, 전달된 것으로 처리하지 않고 실패를 알립니다.
+
 ## [0.92.0] - 2026-12-16
 
 ### 추가
@@ -3015,7 +3027,8 @@ First public release.
 - **HTTP bridge** — call the assistant from other local apps; data-driven custom endpoints and commands.
 - **Bilingual README** (English + 한국어) with step-by-step key/token guides and an uninstall guide.
 
-[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.92.0...HEAD
+[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.93.0...HEAD
+[0.93.0]: https://github.com/tigu77/tiguclaw/compare/v0.92.0...v0.93.0
 [0.92.0]: https://github.com/tigu77/tiguclaw/compare/v0.91.0...v0.92.0
 [0.91.0]: https://github.com/tigu77/tiguclaw/compare/v0.90.1...v0.91.0
 [0.90.1]: https://github.com/tigu77/tiguclaw/compare/v0.90.0...v0.90.1

@@ -96,6 +96,18 @@ export const check: RegressionCheck = {
         ),
       );
 
+      // ★⑤-2 공백뿐인 줄은 빈 줄과 같다(2026-12-18) — 모델이 공백만 내고 끝난 턴이 뒤늦게 빈 비서 답 행으로 들어오지 않는다. 뒤 줄은 그대로 들어온다.
+      await appendFile(file, rec("assistant", " \n  ") + rec("user", "공백 답 다음 질문"), "utf8");
+      const r5b = indexJsonlIfNeeded({ ...key, jsonlPath: file });
+      const after5b = getTranscripts(sid).map((t) => t.content);
+      out.push(
+        assert(
+          "★공백뿐인 줄은 색인하지 않는다(뒤 줄은 유실 없이 색인)",
+          r5b.lines === 1 && after5b.length === 5 && after5b[4] === "공백 답 다음 질문" && after5b.every((c) => c.trim() !== ""),
+          `색인 ${r5b.lines}줄 · ${after5b.join(" / ")}`,
+        ),
+      );
+
       // ★⑥ 파일이 줄면(회전·절단) 전체 재읽기로 안전 복귀 — 바이트 위치를 맹신하면
       //  엉뚱한 지점부터 읽어 쓰레기를 색인한다.
       const key2 = { ...key, claudeSessionId: "regr-jsonl-rotated" };

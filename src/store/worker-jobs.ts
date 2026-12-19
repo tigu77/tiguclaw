@@ -390,7 +390,7 @@ export const listInterruptedWorkerJobs = (): PersistedWorkerJob[] =>
         //  컬럼을 추가하면서 이 SELECT 를 안 고친 전형적인 "열거를 손으로 관리하는" 사고다.
         `SELECT job_id, label, thread_key, channel, channel_user_id, status,
                 started_at, finished_at, notify_channel, notify_target, kind, agent_name,
-                detached
+                detached, notice_state
            FROM worker_jobs WHERE status = 'running' ORDER BY started_at ASC`,
       )
       .all() as DbRow[]

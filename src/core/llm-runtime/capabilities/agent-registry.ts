@@ -688,7 +688,7 @@ export const createSpawnAgentMcpServer = (
           const names = agents.map((a) => a.name).sort();
           const shown = names.slice(0, 20).join(", ");
           return errText(
-            `'${agentName}' 라는 서브에이전트 명세가 없습니다. 그냥 일을 맡기려면 name 없이 tier(high·mid·low 또는 provider:model)만 주세요. ` +
+            `'${agentName}' 라는 서브에이전트 명세가 없습니다. 그냥 일을 맡기려면 name 없이 tier(모델 프로파일 이름 — 예: high·mid·low — 또는 provider:model)만 주세요. ` +
               `역할 명세는 이 이름들만 됩니다: ${shown || "(없음)"}` +
               (names.length > 20 ? ` 외 ${names.length - 20}개(find_agents 로 검색)` : ""),
           );

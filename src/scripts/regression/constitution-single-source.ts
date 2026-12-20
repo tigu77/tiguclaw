@@ -131,6 +131,60 @@ export const check: RegressionCheck = {
       ),
     );
 
+    // ★두 자리가 같은 판단을 다르게 말하던 세 곳(2026-12-20 교차 검토 §1) — 다시 갈리면 여기서 잡힌다.
+    //  ★단언은 **그 판단이 사는 자리**(구역·문단)로 좁힌다. 파일 전체에 includes 를 걸면 같은 판단을
+    //  적은 다른 자리가 대신 채워, 한 자리를 되돌려도 초록이었다(2026-12-20 재검토 — 32행을 되돌려도
+    //  78행이 채웠는데, 서브는 32행을 안 받으니 실제 누락이 가려졌다).
+    const { tierDescription } = await import("../../core/llm-runtime/capabilities/tier-description.js");
+    const tiers = [tierDescription("매니저"), tierDescription("서브에이전트")];
+    const sectionOf = (text: string, start: number): string => {
+      if (start < 0) return "";
+      const end = text.indexOf("\n## §", start + 1);
+      return text.slice(start, end < 0 ? undefined : end);
+    };
+    const lineOf = (text: string, anchor: string): string =>
+      text.split("\n").find((l) => l.includes(anchor)) ?? "";
+    const missing = (text: string, terms: string[]): string[] => terms.filter((t) => !text.includes(t));
+    const preamble = sectionOf(constitution, 0);
+    const sec3 = sectionOf(constitution, constitution.indexOf("## §3."));
+    const selfRuleLine = lineOf(sysprompt, "**자기 규칙은 자율로 고치지 않습니다**");
+    // 병행/순차 판단 — 독립·무간섭이면 병행, 의존·공유 상태 충돌·자원 경합으로 정확성·효율이 떨어지면 순차.
+    const PARALLEL = ["프로젝트 실행 규칙 안에서", "간섭", "의존", "공유 상태 충돌", "자원 경합", "정확성이나 효율이 떨어", "순차"];
+    const parallelSpots: Record<string, string> = {
+      "헌법 위임 문단(매니저·메인)": lineOf(constitution, "**위임하기로 이미 정한 뒤라면**"),
+      "헌법 증분 문단(전 역할)": lineOf(constitution, "**큰 작업은 「검증 가능한 작은 단위」로 쪼개 진행하라.**"),
+      "sysprompt 도구 호출": lineOf(sysprompt, "한 응답에서 병행하세요"),
+    };
+    out.push(
+      assert(
+        "★자기 규칙(헌법 머리말): «해당 변경을 명시 승인한 경우 그 변경에 한해» — 일괄 거절·PR 전용 문구 없음",
+        preamble.includes("그 변경에 한해") && !preamble.includes("명시 거절") && !preamble.includes("명시 PR 만"),
+        { 한정: preamble.includes("그 변경에 한해"), 일괄거절: preamble.includes("명시 거절"), PR전용: preamble.includes("명시 PR 만") },
+      ),
+      assert(
+        "★자기 규칙(헌법 §3): «그 변경에 한해» 손대고, 앱 소스·다른 정책 승인으로 «넓히지 않는다»",
+        missing(sec3, ["그 변경에 한해", "넓히지 않는다"]).length === 0,
+        { 빠짐: missing(sec3, ["그 변경에 한해", "넓히지 않는다"]), 구역길이: sec3.length },
+      ),
+      assert(
+        "★자기 규칙(sysprompt): «그 변경에 한해» 손대고 다른 규칙·정책 변경으로 «넓히지 않습니다»",
+        missing(selfRuleLine, ["그 변경에 한해", "넓히지 않습니다"]).length === 0,
+        { 빠짐: missing(selfRuleLine, ["그 변경에 한해", "넓히지 않습니다"]), 줄: selfRuleLine.length > 0 },
+      ),
+      assert(
+        "★모델 등급: 헌법·tier 설명 모두 사용자 지정 프로필·업무 규칙 우선, 고정 등급은 예시",
+        constitution.includes("사용자가 지정한 프로필·제한") && tiers.every((t) => t.includes("사용자가 지정한 프로필·제한") && t.includes("예:")),
+        { constitution: constitution.includes("사용자가 지정한 프로필·제한"), tiers },
+      ),
+      ...Object.entries(parallelSpots).map(([where, text]) =>
+        assert(
+          `★병행(${where}): 프로젝트 실행 규칙 안에서 독립·무간섭이면 병행, 의존·공유 상태 충돌·자원 경합으로 정확성·효율이 떨어지면 순차`,
+          text.length > 0 && missing(text, PARALLEL).length === 0,
+          { 문단: text.length > 0, 빠짐: missing(text, PARALLEL) },
+        ),
+      ),
+    );
+
     // ★참조는 남아 있어야 한다 — 판단을 옮겼으면 "정본이 저기"라고 가리키는 줄이 있어야
     //  모델이 헌법을 무시하지 않는다(옮기고 링크를 안 남기면 그냥 사라진 것과 같다).
     out.push(

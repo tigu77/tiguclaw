@@ -124,9 +124,38 @@ const run = async (): Promise<Assertion[]> => {
         wired && claudeDef?._meta?.["anthropic/alwaysLoad"] === true && bridged?.description === d &&
           /^복잡한 다단계 작업이면 착수할 때 짧은 계획을 올리고, 하다가 여러 단계로 늘어나면 그때 올리세요/.test(first) &&
           d.includes("가능하면 결과에 의존하지 않는 첫 작업 도구 호출과 같은 응답에 묶으세요") &&
-          d.includes("실제 단계가 바뀔 때만 갱신하고 같은 내용을 반복하지 마세요") && d.includes("짧은 조회·단일 수정에는 사용하지 마세요") &&
+          d.includes("짧은 조회·단일 수정에는 사용하지 마세요") &&
           d.includes("검증 전에는 완료로 표시하지 마세요") && d.includes("실제로 병행 수행하는 항목만") && !/\d+\s*회마다/.test(d),
         { wired, alwaysLoad: claudeDef?._meta?.["anthropic/alwaysLoad"], same: bridged?.description === d, first },
+      ),
+    );
+    // ★갱신 안내는 한 곳 — 단계·범위가 바뀌면 그 시점에 갱신(미루지 않음)·변화 없으면 반복 안 함, 착수 안내 바로 뒤 (2026-12-20)
+    //  재개 시 대조·표시 경로 문장은 그대로. 흩어진 두 문구가 돌아오면(중복) 빨강.
+    const upd = "계획의 단계나 승인된 작업 범위가 바뀌면 끝날 때까지 미루지 말고 그 시점에 목록과 상태를 실제 진행에 맞춰 함께 갱신하세요. 변화가 없으면 반복하지 마세요";
+    const count = (s: string) => d.split(s).length - 1;
+    const sentences = d.split(". ");
+    out.push(
+      assert(
+        "★update_todos 갱신 안내: 범위 변경 포함·미루지 않음·반복 금지가 착수 안내 바로 뒤 한 곳 · «바뀌»/«반복하지» 각 1회 · 재개 시 대조·표시 경로 유지",
+        count(upd) === 1 && sentences[2]?.startsWith("계획의 단계나 승인된 작업 범위가 바뀌면") === true &&
+          count("바뀌") === 1 && count("반복하지") === 1 &&
+          d.includes("작업 재개 시 기존 결과와 실행 중인 작업을 확인하고, 계획이 있으면 실제 진행 상태에 맞춰 갱신하세요") &&
+          d.includes("목록은 다음 모델 입력과 사용자 도구 카드에 표시됩니다"),
+        { upd: count(upd), third: sentences[2], 바뀌: count("바뀌"), 반복하지: count("반복하지") },
+      ),
+    );
+    // ★진행 중의 뜻 — 실제 착수·위임/백그라운드 결과 대기 포함·예정/범위만으론 아님 (2026-12-20 보존 계약)
+    //  «실제로 병행 수행하는 항목만» 만 남고 대기 문장이 빠지면 기다리는 동안 진행 중이 사라진다 — 문장별로 본다.
+    const inProgress = {
+      착수: d.includes("진행 중(in_progress)은 실제 실행에 착수해 수행 중인 항목입니다"),
+      대기: d.includes("위임한 작업이나 백그라운드 실행의 결과를 기다리는 경우도 포함합니다"),
+      예정금지: d.includes("단지 이번 작업 범위에 포함되거나 다음에 할 예정이라는 이유로 진행 중으로 표시하지 마세요"),
+    };
+    out.push(
+      assert(
+        "★update_todos 진행 중의 뜻: 실제 착수해 수행 중 · 위임·백그라운드 결과 대기 포함 · 범위 포함·예정만으론 진행 중 금지",
+        inProgress.착수 && inProgress.대기 && inProgress.예정금지,
+        inProgress,
       ),
     );
   }

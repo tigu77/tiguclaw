@@ -272,7 +272,7 @@ when there are no candidates — your catalog's `suggest.note.<note>`. The butto
 The widget itself is registered by `web/widget.js` via
 `tiguWidgets.register("<plugin>/<id>")`. **What you declare here is the list.** Registration
 happens in the browser, so without this declaration the daemon has no way to know which
-widgets a plugin has — which means no switch on the settings screen, and an assistant that
+widgets a plugin has — which means no switch on the Plugins screen, and an assistant that
 cannot act on "put that in the widget panel" because it does not know the name.
 
 | Key | Meaning |
@@ -284,7 +284,7 @@ cannot act on "put that in the widget panel" because it does not know the name.
 
 > ★**`default` only applies to plugins that ship with the app.** A plugin the user installed
 > is not placed automatically even if it declares true — the widget panel belongs to the user.
-> The switch on the settings screen turns it on just the same.
+> The switch on the Plugins screen turns it on just the same.
 
 > ★**Do not use `default` for a widget that needs configuration.** A weather widget needs a
 > place; placed empty, all the user sees is a "configure me" card.
@@ -542,7 +542,7 @@ window.tiguWidgets.register("ctx-bar/bar", {
 });
 ```
 
-Turn it on with the switch in the widget panel settings (plugins you install are not placed automatically — §5-1).
+Turn it on with its switch on the Plugins screen (plugins you install are not placed automatically — §5-1).
 
 ---
 

@@ -8,17 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.93.0] - Unreleased candidate
+## [0.93.0] - 2026-12-21
 
 ### Added
 
-- The dashboard shows reported input tokens for the last completed request in the current conversation and their share of the context window. If the window size is unknown, it shows only the input count.
+- A «Current session context» dashboard widget shows the input tokens reported for the last completed request in the current conversation and their share of the context window. Turn it on with its switch on the Plugins screen. If the window size is unknown, it shows only the input count.
 - When retrieving a completed job’s result, you can also request recorded run details such as model and usage.
 
 ### Changed
 
-- Memory search now includes one- and two-character terms.
-- If the model finishes without an answer or tool calls and there is nothing to deliver, the assistant reports a failure instead of marking the reply as delivered.
+- Memory search now finds one- and two-character terms. These short terms are matched only in memory names and descriptions, and must match a whole word. Two-character terms in scripts such as Korean or Chinese are also found inside longer words.
+- If the model finishes a user request without an answer or tool calls and there is nothing to deliver, the assistant reports a failure instead of marking the reply as delivered.
+- Background job notices and job cards now report that a run ended without claiming the assigned task was completed. Jobs whose tracking was cut off by a restart are reported as having an unknown outcome.
+- For message sending, chat history, chat search, and sign-in requests, the HTTP bridge now replaces internal error details with `internal error` when an unexpected server error occurs. Input errors are unchanged.
+- When the assistant looks up a single background job’s result, it can read it only in the conversation that started the job or the one designated to receive its end report. The designated conversation can read it even if the report failed to arrive; other conversations are told the job doesn’t exist.
+- Refined the assistant’s base guidelines. It explains what a result means and its limits as far as you need for a decision, at a depth that fits your request or question. When you leave a decision to it, it recommends an option with reasons; when you ask for a neutral comparison, it explains the differences and trade-offs by the criteria that matter to you without picking one. It runs tasks in parallel only when they don’t interfere with each other, and doesn’t repeat a skill suggestion you declined. Effects on actual model behavior haven’t been measured.
+
+### Fixed
+
+- With Claude, a successful conversation compaction is no longer reported as a failure.
+- Shell commands and hooks terminated by a signal are no longer treated as successful (exit code 0).
+- Through the OpenAI-compatible gateway, a Codex response that stalls after sending part of an external function call to the client is no longer retried, so the call is not duplicated.
 
 ## [0.92.0] - 2026-12-16
 

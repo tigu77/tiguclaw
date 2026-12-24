@@ -293,7 +293,8 @@ for (const how of ["죽음", "끄기", "성공", "느린 정리"] as const) {
   await run({ text: "기록 첫 턴", threadKey: T }, { chain: solo });
   use(EX, mock({ send: async (_p, o) => {
     const c = await connect(o.tools!);
-    await c.call("Grep", { pattern: "바늘", path: home, output_mode: "content" });
+    // `Grep` 이 아니라 `Bash` — ripgrep 이 없는 기계(공개 CI)에서도 다리 도구의 원문이 있어야 한다.
+    await c.call("Bash", { command: nodeCommand(`process.stdout.write(require("fs").readFileSync(${JSON.stringify(path.join(home, "needle.txt"))},"utf8"))`) });
     await c.close();
     const rep = (id: string, output: string): void => {
       o.io.report({ type: "tool", id, name: "Read", phase: "start", input: { file_path: `/f/${id}` } });
@@ -310,7 +311,7 @@ for (const how of ["죽음", "끄기", "성공", "느린 정리"] as const) {
   d.close();
   const callsOf = items.filter((i) => i.type === "function_call");
   const outs = items.filter((i) => i.type === "function_call_output");
-  check("12 상대 도구와 다리 도구가 호출·결과 쌍으로 저장된다", r.error === undefined && callsOf.some((i) => i.name === "Grep") && callsOf.filter((i) => i.name === "Read").length === 2 && callsOf.every((c) => outs.some((o) => o.call_id === c.call_id)) && outs.some((o) => String(o.output).includes("바늘-다리-원문")), { calls: callsOf.map((c) => c.name), e: r.error?.message });
+  check("12 상대 도구와 다리 도구가 호출·결과 쌍으로 저장된다", r.error === undefined && callsOf.some((i) => i.name === "Bash") && callsOf.filter((i) => i.name === "Read").length === 2 && callsOf.every((c) => outs.some((o) => o.call_id === c.call_id)) && outs.some((o) => String(o.output).includes("바늘-다리-원문")), { calls: callsOf.map((c) => c.name), e: r.error?.message });
   check("12 비밀값은 가려지고 보존 상한을 넘는 출력은 줄어 있다", !items.some((i) => JSON.stringify(i).includes(secret)) && outs.every((o) => String(o.output).length < huge.length), outs.map((o) => String(o.output).length));
   let recalled = "";
   const next = use(EX, mock({ send: async (p, o) => {

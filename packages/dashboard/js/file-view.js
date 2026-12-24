@@ -39,14 +39,26 @@
 
       let fvGen = 0;
       let fvRoot = null;
+      /** 지금 창의 파일 대상(파일 메뉴·링크로 연 창만, 도구 카드의 창이면 null) — 창 안 링크가 대화(`origin`)와 돌아갈 곳(`opener`)을 이어받는다. */
+      let fvFile = null;
+      const openFileViewTarget = () => fvFile;
 
-      const closeFileView = () => {
+      const detachFileView = () => {
         fvGen += 1; // 닫은 뒤 도착한 응답은 버린다
         if (fvRoot !== null) { fvRoot.remove(); fvRoot = null; }
+        fvFile = null;
         document.removeEventListener("keydown", fvOnKey, true);
       };
+      const closeFileView = () => {
+        const back = fvFile !== null ? fvFile.opener : null;
+        detachFileView();
+        if (back && back.isConnected) back.focus({ preventScroll: true });
+      };
       const fvOnKey = (e) => {
-        if (e.key === "Escape") { e.stopPropagation(); closeFileView(); }
+        if (e.key !== "Escape") return;
+        if (typeof isMenuOpen === "function" && isMenuOpen()) return; // 창 위에 뜬 메뉴만 닫힌다
+        e.stopPropagation();
+        closeFileView();
       };
 
       /** 문법 색을 입히는 파일 크기 상한(글자) — 넘으면 색 없이(2MB 까지 열리는데 그 크기의 하이라이트는 화면을 멈춘다). */
@@ -125,25 +137,93 @@
         return change;
       };
 
-      const openFileView = (diff) => {
-        closeFileView();
+      /** 마크다운 파일인가 — 서식으로 그릴 대상. */
+      const fvIsMarkdown = (file) => /\.(md|markdown)$/i.test(file.name) || file.mime === "text/markdown";
+
+      /**
+       * 파일 대상(`file-actions.js`)의 본문을 창에 채운다(2026-12-22) — 마크다운은 서식(정화는 채팅과 같은 `setChatBody`)과 원문을 오가고,
+       *  그 밖의 글은 원문이다. 있는 파일인데 글로 못 보여 주면(2MB 초과·바이너리) 이유 아래에 받기 등 할 수 있는 동작을 보여 준다.
+       */
+      const fillFileTarget = (f, ui) => {
+        const gen = fvGen;
+        const stale = () => !ui.asPage && gen !== fvGen; // 닫았거나 다른 파일을 열었다(새 탭의 화면은 그 위에 창을 열어도 그대로다)
+        const unavailable = (reason) => { ui.note.textContent = reason; ui.file.hidden = true; };
+        const showActions = () => {
+          const ctx = fileMenuCtx(f);
+          const acts = document.createElement("div");
+          acts.className = "fv-actions";
+          for (const it of collectMenuItems("file", ctx)) {
+            if (["title", "preview", "openTab"].includes(it.id)) continue; // 이름은 창 머리에 있고, 글로 보기는 방금 안 됐다
+            const el = document.createElement(it.header ? "div" : "button");
+            el.className = it.header ? "fv-actions-note" : "fv-action";
+            el.textContent = (it.icon ? it.icon + " " : "") + (it.label || "");
+            if (!it.header) { el.type = "button"; el.addEventListener("click", () => { void runMenuItem(it, ctx); }); }
+            acts.appendChild(el);
+          }
+          ui.file.after(acts);
+        };
+        ui.note.textContent = i18n("fv.loading");
+        return fetch("/api/file-view?" + fileTargetQuery(f))
+          .then((r) => r.json().then((d) => ({ ok: r.ok, status: r.status, d })))
+          .then(({ ok, status, d }) => {
+            if (stale()) return;
+            if (!ok || !d || typeof d.content !== "string") {
+              unavailable(i18n("fv.unavailableRead", { reason: (d && d.error) || i18n("fv.failed") }));
+              if (status === 413 || status === 415) showActions();
+              return;
+            }
+            const about = i18n(f.rel !== undefined ? "fv.sentCopy" : "fv.currentLink");
+            const tooLong = fvIsMarkdown(f) && d.content.length > FV_HL_MAX;
+            const draw = (formatted) => {
+              ui.file.textContent = "";
+              ui.file.scrollTop = 0;
+              if (formatted) {
+                const body = document.createElement("div");
+                body.className = "chat-message fv-md";
+                setChatBody(body, d.content, true);
+                ui.file.appendChild(body);
+              } else renderFileBody(ui.file, d.content, null, f.name, null);
+              ui.raw.textContent = i18n(formatted ? "fv.showRaw" : "fv.showFormatted");
+            };
+            ui.note.textContent = about + (tooLong ? " · " + i18n("fv.mdTooLong") : "");
+            let formatted = fvIsMarkdown(f) && !tooLong;
+            if (formatted) {
+              ui.raw.hidden = false;
+              ui.raw.addEventListener("click", () => { formatted = !formatted; draw(formatted); });
+            }
+            draw(formatted);
+          })
+          .catch(() => {
+            if (!stale()) unavailable(i18n("fv.unavailableRead", { reason: i18n("fv.failed") }));
+          });
+      };
+
+      /**
+       * `openFileView(diff)` = 도구 카드의 보기 · `openFileView(null, file)` = 파일 대상(경로 링크·첨부 사본, `file-actions.js`).
+       *  `asPage` = 새 탭의 화면 전체(`file.html`) — 닫을 것이 없다: ✕·Esc·바깥 클릭이 없고, 그 위에 연 창이 이 화면을 치우지 않는다.
+       */
+      const openFileView = (diff, fileTarget, asPage) => {
+        detachFileView();
         const gen = ++fvGen;
+        fvFile = asPage ? null : fileTarget || null;
         const target = fileViewPathOf(diff);
         // ★조각(`lines`)이 없으면 Read 카드의 보기다(2026-11-05) — 강조할 조각이 없고, 지금 파일은 «읽은 당시의 기록이 아니다» 를 말한다.
         //  카드의 출력을 가리키지 않는다(출력이 없는 Read 도 있고, 있어도 프리뷰다 — 아스트라 11-05 R1).
         const isFragment = !!(diff && Array.isArray(diff.lines));
         const root = document.createElement("div");
         root.className = "fv-back";
-        root.setAttribute("role", "dialog");
-        root.setAttribute("aria-modal", "true");
-        root.addEventListener("click", (e) => { if (e.target === root) closeFileView(); });
+        if (!asPage) {
+          root.setAttribute("role", "dialog");
+          root.setAttribute("aria-modal", "true");
+          root.addEventListener("click", (e) => { if (e.target === root) closeFileView(); });
+        }
         const box = document.createElement("div");
         box.className = "fv-box";
         const head = document.createElement("div");
         head.className = "fv-head";
         const title = document.createElement("span");
         title.className = "fv-title";
-        title.textContent = (diff && (diff.path || diff.absPath)) || "";
+        title.textContent = fileTarget ? fileTarget.path || fileTarget.name : (diff && (diff.path || diff.absPath)) || "";
         const jump = document.createElement("button");
         jump.type = "button";
         jump.className = "fv-jump";
@@ -155,7 +235,25 @@
         close.textContent = "✕";
         close.setAttribute("aria-label", i18n("common.close"));
         close.addEventListener("click", closeFileView);
+        close.hidden = asPage === true;
         head.append(title, jump, close);
+        const raw = document.createElement("button");
+        const more = document.createElement("button");
+        if (fileTarget) {
+          title.title = title.textContent;
+          raw.type = "button";
+          raw.className = "fv-jump fv-raw";
+          raw.hidden = true;
+          more.type = "button";
+          more.className = "fv-jump fv-more";
+          more.textContent = "⋯";
+          more.title = i18n("file.menu");
+          more.setAttribute("aria-label", i18n("file.menu"));
+          more.setAttribute("aria-haspopup", "menu");
+          more.addEventListener("click", () => openMenu("file", fileMenuCtx(fileTarget), { anchor: more, align: "end", returnFocus: more }));
+          head.insertBefore(raw, close);
+          head.insertBefore(more, close);
+        }
         // 위 = 기존 조각 카드 그대로(같은 함수 — 카드와 갈리지 않게). 본문은 펼친 채로.
         const frag = document.createElement("div");
         frag.className = "fv-frag";
@@ -168,8 +266,14 @@
         box.append(head, ...(isFragment ? [frag] : []), note, file);
         root.appendChild(box);
         document.body.appendChild(root);
-        fvRoot = root;
-        document.addEventListener("keydown", fvOnKey, true);
+        if (!asPage) {
+          fvRoot = root;
+          document.addEventListener("keydown", fvOnKey, true);
+        }
+        if (fileTarget) {
+          if (!asPage) close.focus();
+          return fillFileTarget(fileTarget, { note, file, raw, asPage });
+        }
         // 지금 파일을 못 보여 줄 때 — 이유를 말하고 빈 파일 칸은 접는다(조각은 위에 그대로 있다).
         const unavailable = (reason) => {
           note.textContent = i18n(isFragment ? "fv.unavailable" : "fv.unavailableRead", { reason });

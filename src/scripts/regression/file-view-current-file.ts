@@ -197,7 +197,7 @@ export const check: RegressionCheck = {
     const raceHome = mkdtempSync(path.join(tmpdir(), "tiguclaw-regression-fvrace-home-"));
     const rr = spawnSync(process.execPath, ["--import", "tsx", child], { encoding: "utf8", timeout: 60_000, env: { ...process.env, TIGUCLAW_HOME: raceHome } });
     rmSync(raceHome, { recursive: true, force: true });
-    type RaceResult = { status: number; bytes?: number; outside: boolean; other: boolean; readBytes?: number; reopens?: number; reopenNonBlocking?: boolean } | { skipped: string };
+    type RaceResult = { status: number; bytes?: number; outside: boolean; other: boolean; leftOpen?: number; download?: number; readBytes?: number; reopens?: number; reopenNonBlocking?: boolean } | { skipped: string };
     let race: Record<string, RaceResult | undefined> = {};
     try { race = JSON.parse((rr.stdout ?? "").trim().split("\n").pop() ?? "{}"); } catch { race = {}; }
     const ran = (m: string) => { const v = race[m]; return v === undefined || "skipped" in v ? undefined : v; };
@@ -207,7 +207,7 @@ export const check: RegressionCheck = {
       assert(
         RACE_NO_SWAP,
         none?.status === 200 && none.bytes === 5 &&
-          replaceAfter?.status === 409 && !replaceAfter.other &&
+          replaceAfter?.status === 409 && !replaceAfter.other && replaceAfter.download === 409 &&
           growOnRead?.status === 413 && growOnRead.readBytes !== undefined && growOnRead.readBytes <= 2 * 1024 * 1024 + 1,
         raceGot,
       ),
@@ -222,11 +222,13 @@ export const check: RegressionCheck = {
         raceGot,
       ),
     );
+    const settled = Object.entries(race).flatMap(([m, v]) => (v === undefined || "skipped" in v ? [] : [[m, v.leftOpen] as const]));
+    out.push(assert("★연 뒤 거절해도(409·413·403) 연 파일을 닫는다 — 보기·받기 모두 남은 핸들 0", settled.length >= 6 && settled.every(([, n]) => n === 0), raceGot));
     // 파일 symlink 교체 모드 — 자식이 그 링크를 못 만들면 `{ skipped }` 를 낸다(그 모드만 미실행). 결과가 아예 없으면 실패다.
     for (const [name, m] of [[RACE_SWAP_BEFORE, "swapBefore"], [RACE_SWAP_AFTER, "swapAfter"]] as const) {
       const v = race[m];
       if (v !== undefined && "skipped" in v) { out.push(skip(name, v.skipped)); continue; }
-      out.push(assert(name, v?.status === 403 && !v.outside, raceGot));
+      out.push(assert(name, v?.status === 403 && !v.outside && v.download === 403, raceGot));
     }
 
     // ── ③ 관측 — 그 턴의 cwd 로 absPath ──────────────────────────────────────

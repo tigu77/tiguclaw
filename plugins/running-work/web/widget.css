@@ -14,6 +14,7 @@
   color:var(--text); font:inherit; font-size:.75rem; text-align:left; cursor:pointer; border-radius:8px; }
 .rw-row:hover { background:var(--card-hover); }
 .rw-ic { flex:0 0 auto; }
+.rw-no { flex:0 0 auto; color:var(--text-mute); font-size:.6875rem; }
 .rw-label { font-weight:650; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
 .rw-since { margin-left:auto; color:var(--text-mute); font-size:.6875rem; flex:0 0 auto; }
 .rw-go { flex:0 0 auto; color:var(--text-mute); }

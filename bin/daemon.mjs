@@ -571,8 +571,89 @@ const launchdPlistPath = (c) =>
 /** @returns {string} */
 const launchdDomain = () => `gui/${process.getuid?.() ?? 0}`;
 
+/**
+ * 같은 라벨의 등록이 **이 설치의 것이 아니면** 던진다 — 쓰기·`bootout` 전에 부른다 (2026-12-22).
+ * 종전엔 확인 없이 덮어써서, 두 번째 클론의 `onboard` 가 첫 설치의 서비스를 내리고 등록을 가져갔다.
+ * 이 설치의 것 = 홈과 코드 폴더가 같다. 등록된 코드 폴더가 더는 없으면 옮긴 것으로 보고 홈만 견준다(그 폴더 안에 있던 홈은 함께 옮겨졌다).
+ * 확인할 수 없으면 남의 것으로 친다.
+ * @param {Ctx} c
+ */
+const assertRegistrationIsOurs = (c) => {
+  const plistPath = launchdPlistPath(c);
+  const target = `${launchdDomain()}/${c.label}`;
+  let found = "by an install that cannot be identified";
+  if (existsSync(plistPath)) {
+    try {
+      const text = readFileSync(plistPath, "utf8").replace(/<!--[\s\S]*?-->/g, "");
+      /** 키가 정확히 하나이고 문자열일 때만. @param {string} key */
+      const value = (key) => {
+        const parts = text.split(`<key>${key}</key>`);
+        const raw = parts.length === 2 ? /^\s*<string>([^<]*)<\/string>/.exec(parts[1])?.[1] ?? "" : "";
+        return raw.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
+          .replace(/&apos;/g, "'").replace(/&#13;/g, "\r").replace(/&amp;/g, "&");
+      };
+      const folder = value("WorkingDirectory");
+      const homeRaw = value("TIGUCLAW_HOME");
+      if (path.isAbsolute(folder) && homeRaw !== "") {
+        // 없음(undefined)만 «옮김» 이다 — 접근 오류는 던져져 소유 불명이 된다.
+        const repoRoot = statSync(folder, { throwIfNoEntry: false }) === undefined ? c.repoRoot : folder;
+        const was = path.resolve(folder, expandHome(homeRaw));
+        const home = was.startsWith(folder + path.sep) ? path.join(repoRoot, path.relative(folder, was)) : was;
+        if (instanceIdFor({ home, repoRoot }) === instanceIdFor({ home: c.homeAbs, repoRoot: c.repoRoot })) return;
+        found = `to another install (folder ${folder}, home ${was})`;
+      }
+    } catch {
+      /* 등록 파일이나 그 폴더를 읽지 못함 — 소유 불명 */
+    }
+  } else {
+    // 파일이 없으면 launchd 에 묻는다. «그런 서비스 없음» 이라는 답만 새 등록이다 — 조회 실패(실행 불가·다른 오류)는 미등록이 아니다.
+    const r = spawnSync("launchctl", ["print", target], { encoding: "utf8" });
+    const said = `${r.stderr ?? ""}${r.stdout ?? ""}`;
+    if (r.status !== 0) {
+      if (r.status === 113 || (r.status !== null && said.includes("Could not find service"))) return;
+      const why = said.trim().split("\n")[0] || (r.status === null ? r.error?.message ?? "no exit status" : `exit ${r.status}`);
+      throw new Error(
+        `could not check whether the service name ${c.label} is already registered (launchctl print: ${why}). Nothing was registered or stopped.\n` +
+          "  Log in to this Mac's desktop, open Terminal there, and install again.",
+      );
+    }
+  }
+  /** @param {string} s */
+  const q = (s) => `'${s.replace(/'/g, "'\\''")}'`;
+  throw new Error(
+    `the service name ${c.label} is already registered ${found}. That registration was left as it is.\n` +
+      `  This install: folder ${c.repoRoot}, home ${c.homeAbs}\n` +
+      "  To keep both: give this one its own home, ports and service name — see \"Running a second instance\" in docs/setup.en.md.\n" +
+      "  To replace the other one: remove its registration with the command below (its data stays), then install again.\n" +
+      `    cd ${q(c.repoRoot)} && TIGUCLAW_SERVICE_LABEL=${q(c.label)} ${q(c.nodePath)} bin/daemon.mjs uninstall --home ${q(c.homeAbs)}`,
+  );
+};
+
+/**
+ * ★**bootout 이 끝나기를 기다린다** (2026-08-22, install 검증을 붙이자마자 첫 실행에 잡힘).
+ *  `bootout` 은 비동기다 — 곧바로 `bootstrap` 하면 옛 서비스가 아직 정리 중이라
+ *  `Bootstrap failed: 5: Input/output error` 가 나고, 레거시 `load -w` 폴백도 같은 이유로
+ *  실패한다. 결과는 **부팅되지 않은 채 등록도 사라진 상태**인데, 종전엔 그 위에
+ *  `✅ launchd 등록 완료` 를 찍었다(install 이 확인을 안 했으므로). 실측: 즉시 bootstrap =
+ *  실패, ~1분 뒤 같은 명령 = 성공. 고정 sleep 이 아니라 **사라졌는지 물어서** 기다린다.
+ *  uninstall 도 기다린다 — 바로 이은 install 이 정리 중인 제 서비스를 소유 불명으로 읽는다(2026-12-22).
+ * @param {Ctx} c
+ */
+const waitForBootout = (c) => {
+  const target = `${launchdDomain()}/${c.label}`;
+  const until = Date.now() + 10_000;
+  while (spawnSync("launchctl", ["print", target], { stdio: "ignore" }).status === 0) {
+    if (Date.now() >= until) {
+      console.warn(`# ⚠ bootout did not finish within 10 seconds (${target}) — continuing anyway.`);
+      return;
+    }
+    sleepSync(300);
+  }
+};
+
 /** @param {Ctx} c */
 const darwinInstall = (c) => {
+  assertRegistrationIsOurs(c);
   const baseline = healthSaysOurs(c);
   const oldBootIds = baseline.ok && baseline.bootId ? [baseline.bootId] : [];
   const plist = buildLaunchdPlist(c);
@@ -591,28 +672,7 @@ const darwinInstall = (c) => {
   } catch {
     /* 미등록 — 무시 */
   }
-  // ★**bootout 이 끝나기를 기다린다** (2026-08-22, install 검증을 붙이자마자 첫 실행에 잡힘).
-  //  `bootout` 은 비동기다 — 곧바로 `bootstrap` 하면 옛 서비스가 아직 정리 중이라
-  //  `Bootstrap failed: 5: Input/output error` 가 나고, 레거시 `load -w` 폴백도 같은 이유로
-  //  실패한다. 결과는 **부팅되지 않은 채 등록도 사라진 상태**인데, 종전엔 그 위에
-  //  `✅ launchd 등록 완료` 를 찍었다(install 이 확인을 안 했으므로). 실측: 즉시 bootstrap =
-  //  실패, ~1분 뒤 같은 명령 = 성공. 고정 sleep 이 아니라 **사라졌는지 물어서** 기다린다.
-  {
-    const until = Date.now() + 10_000;
-    for (;;) {
-      const still = spawnSync("launchctl", ["print", `${domain}/${c.label}`], {
-        stdio: "ignore",
-      });
-      if (still.status !== 0) break; // 정리 완료.
-      if (Date.now() >= until) {
-        console.warn(
-          `# ⚠ bootout did not finish within 10 seconds (${domain}/${c.label}) — trying bootstrap anyway.`,
-        );
-        break;
-      }
-      sleepSync(300);
-    }
-  }
+  waitForBootout(c);
   expectFreshLaunch(c, oldBootIds);
   try {
     execFileSync("launchctl", ["bootstrap", domain, plistPath], {
@@ -645,6 +705,7 @@ const darwinUninstall = (c) => {
   } catch {
     /* 미등록 — 무시 */
   }
+  waitForBootout(c);
   const plistPath = launchdPlistPath(c);
   rmSync(plistPath, { force: true });
   console.log(`✅ Unregistered from launchd and removed the plist (${c.label}).`);

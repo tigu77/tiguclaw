@@ -81,6 +81,17 @@ export const CONTENT_TYPE_BY_EXT: Record<string, string> = {
   txt: "text/plain; charset=utf-8", md: "text/markdown; charset=utf-8",
   json: "application/json; charset=utf-8", csv: "text/csv; charset=utf-8",
 };
+/**
+ * **브라우저 새 탭에서 바로 보여 주는 형식**(2026-12-24, `/file-open`) — 확장자 → content-type. 여기 없으면 바로 보여 주지 않는다.
+ * ★스크립트가 돌 수 있는 것(html·svg·xml)은 넣지 않는다 — 대시보드와 같은 오리진에서 열린다(위 svg 주석). 글은 `/file.html` 이 글자로 그린다.
+ *  화면의 같은 목록은 `packages/dashboard/js/file-kinds.js FILE_MEDIA_EXTS` — 회귀 `file-actions-server` 가 둘이 같은지 본다.
+ */
+export const TAB_TYPE_BY_EXT: Record<string, string> = {
+  pdf: "application/pdf",
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", bmp: "image/bmp", ico: "image/x-icon",
+  mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm", ogv: "video/ogg",
+  mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", wav: "audio/wav", ogg: "audio/ogg", oga: "audio/ogg", opus: "audio/ogg", flac: "audio/flac",
+};
 export const sanitizeFilename = (n: string): string =>
   n.replace(/[/\\]/g, "_").replace(/[^\w.\- ]/g, "").trim().slice(-120) || "file";
 

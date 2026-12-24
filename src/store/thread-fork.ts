@@ -7,7 +7,7 @@
  *  알림 목적지(`last_channel`) — 분기 뒤 도착하는 매니저 결과는 원래 대화로 간다(설계 §4).
  */
 import type { ChannelName } from "../channels/types.js";
-import { getDb } from "./sessions.js";
+import { copySessionModelSelection, getDb } from "./sessions.js";
 
 export interface ForkRecordInput {
   channel: ChannelName;
@@ -44,6 +44,7 @@ export const forkExists = (channel: ChannelName, childKey: string): boolean =>
 export const writeForkRecords = (f: ForkRecordInput): void => {
   const db = getDb();
   const now = Date.now();
+  let logModelSelection = (): void => {};
   db.transaction(() => {
     // ★물려줄 요약·활성 경계는 **이 읽기**로 검사하고 아래에서 같은 행을 복사한다(트랜잭션은 동기라 그 사이 바뀌지 않는다).
     //  요약이 상한 T 너머까지 접었으면 그 요약엔 갈라진 지점 **뒤** 내용이 섞여 있다 · 경계가 갈라진 시각 뒤면 그 시점의 경계를 모른다.
@@ -81,13 +82,11 @@ export const writeForkRecords = (f: ForkRecordInput): void => {
             SELECT channel, ?, boundary_ts, ? FROM context_boundaries WHERE channel = ? AND thread_key = ?`, f.childKey, now, f.channel, f.parentKey);
     copy(`INSERT INTO session_projects (thread_key, project_path, linked_at)
             SELECT ?, project_path, ? FROM session_projects WHERE thread_key = ?`, f.childKey, now, f.parentKey);
-    copy(`INSERT INTO session_model_profile (channel, thread_key, profile_name, updated_at)
-            SELECT channel, ?, profile_name, ? FROM session_model_profile WHERE channel = ? AND thread_key = ?`, f.childKey, now, f.channel, f.parentKey);
-    copy(`INSERT INTO session_model_override (channel, thread_key, model_spec, updated_at)
-            SELECT channel, ?, model_spec, ? FROM session_model_override WHERE channel = ? AND thread_key = ?`, f.childKey, now, f.channel, f.parentKey);
+    logModelSelection = copySessionModelSelection(f.channel, f.parentKey, f.childKey);
     copy(`INSERT INTO thread_token_density (thread_key, chars, tokens, updated_at)
             SELECT ?, chars, tokens, ? FROM thread_token_density WHERE thread_key = ?`, f.childKey, now, f.parentKey);
   })();
+  logModelSelection();
 };
 
 /** 이름 끝의 ` (n)` — 가지의 가지도 같은 바탕에서 번호만 오른다(정태님 결정 §8). */

@@ -27,7 +27,7 @@ export const check: RegressionCheck = {
         starts.every(s => ends.some(e => e.seq === s.seq && e.label === s.label && Number.isFinite(e.durationMs) && e.durationMs! >= 0)), v));
       if (mode === "cap") assertions.push(assert("hardcap 미실행 batch 시작 0, 실행 결과와 경계 거절 보존", v.requests === 3 && v.outputs.some(o => o.call_id === "first" && o.output.includes("synthetic activity fixture")) && !v.outputs.some(o => o.call_id === "discarded"), v));
       if (mode === "before-batch" || mode === "parallel-cancel" || mode === "hook-wait-cancel") assertions.push(assert(`${mode}: 취소를 성공으로 바꾸지 않는다`, v.error.includes("synthetic cancellation") && v.requests === 1, v));
-      // 실행 시작 전 취소된 호출은 실행 활동으로 세지 않는다.
+      // 실행 기준 = 실제 브리지 호출(SIWC 단계 A 판정 4 ②). 시작 표시 뒤·브리지 호출 전 취소면 Write 가 불리지 않아 파일이 없고,
       // 부작용 표식·PostToolUse 도 없으며, 시작 표시는 오류 끝으로 닫힌다. 대조군(hook-wait-allow)은 같은 훅에서 1회씩 남는다.
       // (parallel-cancel 은 턴이 먼저 끝나 브리지가 닫히므로 파일 부재로는 못 가른다 — 거기선 부작용 표식·PostToolUse 가 가르고, 실제 쓰기는 hook-wait-cancel 이 가른다.)
       if (mode === "parallel-cancel" || mode === "hook-wait-cancel") assertions.push(assert(`${mode}: 시작 표시 뒤·브리지 호출 전 취소는 실행 0·부작용 표식 0·PostToolUse 0`,

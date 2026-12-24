@@ -536,7 +536,7 @@
         lastHistoryLoad = loadThreadHistory(tk);
         void lastHistoryLoad;
         if (typeof refreshBgScope === "function") refreshBgScope(); // 백그라운드 드로어 세션 스코프 재적용.
-        if (window.hydrateModelSelect) window.hydrateModelSelect(); // 모델 프로파일 드롭다운 = 이 탭 상태로.
+        if (window.hydrateModelSelect) window.hydrateModelSelect(); // 모델 드롭다운 = 이 세션 값으로(서버에 바로 묻는다).
         if (window.refreshSessionProjects) window.refreshSessionProjects(); // 📁 연결 칩 = 이 탭 세션 것으로.
         // 세션탭 *이동* 시엔 입력 포커스 안 줌 — 모바일에서 전환 때마다 가상키보드가 올라오는 문제.
         // (새 탭 생성 newTab 은 타이핑 의도라 포커스 유지.)
@@ -585,7 +585,7 @@
         if (window.saveChatDraft) window.saveChatDraft(activeThreadKey); // 떠나는 탭 draft 저장.
         // pending — 아직 서버 행이 없다(첫 전송에 lazy 생성). 아래 고아 정리가
         // 이걸 "서버가 모르는 탭" 으로 오인해 지우지 않게 한다.
-        openTabs.push({ threadKey: tk, name: deriveTabFallbackName(tk), modelProfile: null, pending: true }); // 번호식 세션명(공백없는 "세션N", 영속 번호). 커스텀은 더블클릭 편집. 새 세션 = 프로파일 미선택(상속).
+        openTabs.push({ threadKey: tk, name: deriveTabFallbackName(tk), pending: true }); // 번호식 세션명(공백없는 "세션N", 영속 번호). 커스텀은 더블클릭 편집.
         activeThreadKey = tk;   // 백엔드 행은 첫 전송에 lazy 생성(빈 탭 = 무흔적, D3).
         window.nextQueue?.sync(activeThreadKey);
         if (window.restoreChatDraft) window.restoreChatDraft(tk);        // 새 탭 = 빈 draft(입력 클리어).
@@ -594,7 +594,7 @@
         persistTabs();
         void loadThreadHistory(tk); // 빈 스트림(새 세션 = 이력 없음) 즉시.
         if (typeof refreshBgScope === "function") refreshBgScope(); // 백그라운드 드로어 세션 스코프 재적용.
-        if (window.hydrateModelSelect) window.hydrateModelSelect(); // 새 세션 = 드롭다운 기본으로.
+        if (window.hydrateModelSelect) window.hydrateModelSelect(); // 모델 드롭다운 = 이 세션 값으로.
         if (window.syncSessionContext) window.syncSessionContext(); // 새 세션 = 측정 없음(이전 탭 값을 비운다).
         if (window.refreshSessionProjects) window.refreshSessionProjects(); // 새 세션 = 연결 없음.
         focusChatInput();
@@ -620,6 +620,7 @@
           persistTabs();
           void loadThreadHistory(activeThreadKey);
           if (typeof refreshBgScope === "function") refreshBgScope(); // 백그라운드 드로어 세션 스코프 재적용.
+          if (window.hydrateModelSelect) window.hydrateModelSelect(); // 옮겨 간 탭의 모델 선택으로.
           if (window.refreshSessionProjects) window.refreshSessionProjects();
           if (window.syncSessionContext) window.syncSessionContext(); // 옮겨 간 탭의 측정으로.
         } else {
@@ -697,10 +698,6 @@
               t.name = shown;
               changed = true;
             }
-            // 세션 모델 프로파일(드롭다운 상태 복원, ADR model-dropdown §3-c) — 서버가 진실.
-            // in-memory only(TABS_LS 직렬화 shape 불변). null = 상속(기본).
-            const sp = (typeof s.modelProfile === "string" && s.modelProfile) ? s.modelProfile : null;
-            if ((t.modelProfile || null) !== sp) { t.modelProfile = sp; changed = true; }
           }
           // (2) 아직 안 열린 대화 세션 노출(recency 순, 상한). 기본 세션·닫은 세션·노이즈 제외.
           // 이름 = 서버 커스텀(s.name) ?? 프리뷰 파생(slice16) ?? 채널 라벨(§4-2, 현행 파생 폴백 유지).
@@ -716,8 +713,7 @@
             // 파생은 서버 규칙 하나(sessionDisplayName). 채널 라벨은 그것도 비었을 때만.
             const name = (typeof s.displayName === "string" && s.displayName)
               ? s.displayName : (serverName || (cm ? cm.full : i18n("tab.session")));
-            const sp = (typeof s.modelProfile === "string" && s.modelProfile) ? s.modelProfile : null;
-            const tab = { threadKey: tk, name, modelProfile: sp, ...(serverName ? { customName: serverName } : {}), ...(s.preview ? { preview: s.preview } : {}), ...(ch ? { channel: ch } : {}) };
+            const tab = { threadKey: tk, name, ...(serverName ? { customName: serverName } : {}), ...(s.preview ? { preview: s.preview } : {}), ...(ch ? { channel: ch } : {}) };
             openTabs.push(tab);
             openByKey.set(tk, tab);
             surfaced += 1; changed = true;
@@ -754,8 +750,11 @@
           // 편집 중엔 렌더를 미룬다(진행 중인 contenteditable DOM 보존) — 데이터는 반영, 다음
           // renderTabBar(편집 종료 시 호출)가 자연히 최신 상태로 그림.
           if (changed) { persistTabs(); if (!editingTabKey) renderTabBar(); }
-          if (window.hydrateModelSelect) window.hydrateModelSelect(); // 활성 탭 프로파일 → 드롭다운 반영.
         } catch {}
+        finally {
+          // 주기 갱신 — 다른 기기·명령·비서가 바꾼 모델 선택도 들어온다. 목록을 못 받았어도 묻는다(옛 값을 현재 값처럼 두지 않게).
+          if (window.hydrateModelSelect) window.hydrateModelSelect();
+        }
       };
 
       // 과거 대화 이력을 먼저 복원한 뒤 SSE 연결(기능 B). dedup Set 이 채워진 상태로

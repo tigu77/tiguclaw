@@ -43,6 +43,8 @@ export const createClaudeRequestUsage = () => {
   return {
     observe,
     resetPending: (): void => { pending = undefined; },
+    /** 지금까지 완료된 요청의 사본 — 실패·취소로 끝난 시도가 오류에 싣는다(끝나지 않은 요청은 없다). */
+    completed: (): RequestUsageEntry[] => entries.map((e) => ({ ...e })),
     /** 세션 누적을 턴 합계로 재사용하지 않는다. 현재 실행에서 완료된 요청만 합산한다. */
     withUsage: (usage: RegionASdkOutput["usage"]): RegionASdkOutput["usage"] => {
       if (usage === undefined) return undefined;

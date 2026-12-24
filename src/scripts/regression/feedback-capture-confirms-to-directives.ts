@@ -125,7 +125,7 @@ export const check: RegressionCheck = {
       if (await folds(mid)) hi = mid;
       else lo = mid;
     }
-    const baseRows = base.map((d) => ({ ...d, source: "user" }));
+    const baseRows = base.map((d) => ({ ...d, source: "user", confirmed: false })); // 저장소가 실제로 남기는 상태(확인 근거 없음)
     const atEdge = planFeedback({ key: "u-new", text: "a".repeat(lo) }, baseRows);
     const pastEdge = planFeedback({ key: "u-new", text: "a".repeat(lo + 1) }, baseRows);
     await clear(base.map((d) => d.key));
@@ -182,9 +182,9 @@ export const check: RegressionCheck = {
       "",
       "이 파일은 사용자 반응에서 배운 규칙을 모은 운영 메모리입니다.",
       "",
-      "- 확정 지침은 매 턴 프롬프트에 실립니다(사용자 확정분 먼저, 상한 있음). 쓰기는 `confirm_feedback` 도구로만.",
+      "- 확정 지침은 매 턴 프롬프트에 실립니다(`source: user` 먼저, 상한 있음). 쓰기는 `confirm_feedback` 도구로만.",
       "- 각 지침은 안정 키(상황 slug)로 식별되며 같은 상황 재확정 시 덮어쓰기됩니다(중복 누적 없음).",
-      "- 사용자 확정분은 `source: user` 로 표시됩니다. 예전 자동 지침(`source: auto`)이 남아 있으면 그대로 실리고, `confirm_feedback` 의 list·retire 로 보고 내릴 수 있습니다.",
+      "- 사용자 반응에서 온 지침은 `source: user` 로 표시됩니다. 옆의 `confirmed: true` 는 사용자가 그 문장을 확인한 것, `confirmed: false` 는 비서가 반응을 해석해 적은 것, 표시가 없으면 확인 여부를 모르는 예전 항목입니다. 예전 자동 지침(`source: auto`)이 남아 있으면 그대로 실리고, `confirm_feedback` 의 list·retire 로 보고 내릴 수 있습니다.",
       "",
       "<!-- 이 아래 블록은 confirm_feedback 이 씁니다. 손으로 고치지 마세요 — 블록 밖 글은 다음 쓰기 때 사라지고, 머리 줄이 깨지면 쓰기가 멈춥니다. -->",
       "",
@@ -199,7 +199,7 @@ export const check: RegressionCheck = {
     return [
       assert(
         "★① 메인 대화에서 set 하면 user 로 착지해 프롬프트 조각에 실리고, retire 하면 빠진다",
-        !set1.isError && promptAfterSet.includes(`[user] ${RULE}`) && !retire1.isError && !promptAfterRetire.includes(RULE),
+        !set1.isError && promptAfterSet.includes(`[user·해석] ${RULE}`) && !retire1.isError && !promptAfterRetire.includes(RULE),
         { set: set1.text, retire: retire1.text, 실림: promptAfterSet.split("\n").slice(0, 3) },
       ),
       assert(
@@ -264,6 +264,11 @@ export const check: RegressionCheck = {
           본문_단발: /단발\s*교정은 반영으로 끝낸다/.test(body),
           절_순서: listAt >= 0 && setAt > listAt,
           명시지시_AGENT: /묻지 말고 `AGENT\.md` 에 바로 반영/.test(body),
+          명시지시_프로젝트: /^\| \*\*규칙을 직접 말해 줌\*\*.*한 프로젝트에만 해당하면 그 프로젝트 문서/m.test(body),
+          철회_실제자리: /실제로 적힌 자리[^\n]*에서 내린다/.test(body) && /retire 는 그쪽을 지우지 못한다/.test(body),
+          철회_갈리면묻기: /어느 규칙인지·어디까지인지 갈리면 먼저 묻고/.test(body),
+          철회_승인선: /제품 지침이나 그 밖의 삭제는 헌법의 승인 규칙을 그대로 따른다/.test(body),
+          확인근거: /그 문장을 보여 주고 사용자가 동의했을 때만 `confirmed: true`/.test(body),
           증거만: /증거만/.test(body),
           사용자언어: /사용자가 말한 언어로/.test(body),
         };
@@ -302,7 +307,7 @@ export const check: RegressionCheck = {
       assert(
         "⑨ list 가 key 를 보여 주고, 형식보다 긴 자율 지침 key 도 내리고·고칠 수 있고, 파일 구분자는 각각 거절하되 평범한 화살표는 받는다",
         listed.text.includes("regr-listed") && listed.text.includes(longAutoKey) && !retireLong.isError &&
-          !setLong.isError && setLongPrompt.includes("[user] 회귀-사용자가 고친 교훈") &&
+          !setLong.isError && setLongPrompt.includes("[user·해석] 회귀-사용자가 고친 교훈") &&
           !markerBegin.ok && !markerEnd.ok && arrow.ok,
         {
           list: listed.text.split("\n").slice(0, 3),

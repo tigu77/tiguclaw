@@ -252,8 +252,9 @@ const deferredWatches = new Map<number, Map<string, { event: string; path: strin
 /** 모은 항목 → 발화 인자. {path} = 경로 목록(줄바꿈, 50개 + «외 N건»), {event} = 이벤트 종류(쉼표). 하나뿐이면 원래 모양 그대로다. */
 const toFireArgs = (items: Array<{ event: string; path: string }>): { event: string; path: string } => {
   const events = [...new Set(items.map((x) => x.event))].join(",");
-  const shown = items.slice(0, PENDING_PATHS_MAX).map((x) => x.path);
-  const paths = (items.length > PENDING_PATHS_MAX ? [...shown, `… 외 ${String(items.length - PENDING_PATHS_MAX)}건`] : shown).join("\n");
+  const all = [...new Set(items.map((x) => x.path))]; // 생성과 변경이 따로 온 파일을 두 번 넘기면 다른 파일이 상한 밖으로 밀린다.
+  const shown = all.slice(0, PENDING_PATHS_MAX);
+  const paths = (all.length > PENDING_PATHS_MAX ? [...shown, `… 외 ${String(all.length - PENDING_PATHS_MAX)}건`] : shown).join("\n");
   return { event: events, path: paths };
 };
 

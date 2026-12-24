@@ -1498,9 +1498,12 @@ export const check: RegressionCheck = {
           const layout = [{id:71,x:0,y:0,w:100,h:100,scale:1,rotation:0},{id:45,x:-100,y:-20,w:100,h:100,scale:2,rotation:0}];
           let waitedAt = -1, humanAt = 0, waitClock = 0;
           const busyDrag = fault === 'drag-busy';
-          let size=0, queries=0, clock=0, cursor={x:0,y:0}, changed=false, hits=0, capture=false;
+          let size=0, cropped=false, saves=0, queries=0, clock=0, cursor={x:0,y:0}, changed=false, hits=0, capture=false;
           const noop = () => {};
           const windowAt = (x:number) => x<0 ? 22 : 11;
+          // ★실제 JXA 는 64비트 정수(size_t·NSInteger)를 **문자열**로 돌려준다(2026-12-22 메모리 비트맵 20×10 실측 «string:20», 32비트·double 은 number).
+          //  숫자로 흉내 내면 실물에서 늘 실패하는 엄격 비교가 여기서만 초록이 된다.
+          const int64 = (n:number) => String(n);
           const execute = (script:string, env:Record<string,string>) => {
             let stdout='';
             capture = !!env['TIGUCLAW_CAPTURE'];
@@ -1514,6 +1517,7 @@ export const check: RegressionCheck = {
               CGWindowListCopyWindowInfo:()=>{
                 if (busyDrag && changed) humanAt = Date.now()/1000+2;
                 if (!capture && fault==='query') throw Error('unavailable');
+                if (capture && fault==='shot-window') throw Error('/secret/window');
                 const row=(id:number,x:number)=>({kCGWindowOwnerPID:321,kCGWindowNumber:id,kCGWindowBounds:{X:x,Y:-20,Width:100,Height:120},kCGWindowLayer:0,kCGWindowAlpha:1});
                 const rows=[row(11,0),row(changed?23:22,!capture && fault==='move'?-99:-100)];
                 if (capture && fault==='during' && ++queries===4) rows.unshift(row(42,-100));
@@ -1521,11 +1525,11 @@ export const check: RegressionCheck = {
                 if (!capture && fault==='cover') rows.unshift(row(33,-100));
                 return rows;
               },
-              NSMakePoint:(x:number,y:number)=>({x,y}),NSWindow:{windowNumberAtPointBelowWindowWithWindowNumber:(p:{x:number,y:number})=>fault==='unknown'||(display===1?p.y!==90:fault.startsWith('drag')?p.y!==20-p.x:p.y!==105)?0:fault==='seen-stop'?77:changed||fault==='other-number'?23:windowAt(p.x)},
-              CGDisplayCreateImage:(id:number)=>{ ids.push(id); return id===71?100:200; },
-              CGRectMake:(x:number,y:number,w:number,h:number)=>[x,y,w,h],CGImageCreateWithImageInRect:(_:number,r:number[])=>{records.push(r);size=r[2]!;return size;},
-              CGImageGetWidth:(w:number)=>w,CGImageGetHeight:(w:number)=>w,NSDictionary:{},
-              NSBitmapImageRep:{alloc:{initWithCGImage:()=>({representationUsingTypeProperties:()=>({writeToFileAtomically:()=>true})})}},
+              NSMakePoint:(x:number,y:number)=>({x,y}),NSWindow:{windowNumberAtPointBelowWindowWithWindowNumber:(p:{x:number,y:number})=>int64(fault==='unknown'||(display===1?p.y!==90:fault.startsWith('drag')?p.y!==20-p.x:p.y!==105)?0:fault==='seen-stop'?77:changed||fault==='other-number'?23:windowAt(p.x))},
+              CGDisplayCreateImage:(id:number)=>{ ids.push(id); return fault==='shot-nil'||fault==='shot-region'?0:id===71?100:200; },
+              CGRectMake:(x:number,y:number,w:number,h:number)=>[x,y,w,h],CGImageCreateWithImageInRect:(_:number,r:number[])=>{records.push(r);size=r[2]!;cropped=true;return fault==='shot-crop-nil'?0:size;},
+              CGImageGetWidth:(w:number)=>int64(w+(fault==='shot-width'?1:0)-(cropped && fault==='shot-crop-w'?1:0)),CGImageGetHeight:(w:number)=>int64(w-(fault==='shot-height'||(cropped && fault==='shot-crop-h')?1:0)),NSDictionary:{},
+              NSBitmapImageRep:{alloc:{initWithCGImage:()=>({representationUsingTypeProperties:()=>({writeToFileAtomically:()=>{ saves++; return fault!=='shot-save'; }})})}},
               CGEventSourceSecondsSinceLastEventType:()=>humanAt ? 0 : 100,CGEventCreate:noop,CGEventGetLocation:()=>cursor,CGEventSetIntegerValueField:noop,CGEventSetFlags:noop,
               CGEventCreateMouseEvent:(_:unknown,t:number,p:typeof cursor)=>({t,p}),CGEventCreateScrollWheelEvent:()=>({t:99,p:cursor}),
               CGEventPost:(_:number,{t,p}:{t:number;p:typeof cursor})=>{
@@ -1545,8 +1549,11 @@ export const check: RegressionCheck = {
           const execFile=async (cmd:string,args:string[],o:{env:Record<string,string>},cb:(e:unknown,r:string)=>void)=>{
             if (cmd==='/usr/bin/sips') {
               if (args[0]==='-g') return cb(null,`pixelWidth: ${size}\npixelHeight: ${size}`);
-              await fs.writeFile(args.at(-1)!,'stub-frame'); return cb(null,'');
+              if (fault!=='shot-gone') await fs.writeFile(args.at(-1)!,fault==='shot-empty'?'':'stub-frame');
+              return cb(null,'');
             }
+            if (fault==='shot-exec' && o.env['TIGUCLAW_CAPTURE']) return cb(Error('/secret/exec'),'');
+            if (fault==='shot-timeout' && o.env['TIGUCLAW_CAPTURE']) return cb(Object.assign(Error('/secret/exec'),{killed:true}),'');
             try { cb(null,execute(args.at(-1)!,o.env)); } catch (err) { cb(err,''); }
           };
           runInNewContext(js,{exports:native,require:(id:string)=>id==='node:child_process'?{execFile}:id==='./observe.js'?observe:id==='./control.js'?ctrl:id==='./indicator.js'?{GLOW,SHADE}:req(id),process:{env:{}},Buffer});
@@ -1557,7 +1564,19 @@ export const check: RegressionCheck = {
             post:(events:Rec[],sig:AbortSignal,opts:Rec)=>post(events,sig,{...opts,indicatorPid:fault.startsWith('seen-')?888:999}),
           },observe:{preflight:async()=>({ok:true,screens:await (native['displays'] as ()=>Promise<Rec[]>)()}),capture:(t:Rec,f:string,l:Rec[])=>(native['capture'] as (...a:unknown[])=>Promise<Rec>)(t,f,l,999)}},host);
           const look=tools.find(t=>t.name==='look')!;
-          let fid=frameIdOf(await look.handler({display},extra));
+          const first=await look.handler(fault==='shot-number'?{display:3}:fault==='shot-region'?{region:{x:1,y:1,width:5,height:5}}:{display},extra);
+          let fid=frameIdOf(first);
+          if (fault.startsWith('shot-')) {
+            // 막힌 단계마다 다른 안내 · 그림과 화면 id 없음 · 경로와 원시 오류 비노출.
+            const said=JSON.stringify(first.content);
+            const want=({'shot-width':'(그림 201×200px · 배치 200×200px)','shot-height':'(그림 200×199px · 배치 200×200px)','shot-crop-w':'(그림 199×200px · 배치 200×200px)','shot-crop-h':'(그림 200×199px · 배치 200×200px)','shot-crop-nil':'화면 그림을 받지 못했습니다','shot-region':'화면 그림을 받지 못했습니다',
+              'shot-gone':'파일로 저장하지 못했습니다','shot-empty':'파일로 저장하지 못했습니다','shot-number':'3번 화면이 없습니다. 화면은 2개입니다(display 는 1~2)',
+              'shot-nil':'화면 그림을 받지 못했습니다','shot-save':'파일로 저장하지 못했습니다','shot-window':'화면 배치나 창 정보','shot-exec':'스크립트를 실행하지 못했습니다','shot-timeout':'권한 대화상자'} as Record<string,string>)[fault]!;
+            out.push(assert(`맥 촬영 실패 구분 ${fault}: 그림·id 없음, 단계별 안내`,
+              !fid && first.content.every(c=>c['type']==='text') && said.includes(want) && !/secret|raw\.png|Error|찍었습니다/.test(said) && saves===(['shot-save','shot-gone','shot-empty'].includes(fault)?1:0),said.slice(0,300)));
+            return;
+          }
+          if (!fid) { out.push(assert(`맥 정상 촬영이 화면 id 를 낸다 ${display}/${fault}`,false,JSON.stringify(first.content).slice(0,300))); return; }
           if (fault==='zoom') {
             layout[1]!.id=55;
             const res=await look.handler({frameId:fid,region:{x:20,y:20,width:79,height:79}},extra);
@@ -1586,7 +1605,7 @@ export const check: RegressionCheck = {
           out.push(assert(`맥 실제 JXA 합성 ${display}/${fault}`,ok,{ids,records,text:text.slice(0,160)}));
         };
         await run('normal',1);
-        for (const fault of ['normal','zoom','after','during','panel','stop','seen-panel','seen-stop','scroll','drag','drag-stop','drag-busy','second','edge','replace','move','cover','query','swap','unknown','before-down','cursor','other-number','cursor-y','scale']) await run(fault);
+        for (const fault of ['normal','zoom','after','during','panel','stop','seen-panel','seen-stop','scroll','drag','drag-stop','drag-busy','second','edge','replace','move','cover','query','swap','unknown','before-down','cursor','other-number','cursor-y','scale','shot-width','shot-height','shot-crop-w','shot-crop-h','shot-crop-nil','shot-nil','shot-region','shot-number','shot-gone','shot-empty','shot-save','shot-window','shot-exec','shot-timeout']) await run(fault);
       }
       const post = exports["post"] as (events: Rec[], signal?: AbortSignal) => Promise<Rec>;
       const before = new AbortController(); before.abort();

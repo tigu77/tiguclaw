@@ -58,7 +58,11 @@ export const check: RegressionCheck = {
       assert.ok(when.parentNode === info, "날짜/주기는 내용과 같은 가용 폭을 쓴다");
       // 노드 equal 은 실패 시 DOM 전체를 직렬화해 OOM(137)으로 끝난다 — 동일성은 불리언으로 본다.
       assert.ok(info.children[0] === when, "첫 행 날짜/주기");
-      assert.ok(info.children[1] === label(row), "둘째 행 예약내용");
+      const name = info.children[1]!;
+      const no = name.children[0]!;
+      assert.ok(name.className === "bg-timer-name" && name.children.length === 2 && name.children[1] === label(row), "둘째 행 = 번호 · 예약내용");
+      assert.ok(no.className === "resv-no" && no.textContent === "#" + (row.dataset.timerId ?? row.dataset.scheduleId), "이름 앞 번호 = 그 예약의 id");
+      assert.ok(no.getAttribute("aria-hidden") === "true", "번호는 버튼 이름으로 한 번만 읽힌다");
       assert.ok(info.children[2] === row.querySelector(".bg-timer-session"), "세션은 내용 뒤(Tab: 내용 → 세션 → ⋮)");
       assert.ok(info.children[3] === row.querySelector(".bg-timer-menu") && info.children.length === 4, "⋮ 는 DOM 마지막");
       assert.ok(row.children.length === 1 && row.children[0] === info, "카드 밖 독립 열(옛 멈추기) 없음");
@@ -71,7 +75,8 @@ export const check: RegressionCheck = {
 
     assert.equal(timerLabel.tagName, "BUTTON", "키보드 Enter/Space와 mobile tap native control");
     assert.equal(timerLabel.textContent, timer.label, "전체 label은 textContent이고 잘라 저장하지 않는다");
-    assert.equal(timerLabel.getAttribute("aria-label"), timer.label);
+    assert.equal(timerLabel.getAttribute("aria-label"), "#1 " + timer.label);
+    assert.equal(timerRow.querySelector(".bg-timer-menu")!.getAttribute("aria-label"), "메뉴 — #1 " + timer.label);
     assert.equal(timerLabel.getAttribute("title"), null, "prompt 포함 title 제거");
     assert.equal(timerRow.querySelector("unsafe"), null, "HTML로 해석하지 않는다");
     assert.equal(detail.getAttribute("role"), "tooltip");
@@ -111,6 +116,18 @@ export const check: RegressionCheck = {
     dispatch(d, "keydown", { key: "Escape" });
     assert.equal(detail.hidden, true);
     assert.equal(el("bg-panel").hidden, false);
+    // 번호를 눌러도 이름을 누른 것과 같다(다시 누르면 닫힘) · 끌어서 고른 뒤의 클릭은 상세를 건드리지 않는다.
+    const no = timerRow.querySelector(".resv-no")!;
+    R(`globalThis.__sel = window.getSelection; window.getSelection = () => ""`);
+    dispatch(no, "pointerdown"); dispatch(no, "click");
+    assert.equal(detail.hidden, false, "번호 클릭 = 이름 클릭");
+    assert.ok(detail.textContent.startsWith("#1 " + timer.label), "상세 첫 줄도 번호 · 이름");
+    dispatch(no, "pointerdown"); dispatch(no, "click");
+    assert.equal(detail.hidden, true, "번호를 다시 누르면 닫힌다");
+    R(`window.getSelection = () => "#1"`);
+    dispatch(no, "click");
+    assert.equal(detail.hidden, true, "번호를 골라 복사하는 중엔 열지 않는다");
+    R(`window.getSelection = globalThis.__sel`);
     const scheduleRow = rows('[data-schedule-id="21"]')[0];
     const scheduleLabel = label(scheduleRow);
     dispatch(scheduleLabel, "click");
@@ -339,7 +356,8 @@ export const check: RegressionCheck = {
     assert.ok(/\.bg-timer-info > \.bg-timer-menu\s*\{[^}]*grid-area:1 \/ 3/.test(css), "⋮ 는 첫 줄 오른쪽 끝");
     assert.ok(/\.bg-timer-info > \.bg-timer-when, \.bg-timer-info > \.bg-schedule-when\s*\{[^}]*white-space:nowrap[^}]*text-overflow:ellipsis/.test(css), "날짜/주기는 줄바꿈 대신 말줄임(정확히 두 줄)");
     assert.ok(/\.bg-timer-info > \.bg-timer-session\s*\{[^}]*grid-area:1 \/ 2[^}]*justify-self:end/.test(css), "세션은 첫 줄 오른쪽");
-    assert.ok(/\.bg-timer-info > \.bg-timer-label\s*\{[^}]*grid-area:2 \/ 1 \/ 3 \/ 4/.test(css), "내용은 둘째 줄 전체 폭");
+    assert.ok(/\.bg-timer-info > \.bg-timer-name\s*\{[^}]*grid-area:2 \/ 1 \/ 3 \/ 4/.test(css), "번호·내용은 둘째 줄 전체 폭");
+    assert.ok(/\.resv-no\s*\{[^}]*flex:none[^}]*user-select:text/.test(css), "번호는 줄지 않고 고를 수 있다");
     assert.ok(/\.bg-timer-info > \.bg-timer-when, \.bg-timer-info > \.bg-schedule-when\s*\{[^}]*grid-area:1 \/ 1/.test(css), "날짜/주기는 첫 줄 왼쪽");
     assert.equal(clock.errors.length, 0, JSON.stringify(clock.errors));
     return [record("실제 예약 JS/패널 계약", true, "날짜/주기 첫행·세션·⋮ 첫행 오른쪽·내용 둘째행·⋮ 메뉴(이동·타이머 멈추기·Esc 복귀·id 고정·실패 복구), safe label 상세·첫 tap/hover/키보드·focus/summary/open 보존, 반복/꺼짐/필터/원시 좌표/이동, 실행중 집계 불변, stale/resync. 실제 pointer geometry는 별도 QA")];

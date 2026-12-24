@@ -669,6 +669,11 @@ export const initStore = (): void => {
   if (!(handle.prepare(`PRAGMA table_info(schedules)`).all() as Array<{ name: string }>).some((c) => c.name === "report_default")) {
     handle.exec(`ALTER TABLE schedules ADD COLUMN report_default TEXT NOT NULL DEFAULT 'deliver'`);
   }
+  // ─── schedules.end_at (2026-12-21) — 반복 예약의 종료 시각(ms, 배타). NULL = 끝 없음(기존 행 전부 — 소급 변경 없음).
+  //  ★표 재생성(위 once 제약) **뒤**에 둔다 — 앞에 두면 옛 제약 DB 에서 재생성이 열 목록에 없는 새 열을 버린다.
+  if (!(handle.prepare(`PRAGMA table_info(schedules)`).all() as Array<{ name: string }>).some((c) => c.name === "end_at")) {
+    handle.exec(`ALTER TABLE schedules ADD COLUMN end_at INTEGER`);
+  }
 
   // ─── watches.keep_runs + watch_runs (2026-10-19) — 감시 이력 정책 ───────────────
   //  스케줄 `keep_runs`·`schedule_runs` 와 같은 뜻·같은 판정(`applyRunHistory`·`trigger-runs.ts`). NULL = 계속(기본 — 기존 감시 동작 불변).
@@ -1099,7 +1104,7 @@ export const initStore = (): void => {
 
   // ─── 한도 자동 이어가기 상태 (2026-10-23, 설계 2026-10-22-limit-auto-resume §3.4) ─────────
   // 사람의 대화(세션)당 한 행 — 지금의 재개 타이머(`schedules` 의 once 행 id)·**대기 중** 한도로 멈춘 것(JSON)·**도는 재개 턴이 맡은 것**(JSON)·
-  //  사용자 메시지 이후 건 횟수·«재개 턴이 시작했다». 맡은 것과 대기를 한 칸에 두면 재개 턴이 도는 사이 다른 실패가 그 목록을 덮는다(GPT 검토 R1).
+  //  사용자 메시지 이후 건 횟수(`arms` — #67 R24 부터 안 읽는다 · 새 행 0)·«재개 턴이 시작했다». 맡은 것과 대기를 한 칸에 두면 재개 턴이 도는 사이 다른 실패가 그 목록을 덮는다(GPT 검토 R1).
   //  공용 `schedules` 표에 한 기능 전용 칸을 섞지 않으려고 따로 둔다. 새 표라 기존 행 무변경.
   handle.exec(`
     CREATE TABLE IF NOT EXISTS limit_resumes (
@@ -1112,6 +1117,10 @@ export const initStore = (): void => {
       updated_at    INTEGER NOT NULL
     );
   `);
+  // limit_resumes.turn_run_at (2026-12-21 #67 R16) — 마지막으로 넘겨받은 재개 턴의 실행기 정산 기준(그 순간 행 시각, ms). 다음 넘겨받기가 덮는다. 옛 행 NULL = 기준 모름(종전).
+  if (!(handle.prepare(`PRAGMA table_info(limit_resumes)`).all() as Array<{ name: string }>).some((c) => c.name === "turn_run_at")) {
+    handle.exec(`ALTER TABLE limit_resumes ADD COLUMN turn_run_at INTEGER`);
+  }
 
   // ─── 백그라운드 셸 프로세스 영속 (reap 전용 메타 — 2026-07-17) ──────────────────
   // ADR `docs/decisions/2026-07-17-background-shell-observability.md` §4. 런타임
@@ -1961,11 +1970,7 @@ export const deleteSession = (
     .run(channel, threadKey);
   // `/reset` 의미 = "이 세션의 모든 상태 초기화" — model override 도 함께 클리어.
   // 별도 보존 정책 안 둠 (사용자 결정 2026-05-28). 명시 `/model reset` 와 동일 효과.
-  handle
-    .prepare(
-      `DELETE FROM session_model_override WHERE channel = ? AND thread_key = ?`,
-    )
-    .run(channel, threadKey);
+  clearSessionModelOverride(channel, threadKey, "reset");
   // ★그 세션을 가리키던 채널 바인딩도 함께 푼다 (2026-07-29 검토 실측). 안 그러면
   //  삭제된 id 로 인입이 계속되고, 다음 턴의 saveSession 이 **이름 없는 행으로 부활**시킨다
   //  → 목록 필터(무명+왕복1회=프로브)에 걸려 사용자 눈에서도 사라진다. 세 결함이 연쇄한다.
@@ -2093,37 +2098,85 @@ export const getSessionModelOverride = (
   return row?.model_spec ?? null;
 };
 
+/** 모델 선택을 바꾼 길 — 변경 로그의 `via`. */
+export type SessionModelVia =
+  | "dashboard" // 대시보드 드롭다운
+  | "command" // `/model`
+  | "tool" // 비서 도구 `model_profile`
+  | "reset" // `/reset`
+  | "rejected" // 직접 지정한 모델이 거부돼 자동 해제
+  | "fork"; // 대화 가지치기가 물려줌
+
+/** 로그에 싣는 값 — 줄바꿈·제어문자로 줄이 갈라지지 않게 JSON 표기로, 길이는 자른다. */
+const logValue = (v: string): string => JSON.stringify(v.length > 200 ? `${v.slice(0, 200)}…` : v);
+
+/**
+ * **대화의 모델 선택(프로필·직접 지정)을 쓰는 단 하나의 자리** (2026-12-23). 두 테이블에 쓰는 SQL 은 전부 이 함수의 `write` 안에서만 돈다 —
+ *  그래서 어느 길로 바꾸든 변경 로그가 빠지지 않는다(12/23 «화면은 기본, 실제는 frontier» 의 원인을 기록이 없어 확정하지 못했다).
+ * 앞 값을 읽기 전에 쓰기 잠금부터 잡는다(`immediate`) — 읽은 뒤 다른 프로세스가 쓰면 기다리지 않고 바로 실패한다.
+ * 돌려주는 `log` 를 **커밋 뒤에** 부른다. 앞뒤 값이 같으면 아무것도 남기지 않는다. 남기는 것은 대화 id·앞뒤 선택값·바꾼 길뿐이다(시각은 데몬 로그가 붙인다).
+ */
+const changeSessionModel = <T>(
+  channel: ChannelName,
+  threadKey: string,
+  via: SessionModelVia,
+  write: (handle: Database.Database) => T,
+): { result: T; log: () => void } => {
+  const handle = requireDb("changeSessionModel");
+  const read = (): string => {
+    const raw = getSessionModelOverride(channel, threadKey);
+    const profile = getSessionModelProfile(channel, threadKey);
+    const base = profile === null ? "default" : `profile:${logValue(profile)}`;
+    return raw === null ? base : `direct:${logValue(raw)}(${base})`;
+  };
+  const { before, result, after } = handle.transaction(() => ({ before: read(), result: write(handle), after: read() })).immediate();
+  return {
+    result,
+    log: () => {
+      if (before !== after) console.log(`[session-model] ${before} → ${after} via=${via} session=${logValue(threadKey)}`);
+    },
+  };
+};
+
+/** 저장하고 바로 남긴다(바깥 트랜잭션이 없는 보통 경로). */
+const saveSessionModel = <T>(...args: Parameters<typeof changeSessionModel<T>>): T => {
+  const { result, log } = changeSessionModel<T>(...args);
+  log();
+  return result;
+};
+
 export const setSessionModelOverride = (
   channel: ChannelName,
   threadKey: string,
   modelSpec: string,
-): void => {
-  const handle = requireDb("setSessionModelOverride");
-  const now = Date.now();
-  handle
-    .prepare(
-      `INSERT INTO session_model_override (channel, thread_key, model_spec, updated_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(channel, thread_key) DO UPDATE SET
-         model_spec = excluded.model_spec,
-         updated_at = excluded.updated_at`,
-    )
-    .run(channel, threadKey, modelSpec, now);
-};
+  via: SessionModelVia,
+): void =>
+  saveSessionModel(channel, threadKey, via, (handle) => {
+    handle
+      .prepare(
+        `INSERT INTO session_model_override (channel, thread_key, model_spec, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(channel, thread_key) DO UPDATE SET
+           model_spec = excluded.model_spec,
+           updated_at = excluded.updated_at`,
+      )
+      .run(channel, threadKey, modelSpec, Date.now());
+  });
 
 export const clearSessionModelOverride = (
   channel: ChannelName,
   threadKey: string,
+  via: SessionModelVia,
   /** 주면 저장값이 **이 값일 때만** 지운다 — 턴 시작 때 읽은 값이 거부돼 정리하는 사이 새로 지정된 값을 지우지 않게(2026-12-04, `model_profile use_model`). */
   onlyIf?: string,
-): boolean => {
-  const handle = requireDb("clearSessionModelOverride");
-  const result =
-    onlyIf === undefined
-      ? handle.prepare(`DELETE FROM session_model_override WHERE channel = ? AND thread_key = ?`).run(channel, threadKey)
-      : handle.prepare(`DELETE FROM session_model_override WHERE channel = ? AND thread_key = ? AND model_spec = ?`).run(channel, threadKey, onlyIf);
-  return result.changes > 0;
-};
+): boolean =>
+  saveSessionModel(channel, threadKey, via, (handle) => {
+    const result =
+      onlyIf === undefined
+        ? handle.prepare(`DELETE FROM session_model_override WHERE channel = ? AND thread_key = ?`).run(channel, threadKey)
+        : handle.prepare(`DELETE FROM session_model_override WHERE channel = ? AND thread_key = ? AND model_spec = ?`).run(channel, threadKey, onlyIf);
+    return result.changes > 0;
+  });
 
 // ─── 세션 모델 프로파일 helpers (대시보드 드롭다운, 2026-07-19) ─────────────────
 // getSessionModelOverride 3종의 mirror. 저장·조회값은 **프로파일 이름**(constraint 3).
@@ -2145,13 +2198,12 @@ export const getSessionModelProfile = (
   return row?.profile_name ?? null;
 };
 
-export const setSessionModelProfile = (
-  channel: ChannelName,
-  threadKey: string,
-  profileName: string,
-): void => {
-  const handle = requireDb("setSessionModelProfile");
-  const now = Date.now();
+/** 프로필 행 쓰기 — `null` 이면 행을 지운다(상속). `changeSessionModel` 의 `write` 안에서만 부른다. */
+const putSessionProfile = (handle: Database.Database, channel: ChannelName, threadKey: string, profile: string | null): void => {
+  if (profile === null) {
+    handle.prepare(`DELETE FROM session_model_profile WHERE channel = ? AND thread_key = ?`).run(channel, threadKey);
+    return;
+  }
   handle
     .prepare(
       `INSERT INTO session_model_profile (channel, thread_key, profile_name, updated_at)
@@ -2160,36 +2212,44 @@ export const setSessionModelProfile = (
          profile_name = excluded.profile_name,
          updated_at = excluded.updated_at`,
     )
-    .run(channel, threadKey, profileName, now);
+    .run(channel, threadKey, profile, Date.now());
 };
 
-export const clearSessionModelProfile = (
+export const setSessionModelProfile = (
   channel: ChannelName,
   threadKey: string,
-): boolean => {
-  const handle = requireDb("clearSessionModelProfile");
-  const result = handle
-    .prepare(
-      `DELETE FROM session_model_profile
-       WHERE channel = ? AND thread_key = ?`,
-    )
-    .run(channel, threadKey);
-  return result.changes > 0;
-};
+  profileName: string,
+  via: SessionModelVia,
+): void => saveSessionModel(channel, threadKey, via, (handle) => putSessionProfile(handle, channel, threadKey, profileName));
 
 /** 프로파일 선택은 raw보다 우선해야 하므로 두 상태를 한 트랜잭션으로 교체한다. */
 export const selectSessionModelProfile = (
   channel: ChannelName,
   threadKey: string,
   profile: string | null,
-): void => {
-  const handle = requireDb("selectSessionModelProfile");
-  handle.transaction(() => {
-    if (profile === null) clearSessionModelProfile(channel, threadKey);
-    else setSessionModelProfile(channel, threadKey, profile);
-    clearSessionModelOverride(channel, threadKey);
-  })();
-};
+  via: SessionModelVia,
+): void =>
+  saveSessionModel(channel, threadKey, via, (handle) => {
+    putSessionProfile(handle, channel, threadKey, profile);
+    handle.prepare(`DELETE FROM session_model_override WHERE channel = ? AND thread_key = ?`).run(channel, threadKey);
+  });
+
+/**
+ * 가지치기가 부모의 선택을 새 대화에 물려준다. 바깥 트랜잭션 안에서 부르고, 돌려받은 함수를 **커밋 뒤에** 불러 로그를 남긴다
+ * (롤백된 가지의 변경이 기록에 남지 않게).
+ */
+export const copySessionModelSelection = (channel: ChannelName, parentKey: string, childKey: string): (() => void) =>
+  changeSessionModel(channel, childKey, "fork", (handle) => {
+    const now = Date.now();
+    for (const [table, column] of [["session_model_profile", "profile_name"], ["session_model_override", "model_spec"]] as const) {
+      handle
+        .prepare(
+          `INSERT INTO ${table} (channel, thread_key, ${column}, updated_at)
+           SELECT channel, ?, ${column}, ? FROM ${table} WHERE channel = ? AND thread_key = ?`,
+        )
+        .run(childKey, now, channel, parentKey);
+    }
+  }).log;
 
 // ─── Context boundary watermark helpers (/reset·/clear P0, 2026-07-10) ────────
 // 리셋 시 index.ts 가 setContextBoundary(channel, threadKey, Date.now()) 호출 →

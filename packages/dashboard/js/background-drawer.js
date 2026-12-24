@@ -1523,11 +1523,13 @@
         const reqs = Number(u.requests) || 0;
         const input = Number(u.inputTokens) || 0;
         const failed = Number(u.unreportedFailedAttempts) || 0;
+        const cancelled = Number(u.unreportedCancelledAttempts) || 0; // 중지된 시도 — 사용량 미보고(실패와 따로 센다).
         const missingRequests = Number(u.unreportedRequests) || 0;
         const summary = u.summary;
         const executions = Number(summary?.executions) || 0;
         if (entry.usage && (Number(entry.usage.turns) || 0) > turns) return;
         if (entry.usage && (Number(entry.usage.unreportedFailedAttempts) || 0) > failed) return;
+        if ((Number(entry.usage?.unreportedCancelledAttempts) || 0) > cancelled) return;
         if ((Number(entry.usage?.unreportedRequests) || 0) > missingRequests) return;
         if ((Number(entry.usage?.summary?.executions) || 0) > executions) return;
         entry.usage = u;
@@ -1541,7 +1543,8 @@
         }) + (summary.unreported > 0 ? i18n("bg.usage.summaryUnknown", { n: summary.unreported }) : "")) : "";
         if (input <= 0 && executions > 0) {
           entry.usageEl.textContent = summaryText +
-            (failed > 0 ? " · " + i18n("bg.usage.failed", { n: failed }) : "");
+            (failed > 0 ? " · " + i18n("bg.usage.failed", { n: failed }) : "") +
+            (cancelled > 0 ? " · " + i18n("bg.usage.cancelled", { n: cancelled }) : "");
           entry.usageEl.title = entry.usageEl.textContent;
           entry.usageEl.style.display = "";
           return;
@@ -1551,26 +1554,43 @@
         //  사용량이 들어오면 아래 설명(head)에 «실패 시도 N회 미확인» 이 붙어 하한임을 말한다.
         if (input <= 0 || typeof usageSummary !== "function") return; // 미보고뿐 = 표시 안 함(거짓값 금지).
         const unrep = Number(u.unreportedTurns) || 0;
-        const cacheComplete = u.unreportedCacheTurns === 0 && unrep === 0 && failed === 0 && missingRequests === 0;
+        const callsUnknown = Number(u.requestsUnknownTurns) || 0; // 토큰은 받았지만 모델 호출 수를 모르는 턴(외부 실행기).
+        const cacheComplete = u.unreportedCacheTurns === 0 && unrep === 0 && failed === 0 && cancelled === 0 && missingRequests === 0;
         const s = usageSummary({
           input,
           cached: cacheComplete ? Number(u.cachedTokens) : undefined,
           output: Number(u.outputTokens) || 0,
-          iters: reqs,
+          iters: callsUnknown > 0 ? 1 : reqs, // 모르는 턴이 섞이면 «N회» 를 말하지 않는다 — 설명에 «이상» 으로 적는다.
           head:
-            i18n("bg.usage.title", { turns, requests: reqs, total: input.toLocaleString() }) +
+            (callsUnknown === 0
+              ? i18n("bg.usage.title", { turns, requests: reqs, total: input.toLocaleString() })
+              : reqs === 0
+              ? i18n("bg.usage.titleCallsUnknown", { turns, total: input.toLocaleString() })
+              : i18n("bg.usage.titleCallsAtLeast", { turns, requests: reqs, unknown: callsUnknown, total: input.toLocaleString() })) +
             (unrep > 0 ? i18n("bg.usage.unreported", { n: unrep }) : "") +
             (missingRequests > 0 ? i18n("bg.usage.requestsUnknown", { n: missingRequests }) : "") +
             (failed > 0 ? " · " + i18n("bg.usage.failed", { n: failed }) : "") +
+            (cancelled > 0 ? " · " + i18n("bg.usage.cancelled", { n: cancelled }) : "") +
             (!cacheComplete ? i18n("bg.usage.cacheUnknown") : ""),
         });
-        entry.usageEl.textContent = (executions > 0 ? i18n("bg.usage.main") : "") + s.text + (unrep > 0 || failed > 0 || missingRequests > 0 ? "+" : "") + (summaryText ? " · " + summaryText : "");
+        entry.usageEl.textContent = (executions > 0 ? i18n("bg.usage.main") : "") + s.text + (unrep > 0 || failed > 0 || cancelled > 0 || missingRequests > 0 ? "+" : "") + (summaryText ? " · " + summaryText : "");
         entry.usageEl.title = s.title + (summaryText ? " · " + summaryText : "");
         entry.usageEl.style.display = "";
       };
       // 진행 중 잡의 합계는 턴이 끝날 때마다 는다 — 그 신호(`llm.turn_done` on 잡 좌표)에
       // 서버 스냅샷을 다시 받는다(디바운스·멱등, 소유자 백필과 같은 경로).
       window.refreshJobUsageSoon = () => scheduleOwnerBackfill();
+      // 잡 좌표의 시도가 **취소로** 끝났다 — 그 잡은 이미 종료 이벤트를 냈을 수 있어(`cancelJob` 은 종료를 먼저 알린다)
+      //  진행 중 목록엔 없다. 그 잡 하나를 단건으로 다시 받아 합계만 반영한다(상태는 건드리지 않는다 · 옛 값은 `setJobUsage` 가 거른다).
+      window.refreshJobUsageOf = (tk) => {
+        const m = typeof tk === "string" ? /^(?:worker|agent):(.+)$/.exec(tk) : null;
+        if (!m || !jobCards.has(m[1])) return;
+        const jobId = m[1];
+        fetch("/api/worker-jobs?jobId=" + encodeURIComponent(jobId))
+          .then((r) => { if (!r.ok) throw new Error("http " + r.status); return r.json(); })
+          .then((d) => { if (d && d.jobId === jobId && d.usage) setJobUsage(jobCards.get(jobId), d.usage); })
+          .catch(() => { /* 미도달 — 재시도 없음. 이미 끝난 카드는 옛 합계로 남을 수 있다(스냅샷은 진행 중 잡만 주고 누락 대조도 running·interrupted 카드만 · 펼침은 사용량을 반영하지 않는다) */ });
+      };
 
       const handleWorkerEvent = (p, ts) => {
         // (아래에서 entry 를 얻은 뒤 activity 를 반영한다 — ensureJobCard 가 먼저 필요.)

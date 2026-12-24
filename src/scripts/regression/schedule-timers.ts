@@ -223,11 +223,11 @@ export const check: RegressionCheck = {
     );
     out.push(
       assert(
-        "★★타이머가 시각에 울리고 지워진다 · 지난 타이머는 24시간 안이면 **늦게 한 번**(늦게 표식) · 24시간보다 오래면 울리지 않고 지운다",
+        "★★타이머가 시각에 울리고 지워진다 · 지난 타이머는 24시간 안이면 **늦게 한 번**(늦게 표식) · 24시간보다 오래면 울리지 않고 **꺼 둔 채 남긴다**(2026-12-21 D3 — 종전엔 지웠다)",
         sn.length === 1 && (sn[0]!.triggerRun as { lateFrom?: number }).lateFrom === undefined && getSchedule(soon.id) === undefined &&
           pd.length === 1 && (pd[0]!.triggerRun as { lateFrom?: number }).lateFrom === pastDue.runAt && getSchedule(pastDue.id) === undefined &&
-          firedOf(tooOld.id).length === 0 && getSchedule(tooOld.id) === undefined,
-        JSON.stringify({ soon: sn.map((f) => f.triggerRun), soonLeft: getSchedule(soon.id) !== undefined, pastDue: pd.map((f) => f.triggerRun), tooOld: firedOf(tooOld.id).length, tooOldLeft: getSchedule(tooOld.id) !== undefined }),
+          firedOf(tooOld.id).length === 0 && getSchedule(tooOld.id)?.enabled === false,
+        JSON.stringify({ soon: sn.map((f) => f.triggerRun), soonLeft: getSchedule(soon.id) !== undefined, pastDue: pd.map((f) => f.triggerRun), tooOld: firedOf(tooOld.id).length, tooOldEnabled: getSchedule(tooOld.id)?.enabled ?? "deleted" }),
       ),
     );
 

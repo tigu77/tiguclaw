@@ -66,7 +66,6 @@ import {
   claimLimitResume,
   noteTurnLimitStop,
   releaseLimitResume,
-  resetLimitResumeArms,
   resetLimitResumeClaims,
   setLimitResumeRuntime,
   turnSessionOf,
@@ -206,7 +205,8 @@ import { reopenPromptAnswer } from "./core/prompt-answer-claims.js";
 import { readEgressChannels } from "./core/settings.js";
 import { catalogModelKeys, modelCapsFor } from "./core/llm-runtime/model-catalog.js";
 import { providerAuthAvailable } from "./core/llm-runtime/provider-availability.js";
-import { listProviderNames } from "./core/llm-runtime/provider-registry.js";
+import { listProviderNames, resolveProviderConn } from "./core/llm-runtime/provider-registry.js";
+import { isExecutorId } from "./core/llm-runtime/executor-registry.js";
 import { formatInboundLog, type InboundRoute } from "./core/inbound-log.js";
 
 // 파일 로깅 최우선 활성화 — 이후 모든 console.*(부팅·plugin·route·handler 스택)가
@@ -939,7 +939,7 @@ const handler: MessageHandler = withTurnSettle(async (msg, mark) => {
     const args = trimmed === "/model" ? "" : trimmed.slice("/model ".length).trim();
     if (await handleModelMenu(msg, args)) return;
     if (args === "reset") {
-      const had = clearSessionModelOverride(sidChannel, msg.threadKey);
+      const had = clearSessionModelOverride(sidChannel, msg.threadKey, "command");
       await replyCommand(msg,
         translate(had ? "srv.model.resetDone" : "srv.model.resetNone"),
       );
@@ -1007,6 +1007,7 @@ const handler: MessageHandler = withTurnSettle(async (msg, mark) => {
           name,
           models: byProvider.get(name) ?? [],
           authed: providerAuthAvailable(name),
+          external: isExecutorId(resolveProviderConn(name)?.adapter ?? ""),
         })),
         trimmed.slice("/providers".length),
         modelCapsFor,
@@ -1545,8 +1546,6 @@ let shuttingDown = false;
 const shutdownProgress = createShutdownProgress();
 
 const queueHandler: MessageHandler = (msg) => {
-  // 사람이 쓴 메시지 — 한도 자동 재개 횟수를 처음부터(2026-10-23 §3.4). 표가 비면 PK 조회 한 번.
-  if (msg.synthetic !== true) resetLimitResumeArms(turnSessionOf(msg));
   // 사람의 일반 메시지 — 그 대화의 미전달 완료 보고를 **이 메시지가 온 곳으로** 다시 보낸다(2026-10-31 §5-4). 선점은 동기, 발송은 기다리지 않는다.
   if (steerable(msg)) void recoverUndeliveredNotices(msg);
   // 아웃오브밴드 /restart — enqueueThreadTurn 직렬 큐를 건너뛰고 즉시 재시작.
@@ -1755,9 +1754,10 @@ const queueHandler: MessageHandler = (msg) => {
     run: (m) => {
       // ★재개 턴이 **실제로 시작됐다** — 차례의 `beforeTurn` 이 통과한 바로 다음(한도 자동 이어가기 §3.4 «울렸다» 의 정의).
       //  끝나면(무엇으로 끝나든) 그 턴이 맡은 세대를 내려놓는다 — 안 그러면 끝난 항목이 재시작 때 대기로 돌아온다.
+      //  넘겨받기를 못 적었으면 이 차례는 돌지 않는다(fail-closed — 행은 뒤로 미뤄져 실행기가 정산 없이 다시 건다 · `claimLimitResume`).
       if (m.triggerRun?.kind === "schedule") {
         const run = { id: m.triggerRun.id, session: turnSessionOf(m) };
-        claimLimitResume(run.id, run.session);
+        if (!claimLimitResume(run.id, run.session)) return Promise.resolve();
         return handler(m).finally(() => releaseLimitResume(run.id, run.session));
       }
       return handler(m);

@@ -13,6 +13,7 @@ For people who just installed tiguclaw — or are about to. For *what it is*, se
 | **Claude subscription** ⚠️ | Use your Claude Pro/Max plan — onboarding **mints the token for you** (`npm run claude-auth`; you just log in). No API key, no per-token billing. **Terms caveat — see [below](#before-you-use-a-subscription-token).** |
 | **OpenAI API key** | platform.openai.com — pay-as-you-go. |
 | **codex (ChatGPT subscription)** ⚠️ | After install, run `npm run codex-auth` to log in. **Terms caveat — see [below](#before-you-use-a-subscription-token).** |
+| **Gemini (Google Antigravity subscription)** ⚠️ | Choose `later` in the wizard, then connect under **Plugins → antigravity** in the dashboard. It installs what it needs and adds the model; you only sign in to Google ([below](#gemini-google-antigravity-subscription)). |
 | **Anything OpenAI-compatible** | OpenRouter, Groq, Together, vLLM, your own endpoint — add it in `settings.json`, no code. See below. |
 
 #### Adding an OpenAI-compatible provider
@@ -50,7 +51,7 @@ you why.
 Notes: the key lives in your environment, never in the file (`apiKeyEnv` is the variable
 *name*). Built-in provider names can't be redefined — writing `anthropic` here is ignored,
 so a stray config can't quietly reroute a trusted name somewhere else. An `adapter` other
-than `openai`, `claude`, or `codex-oauth` is rejected rather than half-working.
+than `openai`, `claude`, `codex-oauth`, or `plugin:<name>` is rejected rather than half-working.
 
 ### Getting your keys & tokens
 
@@ -109,6 +110,46 @@ You can also mint it from the dashboard with the **Get subscription token** butt
    ```
    Now you can use it as `ollama:qwen2.5:7b`.
 
+#### Gemini (Google Antigravity subscription)
+
+*No key to paste* · In the dashboard, open **Plugins → antigravity** and press **Install and connect** (or **Connect** if you already have it). The only thing left for you is signing in to Google.
+
+1. If Google's official Antigravity CLI (`agy`, about 110 MB) isn't there, tiguclaw downloads it from Google and installs it. No administrator rights needed. If you already have it, yours is used; if it's older than 1.6.2, you're asked before it's updated.
+2. Sign in with your Google account in the browser. `agy` keeps the sign-in, and tiguclaw never reads it. If you press the button on the computer that runs tiguclaw, a browser opens and the rest happens by itself once you sign in. On a phone or another computer, sign in on the new tab and paste the code Google shows you into the box on the screen. A code only works with the page opened for that attempt.
+3. When it's done, `gemini` appears in your model list. Your default model stays as it was; Gemini becomes the default only if nothing else is connected. If you never made a profile, the models you were already using show up in the list as `auto`.
+
+The same screen shows how much quota is left and lets you disconnect. Disconnecting leaves `agy` installed and signed in. In the setup wizard, choose **later** and it will point you to this screen.
+
+<details><summary>Do it from a terminal instead</summary>
+
+1. Install the [Antigravity CLI](https://antigravity.google/docs/cli/getting-started) and run `agy login`, **as the same computer user that runs tiguclaw**.
+2. Press **Connect** in the dashboard, or add this to `<home>/settings.json`:
+   ```json
+   {
+     "models": {
+       "providers": { "gemini": { "adapter": "plugin:antigravity" } },
+       "profiles": { "gemini": { "pool": ["gemini:gemini-4-neon"] } }
+     }
+   }
+   ```
+   Once you write a profile yourself, only the profiles you wrote are used, not the default that was picked automatically.
+
+</details>
+
+Good to know:
+- **Works:** chat, reading and writing files, shell, web search, subagents and managers, follow-up messages mid-turn, summaries, hooks (except on web search). **Doesn't:** blocking or observing web search with hooks, fast mode, the gateway and restricted endpoints, `/compact`. `agy` doesn't report how many model calls it made, so that count shows as unknown.
+- **Your `agy` settings are not changed.** Whether it may use credits is also whatever you set in `agy`.
+- **Asking before tools run:** only when tiguclaw runs `agy`, it adds a hook that makes `agy` ask first, so file reads and writes go through tiguclaw's blocking rules and hooks. Using `agy` yourself is unaffected. If tiguclaw can't confirm the hook is loaded, it doesn't start.
+- **If that hook breaks:** when the hook itself fails to run (a timeout or a crash, for example), `agy` doesn't block the call; it goes ahead under the approval mode you set in `agy`. A write in your working folder, for example, could then finish without passing tiguclaw's blocking rules. tiguclaw stops the turn only after it sees that the tool finished, and can't undo files that already changed. If several tools were running at once, more than one could get through. We infer this from the failure rules in the [official docs](https://antigravity.google/docs/hooks); we have never seen it happen.
+- If the connection breaks after tiguclaw has handed over your request, it isn't rerun on another model, so nothing is done twice.
+- **Follow-ups:** within a conversation, tiguclaw continues the `agy` conversation instead of resending what came before. It starts a new one from tiguclaw's own record if the model, instructions, or memory changed, another model answered in between, you were away for more than 45 minutes, or the conversation grew a lot. Either way, it remembers what was said.
+- If a new one has to start while a long conversation is still being summarized, you may wait more than a minute. Unless you set a reasoning level, `agy` uses its default (high).
+- If you have global hooks in `~/.gemini/config/hooks.json`, they also run in the `agy` that tiguclaw starts.
+- **Data:** your conversation goes to Google, which may use it to improve its products; you can turn that off in Antigravity's settings (Enable Telemetry). `agy` also keeps conversations in its own folder.
+- **Terms:** Google allows wrapping `agy` in another interface or calling it as a subagent. It prohibits using it as a bare model backend for other programs, and sharing it between people ([terms](https://antigravity.google/terms) · [FAQ](https://antigravity.google/docs/faq/), checked 2026-12-23). Google doesn't say which side short tool-free calls, such as classification and summaries, fall on. If it becomes a problem, your Antigravity access could be suspended. This is also why the gateway and restricted endpoints refuse this model.
+- On a **Mac**, the user account needs a login keychain; without one, `agy` isn't started. We haven't tested **Windows** or **Linux** yet.
+- **Not confirmed yet:** completing a Google sign-in from a phone or another computer by pasting the code (we did confirm that the sign-in button and code box appear, and that a wrong code is rejected with a reason; signing in on the Mac that runs tiguclaw works all the way through), and whether extra charges are really blocked after your quota runs out when credits are turned off in `agy`.
+
 ### Before you use a subscription token
 
 ⚠️ **Using a token obtained from a subscription (Claude Pro/Max, ChatGPT Plus/Pro) inside a
@@ -132,6 +173,7 @@ If the terms are a concern, **Ollama (local, free)** and **API keys (pay-as-you-
 ### Day to day
 
 - **Control it from anywhere** — `onboard` runs `npm link` for you, so `tiguclaw status | restart | stop | start | update | logs | doctor | uninstall` work from any folder, like a real app. **`update` doubles as the repair command** — see [Updating](#updating). *(Inside the repo, `npm run daemon:*` works too.)*
+- **If the installer downloaded a private Node for you**, a new terminal has no `tiguclaw` or `npm` command. Run this from the install folder instead (swap `daemon:update` for `daemon:status`, `doctor` and so on) — macOS/Linux: `PATH="$PWD/.node/bin:$PATH" npm run daemon:update` · Windows PowerShell: `$env:Path = "$PWD\.node;$env:Path"; npm.cmd run daemon:update`
 - **Manage the service** (same commands on macOS / Linux / Windows): `npm run daemon:status | daemon:restart | daemon:stop | daemon:start | daemon:logs`.
 - **Pause vs remove** — `daemon:stop` stops the process but keeps it registered (it still auto-starts at next login); `daemon:start` resumes it. `daemon:uninstall` removes the registration entirely.
 - **Windows: stop or update fails with «Access is denied»** — the scheduled task was installed from an administrator terminal, so only administrators can change it. `tiguclaw repair` gives your account rights on that task and changes nothing else. If a normal terminal is refused, run it once from an administrator PowerShell; after that a normal terminal manages it.
@@ -167,7 +209,7 @@ Prefer the terminal? Run **`tiguclaw update`** — it does the same thing (stop 
 
 ### Reinstalling & runtime mode
 
-**Reinstall / repair** — just re-run `npm run onboard` (or `npm run daemon:install`); it overwrites the service registration in place. Handy after moving the repo folder or if the service ever gets into a bad state — it's safe and leaves your data untouched.
+**Reinstall / repair** — just re-run `npm run onboard` (or `npm run daemon:install`); it overwrites the service registration in place. Handy after moving the repo folder or if the service ever gets into a bad state — it's safe and leaves your data untouched. On macOS it stops without changing the registration if it can't confirm that it belongs to this install, and shows how to continue.
 
 **Runtime mode** — `npm run onboard` installs the **compiled build** by default: it compiles to `dist/` for you and runs `node dist/src/index.js` — fast startup, no on-the-fly transpile. Nothing extra to do.
 
@@ -184,7 +226,8 @@ The mode is pinned when you install, so it never changes on its own — updates 
 You can keep a test assistant next to your everyday one. As long as each instance has its own **repo
 folder, home, ports, service name and bot**, restarting or updating (`/update`) one leaves the other
 running. Use `onboard` for the first install only and follow the steps below for the second —
-`onboard` and `npm run daemon:install` don't take a home, so they overwrite the first instance's service registration.
+`onboard` and `npm run daemon:install` don't take a home, so they target the first instance's service registration.
+macOS stops there without changing it; Linux and Windows have no such check.
 
 1. **Clone and build a separate copy.** If two instances share a folder, updating one changes the other's code.
    ```bash

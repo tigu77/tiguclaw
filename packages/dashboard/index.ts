@@ -31,6 +31,7 @@
  *  - GET  /api/chat-history → bridge GET /chat-history  (JSON pass, 대화 이력 복원; threadKey qs 통과)
  *  - GET  /api/chat-search → bridge GET /chat-search    (JSON pass, 전 세션 가로질러 채팅 검색)
  *  - GET  /api/all-activity → bridge GET /all-activity  (JSON pass, 전체활동 크로스세션 타임라인)
+ *  - GET  /api/session-model → bridge GET /session-model (JSON pass, 이 대화의 모델 선택 + 고를 수 있는 목록)
  *  - GET  /api/sessions  → bridge GET  /sessions        (JSON pass, 멀티세션 탭 목록+프리뷰)
  *  - GET  /api/projects  → bridge GET  /projects        (JSON pass, 프로젝트 목록)
  *  - GET  /api/projects/detail → bridge GET /projects/detail (JSON pass, 프로젝트 상세)
@@ -44,7 +45,9 @@
  *  - POST /api/restart   → bridge POST /restart         (admin, 데몬 재시작)
  *  - POST /api/cancel-queued → bridge POST /cancel-queued (admin, 대기 중 메시지 취소)
  *  - POST /api/cancel-worker → bridge POST /cancel-worker (write, 진행 중 백그라운드 매니저 취소)
- *  - GET  /api/file-view → bridge GET  /file-view       (JSON pass, Edit 카드 «지금 파일에서 보기»)
+ *  - GET  /api/file-view → bridge GET  /file-view       (JSON pass, Edit 카드 «지금 파일에서 보기» · 파일 보기 창)
+ *  - GET  /api/file-target → bridge GET /file-target    (JSON pass, 파일 메뉴의 보내기 직전 확인)
+ *  - GET  /api/file-download → bridge GET /file-download (byte pass, 파일 메뉴의 «다운로드»)
  *  - GET  /api/timers    → bridge GET  /timers          (JSON pass, 한 번 타이머 — 백그라운드 패널)
  *  - POST /api/cancel-timer → bridge POST /cancel-timer (write, 타이머 멈추기)
  *  - GET  /api/shells    → bridge GET  /shells          (JSON pass, 백그라운드 셸 관측 레인 시드)
@@ -68,6 +71,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   isAllowedHost,
+  isLoopbackHostname,
   parseAllowedHosts,
   rebindRejectionMessage,
 } from "../../src/core/net/host-guard.js";
@@ -112,7 +116,7 @@ try {
 // 못 재면 빈 값이고, 화면은 종전대로 버전만 비교한다(회귀 0).
 try {
   assetFingerprint = assetFingerprintOf(
-    ["index.html", "app.css", ...[...jsWhitelist].sort().map((n) => `js/${n}`)].map((f) =>
+    ["index.html", "file.html", "app.css", ...[...jsWhitelist].sort().map((n) => `js/${n}`)].map((f) =>
       fsSync.readFileSync(path.join(__dirname, f)),
     ),
   );
@@ -121,6 +125,7 @@ try {
 }
 
 import { describeFetchFailure, bridgeFailureLog } from "./bridge-error.js";
+import { isSameComputer } from "./same-computer.js";
 
 const BRIDGE_PORT = parseInt(process.env.HTTP_BRIDGE_PORT?.trim() || "17011", 10);
 // ★**브리지와 같은 기본값이어야 한다** (2026-09-18, 회사돌쇠 조사). 종전엔 여기만
@@ -149,6 +154,16 @@ if (BRIDGE_TOKEN === undefined || BRIDGE_TOKEN.trim().length === 0) {
 }
 
 const TOKEN: string = BRIDGE_TOKEN.trim();
+
+/** 이 요청을 보낸 기기가 티구클로가 도는 컴퓨터인가 — 화면(메뉴·누르기)·`/api/file-launch` 의 거절·플러그인 로그인이 **이 함수 하나**를 쓴다. 브리지가 다른 컴퓨터면 아니다. */
+const fromSameComputer = (req: http.IncomingMessage): boolean =>
+  isLoopbackHostname(BRIDGE_HOST) &&
+  isSameComputer({
+    remoteAddress: req.socket.remoteAddress,
+    localAddress: req.socket.localAddress,
+    host: req.headers.host,
+    headerNames: Object.keys(req.headers),
+  });
 
 const bridgeUrl = (p: string): string =>
   `http://${BRIDGE_HOST}:${BRIDGE_PORT}${p}`;
@@ -214,21 +229,25 @@ const proxyJson = async (
  *  **대시보드 오리진에서 통째로 빠졌다.** 브라우저가 실제로 받는 건 이 응답이라, 첨부 파일을
  *  `<script src=/api/attachments/..>` 로 부르면 같은 오리진 스크립트로 실행됐다(실측).
  *  판정(어떤 파일을 막나)은 브리지가 한다 — 여기는 고르지 않고 **있는 것을 옮기기만** 한다.
- * ★응답 헤더 전체를 넘기지 않는 이유: 길이·인코딩은 `fetch` 가 이미 풀었고, 모르는 헤더를
- *  가장자리에서 열어 주는 것보다 이름을 아는 안전 헤더만 옮기는 쪽이 넓어지지 않는다.
+ * ★응답 헤더 전체를 넘기지 않는 이유: 모르는 헤더를 가장자리에서 열어 주는 것보다 이름을 아는
+ *  헤더만 옮기는 쪽이 넓어지지 않는다. 길이(`Content-Length`)는 아래에서 조건을 보고 따로 옮긴다.
  */
 const RAW_SAFETY_HEADERS = [
   "x-content-type-options",
   "content-security-policy",
   "content-disposition",
+  // 영상·음악의 구간 요청(`/file-open`) — 브리지가 답했을 때만 있다.
+  "accept-ranges",
+  "content-range",
 ] as const;
 const proxyRaw = async (
   res: http.ServerResponse,
   bridgePath: string,
+  extraHeaders: Record<string, string> = {},
 ): Promise<void> => {
   try {
     const r = await fetch(bridgeUrl(bridgePath), {
-      headers: { Authorization: `Bearer ${TOKEN}` },
+      headers: { ...extraHeaders, Authorization: `Bearer ${TOKEN}` },
     });
     const headers: Record<string, string> = {
       "Content-Type": r.headers.get("content-type") ?? "application/octet-stream",
@@ -238,6 +257,10 @@ const proxyRaw = async (
       const v = r.headers.get(h);
       if (v !== null) headers[h] = v;
     }
+    // 전체 크기 — 브라우저가 받기 진행률을 보인다(2026-12-23). 압축된 응답은 `fetch` 가 풀어 내보내는 바이트와 길이가
+    //  다르므로 옮기지 않는다. 상류가 덜 보내고 끊기면 아래 catch 가 연결을 끊어 «다 받음» 이 되지 않는다.
+    const length = r.headers.get("content-length");
+    if (length !== null && !r.headers.has("content-encoding")) headers["Content-Length"] = length;
     res.writeHead(r.status, headers);
     if (r.body === null) {
       res.end();
@@ -492,10 +515,11 @@ const server = http.createServer((req, res) => {
     }
 
     // 정적 HTML.
-    if ((pathname === "/" || pathname === "/index.html") && method === "GET") {
+    // `/file.html` = 파일 하나를 보는 새 탭(2026-12-24) — 같은 주입(언어·테마·아이콘)을 받는다.
+    if ((pathname === "/" || pathname === "/index.html" || pathname === "/file.html") && method === "GET") {
       try {
         const html = await fs.readFile(
-          path.join(__dirname, "index.html"),
+          path.join(__dirname, pathname === "/file.html" ? "file.html" : "index.html"),
           "utf8",
         );
         // ★아이콘 캐시 깨기 — **파일 내용 해시**로 (2026-08-27).
@@ -558,6 +582,12 @@ const server = http.createServer((req, res) => {
         } catch {
           /* 링크 없이 뜬다 */
         }
+
+        // 보고 있는 기기(2026-12-24) — 파일 메뉴와 누르기가 읽는다. 서버도 `/api/file-launch` 에서 같은 함수로 다시 본다.
+        withHash = withHash.replace(
+          /<script id="tigu-viewer">[\s\S]*?<\/script>/,
+          () => `<script id="tigu-viewer">window.__TIGU_VIEWER__ = ${JSON.stringify({ sameComputer: fromSameComputer(req), platform: process.platform })};</script>`,
+        );
 
         // ★테마 상태 주입 — 실패해도 화면은 뜬다(기본 자리표시자가 남는다).
         let withMode = withHash;
@@ -983,6 +1013,11 @@ const server = http.createServer((req, res) => {
       await proxyJson(res, `/session-context${url.search}`);
       return;
     }
+    // 이 대화의 모델 선택(컴포저 드롭다운) — 쿼리(`threadKey`)를 통째로 넘긴다.
+    if (pathname === "/api/session-model" && method === "GET") {
+      await proxyJson(res, `/session-model${url.search}`);
+      return;
+    }
     // 실행 중 백그라운드 잡 하이드레이션(대시보드 부팅 시 라벨 복원 — worker.started SSE 놓친 경우).
     if (pathname === "/api/worker-jobs" && method === "GET") {
       // ★쿼리를 **통째로** 넘긴다 — `?jobId=` 단건 갈래(카드 펼침 시 지시문 원문)가 이 프록시를
@@ -1188,6 +1223,14 @@ const server = http.createServer((req, res) => {
         headers: { "Content-Type": "application/json" },
         body,
       });
+      return;
+    }
+    if (pathname === "/api/auth-setup" && (method === "GET" || method === "POST")) {
+      if (method === "GET") { await proxyJson(res, "/auth-setup" + url.search); return; }
+      // 로그인 방식은 보고 있는 기기에 달렸다 — 화면의 말이 아니라 여기서 판정해 싣는다(파일 메뉴와 같은 함수).
+      let body = await readBody(req);
+      try { body = JSON.stringify({ ...(JSON.parse(body) as Record<string, unknown>), sameComputer: fromSameComputer(req) }); } catch { /* JSON 이 아니면 브리지가 거절한다 */ }
+      await proxyJson(res, "/auth-setup", { method: "POST", headers: { "Content-Type": "application/json" }, body });
       return;
     }
     if (pathname === "/api/set-module-enabled" && method === "POST") {
@@ -1400,9 +1443,37 @@ const server = http.createServer((req, res) => {
       });
       return;
     }
-    // Edit·Write 카드의 «지금 파일에서 보기»(2026-10-21) — 쿼리(path)를 통째로 넘긴다.
+    // Edit·Write 카드의 «지금 파일에서 보기»(2026-10-21)·파일 보기 창 — 쿼리(path·rel)를 통째로 넘긴다.
     if (pathname === "/api/file-view" && method === "GET") {
       await proxyJson(res, `/file-view${url.search}`);
+      return;
+    }
+    // 파일 메뉴의 보내기 직전 확인(2026-12-22) — 진짜 경로·이름만 온다.
+    if (pathname === "/api/file-target" && method === "GET") {
+      await proxyJson(res, `/file-target${url.search}`);
+      return;
+    }
+    // 새 탭에서 바로 보는 PDF·이미지·영상·음악(2026-12-24) — 형식과 차단 헤더는 브리지가 정한다. 영상·음악은 구간 요청을 넘긴다.
+    if (pathname === "/api/file-open" && method === "GET") {
+      const range = req.headers.range;
+      await proxyRaw(res, `/file-open${url.search}`, range === undefined ? {} : { Range: range });
+      return;
+    }
+    // 기본 앱으로 열기·폴더에서 보기(2026-12-24) — 창은 티구클로가 도는 컴퓨터에 뜨므로 **그 컴퓨터에서 보고 있을 때만**.
+    if (pathname === "/api/file-launch" && method === "POST") {
+      const body = await readBody(req);
+      if (!fromSameComputer(req)) {
+        const { translate } = await import("../../src/core/i18n.js");
+        res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ error: translate("srv.fileLaunch.otherDevice") }));
+        return;
+      }
+      await proxyJson(res, "/file-launch", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+      return;
+    }
+    // 파일 메뉴의 «다운로드»(2026-12-23) — 첨부와 같은 바이트 파이프(차단 헤더도 같이 옮긴다).
+    if (pathname === "/api/file-download" && method === "GET") {
+      await proxyRaw(res, `/file-download${url.search}`);
       return;
     }
     // 한 번 타이머(2026-10-20) — 백그라운드 패널이 건 대화 쪽에 보여 주고 멈춘다. /api/worker-jobs·/api/cancel-worker 동형.

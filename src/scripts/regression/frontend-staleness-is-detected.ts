@@ -69,7 +69,7 @@ export const check: RegressionCheck = {
       ),
       assert(
         "★지문은 **매니페스트에 실린 js 전부 + html + css** 를 잰다(한 파일만 재면 나머지 변경을 놓친다)",
-        /"index\.html", "app\.css", \.\.\.\[\.\.\.jsWhitelist\]/.test(dash),
+        /"index\.html", "file\.html", "app\.css", \.\.\.\[\.\.\.jsWhitelist\]/.test(dash),
         (dash.match(/assetFingerprintOf\(\s*\[[^\]]*\]/) ?? ["★못 찾음"])[0]
           .replace(/\s+/g, " ")
           .slice(0, 90),

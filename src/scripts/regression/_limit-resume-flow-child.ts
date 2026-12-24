@@ -77,7 +77,7 @@ wj.__setMainHandlerForTest(async (m) => {
   const skip = m.beforeTurn?.() ?? null;
   if (skip !== null) return;
   const runId = m.triggerRun?.kind === "schedule" ? m.triggerRun.id : undefined;
-  if (runId !== undefined) lr.claimLimitResume(runId, lr.turnSessionOf(m));
+  if (runId !== undefined && !lr.claimLimitResume(runId, lr.turnSessionOf(m))) return; // index.ts 와 같다 — 못 적으면 돌지 않는다
   try { await turnBody(m); } finally {
     if (runId !== undefined) lr.releaseLimitResume(runId, lr.turnSessionOf(m));
     const ar = afterRelease;
@@ -140,14 +140,14 @@ const mainNote = lr.noteTurnLimitStop(limitErr(t0 + 600_000, "'send_file' had al
 const mainText = lr.withResumeNote("⚠️ 한도", mainNote);
 const sid = mainNote?.kind === "armed" ? mainNote.scheduleId : -1;
 out.main = { note: mainNote ?? null, wakeRel: mainNote?.kind === "armed" ? Math.round((mainNote.wakeAt - t0) / 1000) : null, text: mainText, hasDelete: mainText.includes(`/schedule delete ${sid}`), oneMessage: mainText.startsWith("⚠️ 한도\n") };
-// R3 — 같은 세션 작업 둘이 더 늦은/이른 해제로 → 한 행·항목 셋·runAt = 가장 늦은 wakeAt
+// R3 — 같은 세션 작업 둘이 **묶음 폭(2분) 안의** 더 늦은/이른 해제로 → 한 행·한 묶음·항목 셋·runAt = 묶음의 가장 늦은 wakeAt(2026-12-21 #67 — 폭 밖은 `limit-resume-mixed-times`)
 const jB = job("작업B", S, "high");
-const jBText = await failJob(jB, t0 + 1_200_000);
+const jBText = await failJob(jB, t0 + 660_000);
 const jC = job("작업C", S, "low");
-await failJob(jC, t0 + 300_000);
+await failJob(jC, t0 + 630_000);
 const sRow = getSchedule(sid);
 out.merge = {
-  timers: timersOf(S).length, items: getLimitResume(S)?.items.length ?? 0, arms: getLimitResume(S)?.arms ?? 0,
+  timers: timersOf(S).length, items: getLimitResume(S)?.items.length ?? 0,
   runAtRel: sRow?.runAt == null ? null : Math.round((sRow.runAt - t0) / 1000),
   jobText: jBText, jobHasDelete: jBText.includes(`/schedule delete ${sid}`),
   jobNoRetryAsk: !jBText.includes("그 뒤 다시 시켜주세요") && !jBText.includes("알려주시면"),
@@ -160,7 +160,7 @@ out.otherSession = { timersS2: timersOf(S2).length, timersS: timersOf(S).length 
 // 합류(wait_for_worker)가 선점한 실패 — 통지 대신 합류 결과가 같은 칸을 읽는다
 const jJ = job("합류작업", S);
 const jClaim = wj.claimJobJoin(jJ, S); // 소환자(이 세션)의 대기 — 권리는 직속 소환자에게만(2026-10-23)
-const joinedSent = await failJob(jJ, t0 + 60_000);
+const joinedSent = await failJob(jJ, t0 + 640_000); // 같은 묶음 폭 안
 wj.releaseJobJoin(jClaim, { handedOff: true }); // 합류가 결과를 받아 갔다
 out.join = { rawSent: joinedSent, line: wj.jobLimitResumeLine(wj.getJob(jJ)!), items: getLimitResume(S)?.items.length ?? 0 };
 // 하위 작업(소환자 = 돌고 있는 매니저) · 취소된 작업 — 항목 아님
@@ -172,7 +172,7 @@ wj.markCancelled(cj, "사용자 취소");
 await wj.onWorkerComplete(cj, wj.failureOutcome(limitErr(t0 + 60_000)));
 out.notItems = { items: getLimitResume(S)?.items.length ?? 0, childNote: wj.getJob(child)?.limitResume ?? null, cancelledNote: wj.getJob(cj)?.limitResume ?? null };
 
-// R5 — 울림: 그 세션에 합성 턴 1 · 글에 항목(작업 label·jobId·프로파일, 메인 원문, 부분 실행 사유) · 끝나면 지움
+// R5 — 울림: 그 세션에 합성 턴 1(같은 묶음 넷 = 한 차례) · 글에 항목(작업 label·jobId·프로파일, 메인 원문, 부분 실행 사유) · 끝나면 지움
 fireNow(sid);
 await until(() => turns.length >= 1 && getSchedule(sid) === undefined);
 const wake = turns[0];
@@ -187,7 +187,6 @@ out.wake = {
 // R3′ⓐ — 울린 발화가 차례 직전, 더 늦게 풀리는 실패가 합쳐진다 → 옛 차례로 안 돌고(rescheduled) 새 시각에 합친 목록으로 한 번
 {
   const turnsBefore = turns.length;
-  lr.resetLimitResumeArms(S);
   const n1 = lr.noteTurnLimitStop(limitErr(Date.now()), msgOf(S, "합침 앞 항목"));
   const id = n1?.kind === "armed" ? n1.scheduleId : -1;
   let firedAt = 0;
@@ -209,45 +208,43 @@ out.wake = {
   out.queuedMerge = { ranEarly, items, mergedAhead: mergedRunAt - firedAt > 60_000, finalTurns: turns.length - turnsBefore, both: (last?.text ?? "").includes("합침 앞 항목") && (last?.text ?? "").includes("늦은작업"), gone: getSchedule(id) === undefined };
 }
 
-// R6 — 재개 턴 자신이 한도 → 같은 행 제자리 다시 걸기 · 정산 0 · 상한 3 뒤 걸지 않고 capped + 행 삭제 · 사람 메시지면 다시 3번
+// R6 — 재개 턴 자신이 한도 → 같은 행 제자리 다시 걸기 · 정산 0 · ★횟수 제한 없음(#67 R24 — 정태님 «3회 제한은 없애고»): 사람 메시지 없이 같은 일이
+//  다섯 번 연속 다시 한도여도 매번 새 신호의 다음 유효 시각으로 다시 건다(⑤ 이미 지난 시각 신호 = 지금 → 실패 시점 + 여유 2분 · 즉시 다시 울리지 않는다).
+//  그 뒤 성공 차례가 그 일을 전달하고 행이 지워진다. 울림마다 차례는 정확히 하나(③ 같은 예약은 한 번만).
 {
-  lr.resetLimitResumeArms(S);
-  const n = lr.noteTurnLimitStop(limitErr(Date.now()), msgOf(S, "상한 시험 원문"));
+  const n = lr.noteTurnLimitStop(limitErr(Date.now()), msgOf(S, "반복 시험 원문"));
   const id = n?.kind === "armed" ? n.scheduleId : -1;
   const errBefore = errors.length;
-  const trace: Array<{ arms: number; runAtAhead: boolean; enabled: boolean; lastStatus: string | null; items: string[] }> = [];
-  // 처음 건 것이 1회 — 재개 턴 1·2 의 실패는 제자리 다시 걸기(2·3), 재개 턴 3 의 실패가 상한(자동 재개 = 3번).
-  for (let k = 0; k < 2; k += 1) {
+  const turnsStart = turns.length;
+  const trace: Array<{ turns: number; armed: boolean; gapSec: number; enabled: boolean; lastStatus: string | null; items: string[] }> = [];
+  for (let k = 0; k < 5; k += 1) {
     const turnsBefore = turns.length;
-    plans.push({ kind: "limit", resumeAt: () => Date.now() });
+    const failBefore = failTexts.length;
+    plans.push({ kind: "limit", resumeAt: () => Date.now() - 60 * 60_000 }); // 이미 지난(낡은) 해제 시각
     fireNow(id);
-    await until(() => turns.length > turnsBefore && failTexts.length > 0 && (getSchedule(id)?.runAt ?? 0) > Date.now() + 60_000, 3000);
+    await until(() => turns.length > turnsBefore && failTexts.length > failBefore && (getSchedule(id)?.runAt ?? 0) > Date.now() + 60_000, 3000);
+    const failedAt = Date.now();
     await sleep(80);
     const r = getSchedule(id);
-    trace.push({ arms: getLimitResume(S)?.arms ?? -1, runAtAhead: (r?.runAt ?? 0) > Date.now() + 60_000, enabled: r?.enabled ?? false, lastStatus: r?.lastStatus ?? null, items: getLimitResume(S)?.items.map((i) => i.text ?? i.label ?? "") ?? [] });
+    trace.push({
+      turns: turns.length - turnsBefore, armed: (failTexts[failTexts.length - 1] ?? "").includes(`/schedule delete ${id}`),
+      gapSec: Math.round(((r?.runAt ?? 0) - failedAt) / 1000), enabled: r?.enabled ?? false, lastStatus: r?.lastStatus ?? null,
+      items: getLimitResume(S)?.items.map((i) => i.text ?? i.label ?? "") ?? [],
+    });
   }
-  // 세 번째 재개 턴의 실패 — 상한
-  const turnsBefore = turns.length;
-  plans.push({ kind: "limit", resumeAt: () => Date.now() });
+  // 여섯 번째 차례 — 성공해 전달하고 끝난다
+  const lastBefore = turns.length;
   fireNow(id);
-  await until(() => turns.length > turnsBefore && getSchedule(id) === undefined, 3000);
+  await until(() => turns.length > lastBefore && getSchedule(id) === undefined, 3000);
   await sleep(150);
-  const cappedText = failTexts[failTexts.length - 1] ?? "";
-  out.cap = {
-    sameRow: trace.every((t) => t.runAtAhead && t.enabled), arms: trace.map((t) => t.arms), lastStatus: trace.map((t) => t.lastStatus),
-    itemsKept: trace.every((t) => JSON.stringify(t.items) === JSON.stringify(["상한 시험 원문"])),
-    cappedLine: cappedText.includes(translate("srv.limitResume.capped", { n: 3 })), rowGone: getSchedule(id) === undefined, schedulerErrors: errors.length - errBefore,
+  out.repeat = {
+    trace, delivered: turns.length - turnsStart, lastHasItem: (turns[turns.length - 1]?.text ?? "").includes("반복 시험 원문"),
+    rowGone: getSchedule(id) === undefined, timers: timersOf(S).length, schedulerErrors: errors.length - errBefore,
   };
-  // 사람 메시지 → 다시 건다
-  lr.resetLimitResumeArms(S);
-  const again = lr.noteTurnLimitStop(limitErr(Date.now()), msgOf(S, "사람이 돌아왔다"));
-  out.capReset = { kind: again?.kind ?? null, arms: getLimitResume(S)?.arms ?? -1 };
-  if (again?.kind === "armed") lr.cancelLimitResume(S);
 }
 
-// 보존 — 재개 턴 도중 재시작(넘겨받은 뒤 끊김) → 부팅 뒤 다시 울기 전 다른 실패 → 항목 둘 다
+// 보존 — 재개 턴 도중 재시작(넘겨받은 뒤 끊김) → 부팅 뒤 다시 울기 전 다른 실패 → 그 실패는 같은 행에 · 넘겨받았던 항목은 되돌리지 않는다(실행 여부 불명 — R20)
 {
-  lr.resetLimitResumeArms(S);
   const n = lr.noteTurnLimitStop(limitErr(Date.now()), msgOf(S, "재시작 전 항목"));
   const id = n?.kind === "armed" ? n.scheduleId : -1;
   lr.claimLimitResume(id, S); // 재개 턴이 시작했다 — 그리고 데몬이 죽었다
@@ -262,19 +259,16 @@ out.wake = {
   out.stop = { cancelled: c1 !== undefined, again: c2 ?? null, rowGone: getSchedule(id) === undefined, s2Kept: timersOf(S2).length === s2Before && s2Before === 1, line: translate("srv.limitResume.cancelledByStop", { when: "X" }) };
 }
 
-// GPT R1 ② — 재개 턴 A 가 도는 사이 작업 B 가 한도로 실패(같은 행을 다시 건다) → 그 뒤 A 자신도 한도 → A 의 목록이 대기로 돌아오고, 시각은 늦은 쪽, 횟수는 두 번 안 센다
+// GPT R1 ② — 재개 턴 A 가 도는 사이 작업 B 가 한도로 실패(같은 행을 다시 건다) → 그 뒤 A 자신도 한도 → A 의 목록이 대기로 돌아오고, 행 시각은 이른 쪽
 {
-  lr.resetLimitResumeArms(S);
   const n = lr.noteTurnLimitStop(limitErr(Date.now()), msgOf(S, "A항목"));
   const id = n?.kind === "armed" ? n.scheduleId : -1;
-  let midArms = -1;
   plans.push({
     kind: "limit",
     resumeAt: () => Date.now(),
     during: async () => {
       const jb = job("B작업", S);
       await wj.onWorkerComplete(jb, wj.failureOutcome(limitErr(Date.now() + 20 * 60_000)));
-      midArms = getLimitResume(S)?.arms ?? -1;
     },
   });
   const turnsBefore = turns.length;
@@ -286,7 +280,7 @@ out.wake = {
   const r = getSchedule(id);
   out.overlap = {
     items: st?.items.map((i) => i.label ?? i.text ?? "") ?? [], claimed: st?.claimed ?? null, claimedItems: st?.claimedItems.length ?? -1,
-    midArms, arms: st?.arms ?? -1, sameRow: timersOf(S).length === 1 && timersOf(S)[0] === id,
+    sameRow: timersOf(S).length === 1 && timersOf(S)[0] === id,
     runAtRel: r?.runAt == null ? null : Math.round((r.runAt - t1) / 60_000), enabled: r?.enabled ?? null,
   };
   lr.cancelLimitResume(S);
@@ -294,7 +288,6 @@ out.wake = {
 
 // GPT R2 — 재개 턴 A 가 도는 사이 B 가 한도로 실패(같은 행 다시 걸림) → A 는 **성공** → 재시작 → 대기엔 B 만(끝난 A 가 돌아오지 않는다)
 {
-  lr.resetLimitResumeArms(S);
   const n = lr.noteTurnLimitStop(limitErr(Date.now()), msgOf(S, "끝날A"));
   const id = n?.kind === "armed" ? n.scheduleId : -1;
   // A 의 재개 턴: 도중에 B 가 한도로 실패하고(같은 행을 다시 건다), A 자신은 성공한다.
@@ -314,44 +307,21 @@ out.wake = {
   lr.cancelLimitResume(S);
 }
 
-// GPT R3 — 상한에 닿은 세 번째 재개 턴이 **성공**해 내려놓은 직후·실행기 정산 전에 다른 작업이 한도 → «합침» 으로 상한을 건너뛰지 않는다(capped · 새 예약 0)
+// GPT R4 — 재개 턴이 성공해 내려놓은 직후·정산 전에 다른 작업이 한도 → 같은 행을 제자리에서 다시 건다 · 정산 뒤에도 예약 하나 · 울리면 B 를 이어 간다
+//  (R23 의 «상한 차례에서의 같은 경우» 는 R24 에서 상한과 함께 사라졌다 — 몇 번째 차례든 이 갈래다.) 그 순간의 /stop 은 대기 세대가 없어 취소를 말하지 않는다.
 {
-  lr.resetLimitResumeArms(S);
-  const n = lr.noteTurnLimitStop(limitErr(Date.now()), msgOf(S, "세번째"));
-  const id = n?.kind === "armed" ? n.scheduleId : -1;
-  // 횟수를 상한까지 올린다(같은 대화에서 두 번 더 건 셈).
-  const st0 = getLimitResume(S)!;
-  (await import("../../store/limit-resumes.js")).putLimitResume({ ...st0, arms: 3 });
-  let late: unknown = "(안 옴)";
-  let stopAfterRelease: unknown = "(안 봄)";
-  afterRelease = async () => {
-    // 내려놓은 직후의 /stop — 대기 세대가 없으니 «취소했습니다» 라고 하면 거짓이다.
-    stopAfterRelease = lr.cancelLimitResume(S) ?? null;
-    const jl = job("정산전작업", S);
-    await wj.onWorkerComplete(jl, wj.failureOutcome(limitErr(Date.now() + 60_000)));
-    late = wj.getJob(jl)?.limitResume ?? null;
-  };
-  plans.push({ kind: "ok" });
-  const turnsBefore = turns.length;
-  fireNow(id);
-  await until(() => turns.length > turnsBefore && late !== "(안 옴)" && getSchedule(id) === undefined, 3000);
-  await sleep(150);
-  out.releaseCap = { late, stopAfterRelease, rowGone: getSchedule(id) === undefined, timers: timersOf(S).length, arms: getLimitResume(S)?.arms ?? -1 };
-}
-
-// GPT R4 — 상한 **미만**의 재개 턴이 성공해 내려놓은 직후·정산 전에 다른 작업이 한도 → 같은 행을 제자리에서 다시 건다(+1) · 정산 뒤에도 예약 하나 · 울리면 B 를 이어 간다
-{
-  lr.resetLimitResumeArms(S);
   const n = lr.noteTurnLimitStop(limitErr(Date.now()), msgOf(S, "끝난A2"));
   const id = n?.kind === "armed" ? n.scheduleId : -1;
   let late: unknown = "(안 옴)";
   let mid: unknown = null;
+  let stopAfterRelease: unknown = "(안 봄)";
   afterRelease = async () => {
+    stopAfterRelease = lr.cancelLimitResume(S) ?? null;
     const jl = job("정산전B2", S);
     await wj.onWorkerComplete(jl, wj.failureOutcome(limitErr(Date.now() + 60_000)));
     late = wj.getJob(jl)?.limitResume ?? null;
     const st = getLimitResume(S);
-    mid = { arms: st?.arms ?? -1, items: st?.items.map((i) => i.label ?? i.text ?? "") ?? [], claimed: st?.claimed ?? null };
+    mid = { items: st?.items.map((i) => i.label ?? i.text ?? "") ?? [], claimed: st?.claimed ?? null };
   };
   plans.push({ kind: "ok" });
   const turnsBefore = turns.length;
@@ -363,12 +333,11 @@ out.wake = {
   fireNow(id);
   await until(() => turns.length > turns2 && getSchedule(id) === undefined, 3000);
   const next = turns[turns.length - 1]?.text ?? "";
-  out.releaseRearm = { late, mid, afterSettle, sameId: late !== null && typeof late === "object" && (late as { scheduleId?: number }).scheduleId === id, nextHasB: next.includes("정산전B2"), nextNoA: !next.includes("끝난A2"), gone: getSchedule(id) === undefined };
+  out.releaseRearm = { late, mid, stopAfterRelease, afterSettle, sameId: late !== null && typeof late === "object" && (late as { scheduleId?: number }).scheduleId === id, nextHasB: next.includes("정산전B2"), nextNoA: !next.includes("끝난A2"), gone: getSchedule(id) === undefined };
 }
 
 // GPT R1 ③ — 재개 타이머를 다른 대화로 옮겼다(`move_here`) → 옛 대화의 새 실패는 그 행에 합치지 않고 새로 건다 · 옛 대화의 /stop 은 옮긴 것을 못 지운다
 {
-  lr.resetLimitResumeArms(S);
   const n = lr.noteTurnLimitStop(limitErr(Date.now()), msgOf(S, "옮기기 전 항목"));
   const moved = n?.kind === "armed" ? n.scheduleId : -1;
   updateSchedule(moved, { originThreadKey: S2 }); // 사용자가 S2 에서 «이 대화로 옮겨 줘»
@@ -391,7 +360,6 @@ out.wake = {
 
 // GPT R1 ① — 매니저의 거두기 턴이 한도로 실패해도 재개 시각이 이어진다(그 catch 만 문자열로 줄였다)
 {
-  lr.resetLimitResumeArms(S);
   const { runWorkerJob } = await import("../../core/llm-runtime/capabilities/worker-registry.js");
   const mid = wj.registerJob({ label: "거두기매니저", task: "조사", threadKey: S, channel: "regr-lr" as never, channelUserId: "u", notifyDest: { channel: "regr-lr" as never, target: "c" }, kind: "worker" } as never);
   const kid = wj.registerJob({ label: "거두기자식", task: "부분", threadKey: `worker:${mid}`, channel: "regr-lr" as never, channelUserId: "u", kind: "agent", detached: true } as never);
@@ -424,7 +392,7 @@ out.wake = {
 }
 // en 문구도 같은 모양
 setEnabled(true, "en");
-out.en = { at: lr.resumeNoteLine({ kind: "armed", scheduleId: 42, wakeAt: Date.now() + 300_000 }), capped: lr.resumeNoteLine({ kind: "capped", arms: 3 }) };
+out.en = { at: lr.resumeNoteLine({ kind: "armed", scheduleId: 42, wakeAt: Date.now() + 300_000 }) };
 
 await plugin.stop();
 console.log(JSON.stringify(out));

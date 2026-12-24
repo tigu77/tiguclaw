@@ -260,7 +260,10 @@ export class MElement extends MNode {
   append(...ns: Array<MNode | string>): void {
     for (const n of ns) this.appendChild(typeof n === "string" ? this.ownerDocument.createTextNode(n) : n);
   }
-  prepend(n: MNode): void { this.insertBefore(n, this.childNodes[0] ?? null); }
+  prepend(...ns: Array<MNode | string>): void {
+    const first = this.childNodes[0] ?? null;
+    for (const n of ns) this.insertBefore(typeof n === "string" ? this.ownerDocument.createTextNode(n) : n, first);
+  }
   insertBefore<T extends MNode>(n: T, ref: MNode | null): T {
     // 조각은 자기 자식들을 옮겨 놓고 비워진다(브라우저와 같다).
     if (n instanceof MElement && n.tagName === "#FRAGMENT") {
@@ -585,6 +588,10 @@ export const bootDashboard = (opts: {
   clock: ReturnType<typeof makeClock>;
   i18n: (k: string, p?: any) => string;
   upTo?: string;
+  /** 매니페스트 대신 실을 파일(순서대로) — `file.html` 처럼 일부만 싣는 화면. */
+  files?: string[];
+  /** 서버가 화면에 적어 주는 보고 있는 기기(`__TIGU_VIEWER__`) — 파일을 싣기 전에 있다. */
+  viewer?: { sameComputer: boolean; platform: string };
   ids?: string[];
   /** index.html 의 `id` 전부를 (그 태그로, 평평하게) 만든다 — chat-core.js 처럼 정적 요소를 많이 잡는 파일을 실을 때. */
   allIds?: boolean;
@@ -614,6 +621,7 @@ export const bootDashboard = (opts: {
     locale: "ko",
     strings: JSON.parse(readFileSync(path.join(DASH_JS, "../../../locales/ko.json"), "utf8")),
   };
+  if (opts.viewer) window.__TIGU_VIEWER__ = opts.viewer;
   if (opts.html) {
     const box = document.createElement("div");
     box.innerHTML = opts.html.replace(/<!--[\s\S]*?-->/g, "");
@@ -640,8 +648,8 @@ export const bootDashboard = (opts: {
       v.then(undefined, (e: unknown) => opts.clock.errors.push(e instanceof Error ? e.name + ": " + e.message : String(e)));
     return v;
   };
-  const files = JSON.parse(readFileSync(path.join(DASH_JS, "_manifest.json"), "utf8")) as string[];
-  const stop = files.indexOf(opts.upTo ?? "chat-core.js");
+  const files = opts.files ?? (JSON.parse(readFileSync(path.join(DASH_JS, "_manifest.json"), "utf8")) as string[]);
+  const stop = opts.files ? -1 : files.indexOf(opts.upTo ?? "chat-core.js");
   for (const f of files.slice(0, stop < 0 ? files.length : stop)) run(dashSource(f), f);
   if (opts.stubs) run(opts.stubs, "stubs.js");
   return { document, window, ctx, run };

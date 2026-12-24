@@ -62,10 +62,12 @@ export const handleAuthProviders = async (ctx: RouteCtx): Promise<void> => {
   const providers = listAuthProviders();
   const items = providers.map((p) => ({
     provider: p.provider,
-    authenticated: p.isAuthenticated === undefined ? null : p.isAuthenticated(),
+    authenticated: p.isAuthenticated?.() ?? null,
     /** 지금 자격의 표지(비밀 아님) — 화면이 «이미 인증된 provider 의 재인증» 을 알아보고 한도를 다시 묻는다. */
     credential: credentialStampOf(p),
     login: p.login === undefined ? null : { label: p.login.label, canFinish: p.login.finish !== undefined },
+    /** 여러 단계 연결이 있나 — 상태는 `/auth-setup` 이 따로 준다(로그인 주소가 실려 등급이 다르다). */
+    setup: p.setup === undefined ? null : { connected: p.setup.state().connected },
     /** 이 provider 가 한도를 **말해줄 수 있나** — 화면이 조회를 걸지 말지 정한다. */
     hasUsage: p.getUsage !== undefined,
   }));
@@ -161,11 +163,42 @@ export const handleAuthLoginFinish = async (ctx: RouteCtx): Promise<void> => {
     writeJson(ctx.res, 200, {
       ok: r.ok,
       message: r.message,
-      authenticated: p.isAuthenticated === undefined ? null : p.isAuthenticated(),
+      authenticated: p.isAuthenticated?.() ?? null,
       // 목록과 **같은** 자격 표지 — 화면이 이 마무리를 «그 provider 의 지금 상태» 로 반영하고, 늦게 온 목록·감시와 같은 자격인지 가른다.
       credential: credentialStampOf(p),
     });
   } catch {
     writeJson(ctx.res, 200, { ok: false, message: INTERNAL_ERROR_TEXT });
+  }
+};
+
+/**
+ * **여러 단계 연결** — GET 은 상태, POST 는 `action`(`start`·`paste`·`cancel`·`disconnect`)을 하고 그 뒤의 상태를 준다. 일은 provider 가 이어서
+ * 하고 화면은 상태를 다시 읽는다. 붙여넣은 값·로그인 주소는 여기서도 로그에 남기지 않는다.
+ */
+export const handleAuthSetup = async (ctx: RouteCtx): Promise<void> => {
+  const body = ctx.req.method === "POST" ? await readJsonBody(ctx.req) : {};
+  const named = ctx.req.method === "POST" ? body.provider : ctx.url.searchParams.get("provider");
+  const provider = typeof named === "string" ? named.trim() : "";
+  const setup = provider === "" ? undefined : getAuthProvider(provider)?.setup;
+  if (setup === undefined) {
+    writeJson(ctx.res, 400, { error: translate("srv.auth.noMethod") });
+    return;
+  }
+  try {
+    let done: { ok: boolean; message: string } | undefined;
+    if (ctx.req.method === "POST") {
+      if (body.action === "start") setup.start({ sameComputer: body.sameComputer === true });
+      else if (body.action === "paste") setup.paste(typeof body.pasted === "string" ? body.pasted : "");
+      else if (body.action === "cancel") setup.cancel();
+      else if (body.action === "disconnect") done = setup.disconnect();
+      else {
+        writeJson(ctx.res, 400, { error: translate("srv.auth.noMethod") });
+        return;
+      }
+    }
+    writeJson(ctx.res, 200, { ok: true, provider, state: setup.state(), ...(done === undefined ? {} : { done }) });
+  } catch {
+    writeJson(ctx.res, 200, { ok: false, error: INTERNAL_ERROR_TEXT });
   }
 };

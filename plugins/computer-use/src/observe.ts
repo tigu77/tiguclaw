@@ -360,7 +360,8 @@ export type CaptureResult =
        */
       deliveredPx: { w: number; h: number } | null;
     }
-  | { ok: false; reason: "timeout" | "failed"; detail: string };
+  // `message` = 실행부가 막힌 단계를 알 때의 완성된 안내. 없으면 `preflightMessage` 가 `detail` 로 만든다.
+  | { ok: false; reason: "timeout" | "failed"; detail: string; message?: string };
 
 /**
  * **조작 실행부 계약** — 관측과 **따로 둔다**.

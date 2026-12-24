@@ -22,6 +22,7 @@
 import type { RegionAAdapter } from "./index.js";
 import { loadModelProviders } from "../settings.js";
 import { isTrustedProjectDir } from "../project-trust.js";
+import { isExecutorId } from "./executor-registry.js";
 
 export interface ProviderConn {
   /** 이 provider 가 실제로 타는 어댑터(런타임). */
@@ -80,7 +81,7 @@ const KNOWN_ADAPTERS: Record<RegionAAdapter, true> = {
   "codex-oauth": true,
 };
 const isKnownAdapter = (a: string): a is RegionAAdapter =>
-  Object.prototype.hasOwnProperty.call(KNOWN_ADAPTERS, a);
+  isExecutorId(a) || Object.prototype.hasOwnProperty.call(KNOWN_ADAPTERS, a);
 
 /**
  * 사용자 정의 provider(settings.json `models.providers`) → ProviderConn. 미지 adapter 는

@@ -367,6 +367,7 @@
     <!-- ★언어 카탈로그 주입 자리 — 서버가 서빙할 때 이 줄을 통째로 바꾼다.
          fetch 로 받으면 **첫 렌더가 카탈로그보다 먼저** 돌아 화면이 한 번 깜빡인다.
          그래서 다른 스크립트보다 앞에서 동기적으로 실린다. -->
+    <script id="tigu-viewer">window.__TIGU_VIEWER__ = { sameComputer: false, platform: "" };</script>
     <script id="tigu-i18n">window.__TIGU_I18N__ = { locale: "ko", strings: {} };</script>
     <!-- ★util.js 가 먼저다 — constants.js 의 라벨 맵이 로드 시점에 `t()` 를 부른다.
          (util.js 는 constants 의 식별자를 하나도 안 쓴다 — 그래서 순서를 바꿔도 안전하다.) -->
@@ -400,6 +401,7 @@
     <script src="/js/step-detail.js"></script>
     <script src="/js/background-drawer.js"></script>
     <script src="/js/bg-timers.js"></script>
+    <script src="/js/file-kinds.js"></script>
     <script src="/js/virtualization.js"></script>
     <script src="/js/file-view.js"></script>
     <script src="/js/token-delta.js"></script>
@@ -410,6 +412,7 @@
     <script src="/js/axis1-options.js"></script>
     <script src="/js/egress-selector.js"></script>
     <script src="/js/reply.js"></script>
+    <script src="/js/file-actions.js"></script>
     <script src="/js/prompt-options.js"></script>
     <script src="/js/sse.js"></script>
     <script src="/js/activity.js"></script>

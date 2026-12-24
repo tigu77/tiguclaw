@@ -10,6 +10,7 @@ import vm from "node:vm";
 import ts from "typescript";
 const source = (relative: string): string => readFileSync(new URL(relative, import.meta.url), "utf8");
 const virtual = source("../../../packages/dashboard/js/virtualization.js");
+const kinds = source("../../../packages/dashboard/js/file-kinds.js");
 const history = source("../../../packages/dashboard/js/history-render.js");
 const drawer = source("../../../packages/dashboard/js/background-drawer.js");
 const mini = source("./_mini-dom.ts");
@@ -41,11 +42,12 @@ vm.runInContext(ts.transpileModule(miniOnly, { compilerOptions: {
 
 const names = {
   // 출력·Read 블록이 부르는 문법 색 이웃(진짜 소스 — hljs 가 없는 이 VM 에선 평문).
-  virtual: ["HL_EXT", "hlLangFromPath", "hlLangFromName", "HL_TEXT_MAX", "hlHtml", "hlLines", "outputLangOf", "buildOutputBlock", "buildReadBlock", "wireReadToggle", "buildToolOutputBlock", "buildActivityLine"],
+  kinds: ["HL_EXT", "hlLangFromPath"],
+  virtual: ["hlLangFromName", "HL_TEXT_MAX", "hlHtml", "hlLines", "outputLangOf", "buildOutputBlock", "buildReadBlock", "wireReadToggle", "buildToolOutputBlock", "buildActivityLine"],
   history: ["buildHistStepLine"],
   drawer: ["applyDurationBadge", "markStepRunning", "clearStepRunning", "annotateToolDuration", "toggleWorkerStepRich", "ensureStepExpandable", "handleWorkerActivity"],
 };
-const original = [...names.virtual.map(n => declaration(virtual, n)), ...names.history.map(n => declaration(history, n)), ...names.drawer.map(n => declaration(drawer, n))].join("\n");
+const original = [...names.kinds.map(n => declaration(kinds, n)), ...names.virtual.map(n => declaration(virtual, n)), ...names.history.map(n => declaration(history, n)), ...names.drawer.map(n => declaration(drawer, n))].join("\n");
 const boot = (productSource = original): any => {
   const dom = miniCtx.exports.makeDomContext();
   const context = vm.createContext(dom.ctx);

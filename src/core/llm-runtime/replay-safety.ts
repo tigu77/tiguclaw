@@ -28,6 +28,11 @@ export interface ReplayGuard {
   firstTool?: string;
   /** 되돌릴 수 없는 도구가 실행에 들어간 횟수 — 끼워넣기 장부가 «그 메시지를 받은 **뒤에** 부작용이 있었나» 를 본다. */
   unsafeCount?: number;
+  /**
+   * 요청을 **외부 실행기에 넘기기 직전**에 참이 된다(2026-12-23, `adapters/plugin-executor.ts`). 상대가 그 뒤 무엇을 했는지는 우리가 다 볼 수 없어,
+   *  관측한 도구가 없어도 다시 돌리지 않는다. 내장 실행기는 이 칸을 쓰지 않는다.
+   */
+  handedOff?: true;
 }
 
 export const createReplayGuard = (): ReplayGuard => ({ unsafe: false });
@@ -49,6 +54,13 @@ export const markToolDispatch = (
     guard.unsafe = true;
     guard.firstTool = toolName;
   }
+};
+
+/** 요청·추가 지시를 외부 실행기에 넘기기 **직전**에 부른다. 관측하지 못한 도구를 «시작됨» 으로 적지 않는다(`unsafe`·`firstTool` 은 그대로). */
+export const markHandedOff = (guard: ReplayGuard | undefined): void => {
+  if (guard === undefined) return;
+  guard.handedOff = true;
+  guard.unsafeCount = (guard.unsafeCount ?? 0) + 1;
 };
 
 /**
@@ -85,8 +97,15 @@ export const mcpServerOf = (rawToolName: string): string | undefined => {
 
 /** 이 턴을 다시 돌려도 되나 — `runPool` 의 폴백과 어댑터 내부 재시작이 함께 본다. */
 export const canReplay = (guard: ReplayGuard | undefined): boolean =>
-  guard === undefined || (!guard.unsafe && guard.blockedReason === undefined);
+  guard === undefined || (!guard.unsafe && guard.handedOff !== true && guard.blockedReason === undefined);
+
+const HANDED_OFF_HEAD = "This request had already been handed to the external executor";
+/** 저장된 사유가 «넘긴 뒤 멈춤» 인가 — 한도 재개 목록은 사유를 **글자로만** 들고 있다. */
+export const isHandedOffReason = (reason: string): boolean => reason.startsWith(HANDED_OFF_HEAD);
+const handedOffReason = (guard: ReplayGuard): string =>
+  HANDED_OFF_HEAD + ", so it can't be re-run — whether it was carried out is unknown." +
+  (guard.firstTool !== undefined ? ` '${guard.firstTool}' had started running.` : "");
 
 /** 폴백을 멈춘 이유를 사람이 읽는 한 줄로. */
 export const replayBlockedReason = (guard: ReplayGuard): string =>
-  guard.blockedReason ?? `'${guard.firstTool ?? "a tool"}' had already started running, so this request can't be re-run — running it again would execute that tool twice.`;
+  guard.blockedReason ?? (guard.handedOff === true ? handedOffReason(guard) : `'${guard.firstTool ?? "a tool"}' had already started running, so this request can't be re-run — running it again would execute that tool twice.`);

@@ -189,10 +189,18 @@ export const formatMemoryIndex = (
 export const DIRECTIVE_INDEX_CAP_BYTES = 4096;
 
 /**
+ * 지침의 출처 표시 — 사용자가 확인한 문장 / 비서가 반응을 해석한 문장 / 미상(예전 항목은 종전 `user` 그대로).
+ * 프롬프트 줄과 `confirm_feedback` 의 list 가 같이 쓴다.
+ */
+export const directiveTag = (d: { source: string; confirmed?: boolean }): string =>
+  d.source !== "user" || d.confirmed === undefined ? d.source : d.confirmed ? "user·확인" : "user·해석";
+
+/**
  * 확정 지침 한 줄이 프롬프트에 실리는 모양 — **여기 한 곳**이다. 쓰는 쪽(`confirm_feedback` 의 상한 판정)도
  * 이 함수로 잰다: 싣는 모양과 재는 모양이 두 벌이면 «쓸 때는 들어간다 했는데 실을 때는 접히는» 틈이 생긴다.
  */
-export const directivePromptLine = (d: { source: string; text: string }): string => `- [${d.source}] ${d.text.split("\n")[0]}`;
+export const directivePromptLine = (d: { source: string; text: string; confirmed?: boolean }): string =>
+  `- [${directiveTag(d)}] ${d.text.split("\n")[0]}`;
 
 export const formatSelfGrowthDirectives = (): string => {
   let body: string;
@@ -357,6 +365,11 @@ export const formatConversationContext = ({
         : null;
   if (chatId !== null) {
     lines.push(`- 이 대화 대상 (dest_target): ${chatId}`);
+  }
+  // ★파일은 링크로 (2026-12-24 정태님 «비서도 파일을 알려줄 때는 링크를 알려주면 좋겠네»). **대시보드 대화에만** — 누를 수 있는 화면이 거기뿐이다.
+  //  📤 로 함께 간 텔레그램 사본은 채널이 «이름 (경로)» 로 푼다(`telegram-channel/local-file-links.ts`). 꺾쇠는 공백·괄호가 든 경로도 링크가 되는 마크다운 표기다.
+  if (channel === "http-bridge" && threadKey.startsWith("dashboard:")) {
+    lines.push("- 사용자가 열어 볼 만한 파일을 알려줄 때는 `[파일 이름](</전체 경로>)` 링크로 적으세요(Windows 는 `[파일 이름](<C:/전체 경로>)`).");
   }
   // ★진행 중인 백그라운드 작업 (2026-07-29) — 이 대화가 띄워 **지금 돌고 있는** 잡.
   //  실사고: 매니저가 아직 도는데 메인이 같은 일로 매니저를 하나 더 띄웠다(23:41 시작한 잡이

@@ -1,7 +1,7 @@
 /**
- * 회귀: **`read_worker_result(job_id, run_info)` 의 실행 요약은 관측한 것만 말한다** (2026-12-19).
+ * 회귀: **`read_worker_result(job_id, run_info)` 의 실행 요약은 관측한 것만 말한다** (2026-12-19 #46 둘째 항목).
  *
- * 잡는 것: 2026-12-18 합성 사전 검증 — 마지막 턴 시작의 요청 모델(`effort.model`=m2)과
+ * 잡는 것: 2026-12-18 합성 사전 검증(`_workspace/_scratch/r93-784df/result.log`) — 마지막 턴 시작의 요청 모델(`effort.model`=m2)과
  *  마지막 성공 모델(m3)이 갈린다. 그 하나로 전체 실행·폴백을 추정하거나, 미보고를 0 으로·미보고 섞인 합계를 완전한 값으로·캐시 미보고를
  *  적중률로 내면 거짓 보고가 된다. 요약에 원오류·본문이 새거나, 다른 대화에 요약이 나가거나, 기존 원문·페이지·목록이 바뀌어도 안 된다.
  * 등급: **동작 검사** — 실제 이벤트 버스 → 잡 기록 → 제품 핸들러(`read_worker_result`) 응답. 저장 행은 메모리를 비운 뒤 같은 핸들러로. 모델 호출 0.
@@ -94,8 +94,8 @@ export const check: RegressionCheck = {
     out.push(assert("다음 구간과 합치면 원문 전체(이모지 경계 포함)", withInfo.split("\n──\n")[1]! + tail.split("\n──\n")[1]! === body, `offset=${offset}`));
     out.push(
       assert(
-        "요청 프로필·마지막 턴 시작의 요청 모델(강도)·완료 턴 보고 모델을 **따로** 말한다 — 마지막 완료 턴이 모델을 안 보고했으면 «모델 미보고»",
-        rb.includes("요청 프로필: tierX") && rb.includes("마지막 턴 시작의 요청 모델: m2(강도 low)") &&
+        "요청 프로필·마지막 턴에 건 모델(강도)·완료 턴 보고 모델을 **따로** 말한다 — 마지막 완료 턴이 모델을 안 보고했으면 «모델 미보고»",
+        rb.includes("요청 프로필: tierX") && rb.includes("마지막 턴에 건 모델: m2(강도 low)") &&
           rb.includes("완료 턴 기록의 모델: m2, m3") && rb.includes("마지막 완료 턴: 모델 미보고") && rb.includes("모델 미보고 완료 턴 1회"),
         rb,
       ),
@@ -137,7 +137,7 @@ export const check: RegressionCheck = {
       assert(
         "완전 보고 — 캐시 0 토큰 · 폴백 미발생 · 하한 없음 · 프로필 기록 없음 · 요청 m2 / 마지막 완료 m3",
         rc.includes("캐시 0 토큰") && rc.includes("폴백: 미발생 — 관측된 실패 시도 0") && !rc.includes("하한") &&
-          rc.includes("요청 프로필: 기록 없음") && rc.includes("요청 모델: m2\n") && rc.includes("마지막 완료 턴: m3"),
+          rc.includes("요청 프로필: 기록 없음") && rc.includes("마지막 턴에 건 모델: m2\n") && rc.includes("마지막 완료 턴: m3"),
         rc,
       ),
     );
@@ -248,7 +248,7 @@ export const check: RegressionCheck = {
     out.push(
       assert(
         "진행 중(턴 시작만) — «지금까지의 관측» · 폴백은 관측 없음이라 «미확인»",
-        rr.includes("아직 진행 중") && rr.includes("요청 모델: m6") && rr.includes("폴백: 미확인 — 관측된 완료 턴·실패 시도 없음"),
+        rr.includes("아직 진행 중") && rr.includes("마지막 턴에 건 모델: m6") && rr.includes("폴백: 미확인 — 관측된 완료 턴·실패 시도 없음"),
         rr,
       ),
     );

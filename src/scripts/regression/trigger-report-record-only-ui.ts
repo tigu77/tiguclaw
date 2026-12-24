@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import ts from "typescript";
 import { Cron } from "croner";
+import { scheduleTiming } from "../../core/schedule-timing.js";
+import { scheduleRepeat } from "../../core/schedule-repeat.js";
 import { bootDashboard, dashSource, DASH_JS, internalTextHelpersSource, jsonResponse, makeClock } from "./_mini-dom.js";
 import { assert, assertIsolated, i18nForContext, type Assertion, type RegressionCheck } from "./_framework.js";
 
@@ -203,16 +205,19 @@ export const runIndependent = async (overrides: SourceOverrides = {}, timersSour
     const base = { label: "표시 이름", prompt: "PRIVATE_EXECUTION_PROMPT", destChannel: "no-send", destTarget: "PRIVATE_TARGET", lastError: "PRIVATE_ERROR", originThreadKey: T, timezone: "Asia/Seoul", cronExpr: "0 8 * * *", enabled: true, triggerType: "cron" };
     const rows: Row[] = [{ ...base, id: 1 }, { ...base, id: 2, enabled: false }, { ...base, id: 3, triggerType: "reboot" }, { ...base, id: 4, cronExpr: "bad cron", originThreadKey: null }, { ...base, id: 5, triggerType: "once", runAt: now + 600000 }];
     let body: Row = {};
-    const ctx = vm.createContext({ listSchedules: () => rows, isTimer: (r: Row) => r.triggerType === "once", Cron, writeJson: (_res: unknown, status: number, result: Row) => { body = { status, ...JSON.parse(JSON.stringify(result)) }; } });
+    const ctx = vm.createContext({ listSchedules: () => rows, isTimer: (r: Row) => r.triggerType === "once", Cron, scheduleTiming, scheduleRepeat, writeJson: (_res: unknown, status: number, result: Row) => { body = { status, ...JSON.parse(JSON.stringify(result)) }; } });
     const compiled = ts.transpileModule(timersSource + "\nthis.handle = handleTimers;", { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
     vm.runInContext(compiled, ctx);
     await (ctx as Row).handle({ res: {} });
     const result = body.schedules as Row[];
     const by = (id: number) => result.find((r) => r.id === id);
-    const keys = ["id", "label", "triggerType", "cronExpr", "timezone", "originThreadKey", "enabled", "nextRun"].sort().join(",");
+    // 2026-12-21 종료 시각: 비밀 아닌 endsAt·ended 둘만 가산. 2026-12-22 반복 주기: 비밀 아닌 repeat 하나 가산(모든 행에 키, cron 아니면 null).
+    const keys = ["id", "label", "triggerType", "cronExpr", "timezone", "originThreadKey", "enabled", "nextRun", "endsAt", "ended", "repeat"].sort().join(",");
     out.push(assert("API: once만 기존 timers, cron/reboot만 schedules", body.status === 200 && body.timers.length === 1 && body.timers[0].id === 5 && result.length === 4 && !by(5), body));
     out.push(assert("API: schedule 공개 필드 whitelist; prompt/target/error 누출 없음", result.every((r) => Object.keys(r).sort().join(",") === keys) && !JSON.stringify(result).includes("PRIVATE_"), result));
     out.push(assert("API: 활성 cron만 실제 Cron 미래 nextRun, 꺼짐/reboot/잘못된 cron null", typeof by(1)?.nextRun === "number" && by(1)!.nextRun > now && by(2)?.nextRun === null && by(2)?.enabled === false && by(3)?.nextRun === null && by(4)?.nextRun === null, result));
+    const daily = JSON.stringify({ key: "schedule.repeat.daily", hour: 8, minute: 0 });
+    out.push(assert("API: repeat = cron 행만 실제 scheduleRepeat 해석(꺼짐 포함), reboot·잘못된 cron null", JSON.stringify(by(1)?.repeat) === daily && JSON.stringify(by(2)?.repeat) === daily && by(3)?.repeat === null && by(4)?.repeat === null, result.map((r) => ({ id: r.id, repeat: r.repeat }))));
     out.push(assert("API: null origin을 발송대상으로 추정하지 않음", by(1)?.originThreadKey === T && by(4)?.originThreadKey === null, result));
     rows[0]!.originThreadKey = "dashboard:moved";
     await (ctx as Row).handle({ res: {} });

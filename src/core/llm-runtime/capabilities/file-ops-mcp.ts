@@ -2236,6 +2236,8 @@ export const createFileOpsMcpServer = (
      *  돌려준 도구이니 첨부만 연다.
      */
     readsOnly?: readonly string[];
+    /** 빼고 노출할 이름 — 외부 실행기가 스스로 하는 도구를 겹쳐 주지 않는다(`adapters/_executor-bridge.ts`). */
+    omit?: readonly string[];
   },
 ): McpSdkServerConfigWithInstance =>
   coreMcpServer({
@@ -2253,6 +2255,10 @@ export const createFileOpsMcpServer = (
       );
       if (opts?.readsOnly !== undefined) {
         return all.filter((t) => ((t as { name?: string }).name ?? "") === "Read");
+      }
+      if (opts?.omit !== undefined) {
+        const omit = opts.omit;
+        return all.filter((t) => !omit.includes((t as { name?: string }).name ?? ""));
       }
       if (opts?.shellsOnly !== true) return all;
       const want = new Set<string>([...SHELL_TOOL_NAMES, ...SEARCH_TOOL_NAMES]);

@@ -94,7 +94,7 @@
       });
       bgTimerDetail.addEventListener("pointerleave", leaveBgTimerDetail);
       document.addEventListener("pointerdown", (e) => {
-        if (bgDetailOwner && !bgDetailOwner.label.contains(e.target) && !bgTimerDetail.contains(e.target)) closeBgTimerDetail();
+        if (bgDetailOwner && !bgDetailOwner.name.contains(e.target) && !bgTimerDetail.contains(e.target)) closeBgTimerDetail();
       });
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape" && bgDetailOwner) { e.preventDefault(); e.stopPropagation(); closeBgTimerDetail(); }
@@ -147,6 +147,13 @@
         const label = document.createElement("button");
         label.type = "button";
         label.className = "bg-timer-label";
+        // 번호는 버튼 밖에 둔다 — 버튼 안의 글자는 선택·복사할 수 없다. 끌어서 고른 게 아니면 이름을 누른 것과 같다. 읽기는 버튼 이름(번호 포함)이 한 번만.
+        const name = document.createElement("div");
+        name.className = "bg-timer-name";
+        const no = reservationNoEl(x.id);
+        no.setAttribute("aria-hidden", "true");
+        no.addEventListener("click", (e) => { e.stopPropagation(); if (String(window.getSelection() || "") === "") label.click(); });
+        name.append(no, label);
         const session = document.createElement("div");
         session.className = "bg-timer-session";
         const raw = document.createElement("span");
@@ -154,7 +161,7 @@
         const badge = document.createElement("button");
         badge.type = "button";
         badge.className = "bg-job-session";
-        const entry = { row, when, label, badge, raw, x, detail: "" };
+        const entry = { row, when, name, label, badge, raw, x, detail: "" };
         badge.addEventListener("click", (e) => {
           e.stopPropagation();
           closeBgTimerDetail();
@@ -174,7 +181,7 @@
           else pinBgTimerDetail(entry);
         });
         session.append(raw, badge);
-        info.append(when, label, session);
+        info.append(when, name, session);
         row.appendChild(info);
         // ⋮ 옵션 = 첫 줄 오른쪽 끝(2026-11-12 정태님 확정 «정확히 두 줄 · 우상단 끝 [⋮] · 그 왼쪽 세션 배지»).
         // 기존 ⋯ 메뉴 프리미티브(context-menu.js)를 그대로 쓴다 — 위치·한 번에 한 메뉴·Esc/바깥/스크롤 닫기·화살표.
@@ -192,29 +199,39 @@
         entry.menu = menu;
         return entry;
       };
+      // 반복 예약 시각(`scheduleAt`)·반복 주기 문장(`scheduleRepeatText`)은 util.js 공용 — 인벤토리 «⏰ 스케줄» 과 같은 함수다.
       const updateBgReservationRow = (entry, x, schedule) => {
         entry.x = x;
         entry.label.textContent = x.label;
-        entry.label.setAttribute("aria-label", x.label);
+        const full = "#" + x.id + " " + x.label;
+        entry.label.setAttribute("aria-label", full);
         entry.row.classList.toggle("off", !x.enabled);
         const tk = timerThreadKey(x);
         entry.raw.textContent = tk;
         entry.raw.title = tk;
         updateSessionBadge({ ownerTk: tk, sessBadgeEl: entry.badge, rawTkEl: entry.raw });
-        entry.menu.setAttribute("aria-label", i18n("common.menu") + " — " + x.label);
+        entry.menu.setAttribute("aria-label", i18n("common.menu") + " — " + full);
         if (schedule) {
-          const next = typeof x.nextRun === "number" && Number.isFinite(x.nextRun) ? new Date(x.nextRun).toLocaleString() : i18n("bg.schedules.unknown");
-          entry.when.textContent = !x.enabled ? i18n("bg.timers.off") : x.triggerType === "reboot" ? i18n("bg.schedules.reboot") : i18n("bg.schedules.waiting", { when: next });
-          if (x.triggerType === "cron") entry.when.textContent += " · " + x.cronExpr + " · " + x.timezone;
-          entry.when.title = entry.when.textContent; // 첫 줄은 말줄임 — 전체는 hover 와 내용 상세(focus·탭)로 본다.
-          entry.detail = x.label + "\n" + entry.when.textContent;
+          const next = typeof x.nextRun === "number" && Number.isFinite(x.nextRun) ? scheduleAt(x.nextRun, x.timezone) : i18n("bg.schedules.unknown");
+          entry.when.textContent = x.ended === true ? i18n("common.ended") : !x.enabled ? i18n("bg.timers.off") : x.triggerType === "reboot" ? i18n("bg.schedules.reboot") : i18n("bg.schedules.waiting", { when: next });
+          // 반복 주기는 서버가 해석한 언어 중립 구조(`repeat`, 흔한 형태만)를 이 화면 언어로 — 없으면 Cron 원문. 원문은 쉬운 말일 때도 hover·상세 끝에 남긴다.
+          //  다음 실행·끝 시각·반복 시각은 모두 예약 시간대 기준이고, 그 시간대를 «… 기준» 으로 함께 보인다.
+          let whenFull = entry.when.textContent;
+          if (x.triggerType === "cron") {
+            const plain = scheduleRepeatText(x.repeat);
+            entry.when.textContent += " · " + (plain || x.cronExpr) + " · " + i18n("bg.schedules.tz", { tz: x.timezone });
+            if (typeof x.endsAt === "number" && Number.isFinite(x.endsAt)) entry.when.textContent += " · " + i18n("bg.schedules.until", { when: scheduleAt(x.endsAt, x.timezone) });
+            whenFull = entry.when.textContent + (plain ? " · " + x.cronExpr : "");
+          }
+          entry.when.title = whenFull; // 첫 줄은 말줄임 — 전체는 hover 와 내용 상세(focus·탭)로 본다.
+          entry.detail = full + "\n" + whenFull;
         } else {
           const failed = !x.enabled && x.lastStatus === "error";
           entry.row.classList.toggle("failed", failed);
           entry.row.classList.toggle("bg-flash", String(x.id) === bgTimerFlash.id && bgTimerFlash.until > Date.now());
           entry.when.textContent = "⏱ " + (x.enabled ? timerLeftText(x.runAt) : i18n(failed ? "bg.timers.failed" : "bg.timers.off"));
           entry.when.title = failed && x.lastError ? x.lastError : new Date(x.runAt).toLocaleString();
-          entry.detail = x.label + "\n" + new Date(x.runAt).toLocaleString();
+          entry.detail = full + "\n" + new Date(x.runAt).toLocaleString();
         }
         if (bgDetailOwner === entry) { bgTimerDetail.textContent = entry.detail; positionBgTimerDetail(); }
       };
@@ -366,7 +383,8 @@
 
       setInterval(() => {
         if ((bgTimers.length === 0 && bgSchedules.length === 0) || document.visibilityState !== "visible") return;
-        if (bgTimers.some((x) => x.enabled && x.runAt < Date.now() - 5000) || bgSchedules.some((x) => x.enabled && typeof x.nextRun === "number" && x.nextRun < Date.now() - 5000)) loadBgTimers();
+        // 켜져 있는데 종료 시각이 지난 반복 예약 — 마지막 실행 뒤(nextRun 없음) 캐시가 박동 뒤에도 «대기» 로 남지 않게 다시 읽는다.
+        if (bgTimers.some((x) => x.enabled && x.runAt < Date.now() - 5000) || bgSchedules.some((x) => x.enabled && ((typeof x.nextRun === "number" && x.nextRun < Date.now() - 5000) || (typeof x.endsAt === "number" && x.endsAt < Date.now())))) loadBgTimers();
         else renderBgTimers();
       }, 30000);
 

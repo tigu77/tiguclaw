@@ -977,6 +977,18 @@ export const appendApiTurn = (input: {
   })();
 };
 
+/** 메모리가 더해지거나 고쳐지거나 지워지면 달라지는 값 — 읽기만 해서는 그대로다. */
+export const memoriesStamp = (): string => {
+  const r = requireDb("memoriesStamp").prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(updated_at), 0) AS t FROM memories`).get() as { n: number; t: number };
+  return `${r.n}:${r.t}`;
+};
+
+/** `appendApiTurn` 한 번이 남긴 사용자·비서 행의 id(저장 순서) — 그 턴이 기록의 어디에 있는지 본다. */
+export const apiTurnRowIds = (claudeSessionId: string): number[] =>
+  (requireDb("apiTurnRowIds")
+    .prepare(`SELECT id FROM transcripts WHERE claude_session_id = ? AND role IN ('user', 'assistant') ORDER BY id`)
+    .all(claudeSessionId) as { id: number }[]).map((r) => r.id);
+
 export const indexJsonlIfNeeded = (input: {
   channel: ChannelName;
   threadKey: string;

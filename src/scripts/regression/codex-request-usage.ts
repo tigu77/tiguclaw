@@ -36,6 +36,13 @@ export const check: RegressionCheck = {
     const noUsage = await parseCodexSse(stream([{ type: "response.completed", response: { id: "synthetic" } }]));
     const empty = withTurnTotals(noUsage.usage, { iterations: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0 }, []);
     assertions.push(assert("미관측 요청의 토큰을 만들지 않음", noUsage.usage === undefined && empty === undefined, { noUsage, empty }));
+    // 마지막 요청은 미보고·앞 요청은 보고(완료 뒤 끊김 → usage 없는 재전송 성공): 원장·미확인 수는 살리고 마지막 호출로 위장하지 않는다.
+    const cutEntry = { inputTokens: 1000, outputTokens: 50, cachedTokens: 400 };
+    const unknownLast = withTurnTotals(undefined, { iterations: 1, inputTokens: 1000, outputTokens: 50, cachedTokens: 400 }, [cutEntry], 2);
+    assertions.push(assert("마지막 미보고: 원장·미확인 전송 보존 + lastCallUnknown(자리값=관측한 요청)",
+      unknownLast?.lastCallUnknown === true && unknownLast.requestUsageEntries?.length === 1 && unknownLast.requestUsageEntries[0]?.inputTokens === 1000 &&
+        unknownLast.unreportedRequests === 1 && unknownLast.inputTokens === 1000 && unknownLast.outputTokens === 50 && unknownLast.iterations === undefined, unknownLast));
+    assertions.push(assert("마지막 관측 경로엔 lastCallUnknown 을 붙이지 않음", got?.lastCallUnknown === undefined && one?.lastCallUnknown === undefined, { got, one }));
     for (const raw of [{}, { output_tokens: 1 }, { input_tokens: 1 }, { input_tokens: -1, output_tokens: 1 }, { input_tokens: "1", output_tokens: 1 }]) {
       const invalid = await parseCodexSse(stream([{ type: "response.completed", response: { usage: raw } }]));
       assertions.push(assert("공급자의 누락·잘못된 토큰을 0으로 만들지 않음", invalid.usage === undefined, { raw, usage: invalid.usage }));

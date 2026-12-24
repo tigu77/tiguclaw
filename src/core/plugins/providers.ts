@@ -8,6 +8,7 @@ import { collectInventory } from "./inventory.js";
 import { refusalToRun, resolveEntry } from "./loader.js";
 import { listProviderNames, resolveProviderConn } from "../llm-runtime/provider-registry.js";
 import { catalogModelKeys, modelCapsFor } from "../llm-runtime/model-catalog.js";
+import { executorPluginName, isExecutorId } from "../llm-runtime/executor-registry.js";
 import { providerAuthAvailable, missingAuthEnv } from "../llm-runtime/provider-availability.js";
 
 export type ModuleKind = "core" | "plugin" | "llm-adapter";
@@ -376,7 +377,11 @@ const llmAdapterModule = (provider: string): Module => {
   const name = LLM_ADAPTER_DISPLAY_NAME[provider] ?? provider;
   // ★문장을 조립하지 않는다 — 화면이 만든다(DisplayText 주석 참조). 여기서 정하는 것은
   //  **어느 문장인가**(인증 여부)이고, 그건 서버만 아는 사실이다.
-  const summary: DisplayText = authenticated
+  // 외부 실행기는 «등록됨» 까지만 안다 — 로그인 여부를 «인증됨» 으로도 «미인증» 으로도 적지 않는다.
+  const external = isExecutorId(adapter);
+  const summary: DisplayText = isExecutorId(adapter)
+    ? { key: authenticated ? "modules.summary.executorRegistered" : "modules.summary.executorOff", params: { adapter: executorPluginName(adapter) } }
+    : authenticated
     ? { key: "modules.summary.adapterAuthed", params: { adapter } }
     : { key: "modules.summary.adapterMissingKey", params: { adapter, env: missingAuthEnv(provider) ?? "?" } };
 
@@ -397,7 +402,7 @@ const llmAdapterModule = (provider: string): Module => {
           adapter,
           ...(conn?.baseURL !== undefined ? { baseURL: conn.baseURL } : {}),
           apiKeyEnv: conn?.apiKeyEnv,
-          authenticated,
+          ...(external ? { registered: authenticated } : { authenticated }),
         },
         order: 40,
       },

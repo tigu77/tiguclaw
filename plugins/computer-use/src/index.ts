@@ -417,7 +417,7 @@ const captureScene = async (
   ]);
   if (!shot.ok) {
     host?.log(`관측 실패 — 캡처(${shot.reason}: ${shot.detail})`);
-    return textOnly(preflightMessage(shot, w.platform) ?? "화면을 찍지 못했습니다.");
+    return textOnly(shot.message ?? preflightMessage(shot, w.platform) ?? "화면을 찍지 못했습니다.");
   }
 
   void sweep(dir, host);
@@ -656,7 +656,7 @@ const makeTool = (w: Wiring, host?: PluginHost) =>
               {
                 type: "text" as const,
                 text:
-                  "★`region` 을 **무시하고 전체 화면**을 찍었습니다 — `frameId` 가 없어서 그 " +
+                  "★`region` 을 **무시하고 전체 화면**을 대상으로 했습니다 — `frameId` 가 없어서 그 " +
                   "영역이 어느 그림의 좌표인지 알 수 없었습니다." +
                   // ★②는 **id 와 그림 둘 다** 있어야 참이다 — 상한 초과면 id 는 유효한데
                   //  그림이 없어서 「이 그림의 픽셀」이 가리킬 것이 없다(3R 과 같은 부류).

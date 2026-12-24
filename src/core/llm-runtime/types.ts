@@ -11,6 +11,7 @@
  */
 import type { ReplayGuard } from "./replay-safety.js";
 import type { TurnSpend } from "./turn-spend.js";
+import type { ExecutorId } from "./executor-registry.js";
 import type { McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
 import type { Attachment, ChannelName, IncomingMessage, TurnOrigin } from "../../channels/types.js";
 import type { WorkerNotifyDest } from "../worker-jobs.js";
@@ -402,6 +403,7 @@ export interface RegionASdkOutput {
   /**
    * **이 턴에 실제로 보낸 추론 강도** (2026-09-29). 어댑터가 요청에 실은 값 그대로. 안 보냈다는 것을 아는 어댑터는
    *  `REASONING_NOT_SENT`("default")를 싣는다(Claude — 화면이 «강도 기본» 으로 읽는다). 없으면 «모름» 이다(거짓값 금지).
+   *  외부 실행기는 상대가 확인해 준 적용값이 먼저다 — 안 보냈어도 상대가 지금 값을 알려 주면 그 값(`ExecutorSession.applied`).
    * ★화면·기록이 설정을 다시 읽어 계산하지 않는다 — 턴 도중 설정이 바뀌거나 어댑터마다 해석이 다르면 갈린다.
    */
   reasoning?: string;
@@ -536,7 +538,13 @@ export interface RegionASdkOutput {
      * 합계(`*Total`)와 요청별 원장은 그대로 유효하다(못 받은 요청이 있으면 `unreportedRequests` 만큼 하한이다).
      */
     lastCallUnknown?: true;
+    /**
+     * 위 값은 **턴 합계 하나**이고 그 안에서 모델을 몇 번 불렀는지는 모른다(외부 실행기, 2026-12-23). 집계는 토큰만 더하고 요청 수로 세지 않는다.
+     */
+    turnTotal?: true;
   };
+  /** 어느 모델이 돌았는지 모른다(외부 실행기가 답한 모델도, 세션에 걸린 모델도 알려주지 않았다) — 요청한 모델로 채워 «실제값» 처럼 적지 않는다. */
+  modelUnknown?: true;
   /**
    * 신규 (additive) — 세션 모델 override(opts.specs 단일 spec)가 런타임에 거부되어
    * env 풀로 자동 폴백했음을 호출자에게 알리는 신호. facade(runRegionA)만 세팅한다.
@@ -584,7 +592,7 @@ export interface RegionAActivityPayload {
   /** 표시·필터용 라벨 (라우팅 아님). 트리거 메시지의 thread. */
   threadKey: string;
   /** 어느 LLM 어댑터가 흘렸는지 — parity 가시화 + 대시보드 색/그룹 단서. */
-  adapter: "claude" | "codex" | "openai";
+  adapter: "claude" | "codex" | "openai" | ExecutorId;
   /** 사용 모델 (있으면). 어댑터가 아는 시점에 박음, 모르면 생략. */
   model?: string;
   /**
@@ -815,7 +823,7 @@ export interface RegionADeltaPayload {
   /** 진행 버블 상관 키 — 대시보드가 어느 버블에 append 할지. 트리거 메시지의 thread. */
   threadKey: string;
   /** 어느 LLM 어댑터가 흘렸는지 — parity 가시화 + 대시보드 색/그룹 단서. */
-  adapter: "claude" | "codex" | "openai";
+  adapter: "claude" | "codex" | "openai" | ExecutorId;
   /** 사용 모델 (있으면). 어댑터가 아는 시점에 박음, 모르면 생략. */
   model?: string;
   /**
@@ -851,7 +859,7 @@ export interface RegionADeltaPayload {
 export interface RegionAToolCallDeltaPayload {
   channel: ChannelName;
   threadKey: string;
-  adapter: "claude" | "codex" | "openai";
+  adapter: "claude" | "codex" | "openai" | ExecutorId;
   /** 어댑터 로컬 단조 증가 시퀀스 — llm.delta 의 seq 와 동일 패턴. */
   seq: number;
   /** OpenAI tool_calls[] 배열 위치. */
@@ -890,7 +898,7 @@ export interface SkillInvokedPayload {
   /** 표시·상관(P2)용 라벨 — 트리거 메시지의 thread. 세그먼트 상관 키. */
   threadKey: string;
   /** 어느 어댑터 경로에서 호출됐는지 — parity 가시화(분기 키 아님). */
-  adapter: "claude" | "codex" | "openai";
+  adapter: "claude" | "codex" | "openai" | ExecutorId;
 }
 
 /**
@@ -937,6 +945,8 @@ export interface RequestUsageEntry {
   reasoningTokens?: number;
   /** 생성과 압축 등 서로 다른 요청을 구별한다. */
   endpoint?: string;
+  /** 요청 한 건이 아니라 그 시도의 합계다 — 요청 수로 세지 않는다(`RegionASdkOutput.usage.turnTotal` 과 같은 뜻). */
+  turnTotal?: true;
 }
 
 export interface RegionATurnDonePayload {
@@ -953,7 +963,7 @@ export interface RegionATurnDonePayload {
    * 어느 어댑터가 이 턴을 돌렸는지. activity payload 와 동일 라벨 도메인
    * (facade 내부 "codex-oauth" → 사용자/관측 라벨 "codex" 정규화).
    */
-  adapter: "claude" | "codex" | "openai";
+  adapter: "claude" | "codex" | "openai" | ExecutorId;
   /** 사용 모델 (어댑터가 보고하면). spec.model "" (어댑터 디폴트) 거나 미보고면 생략. */
   model?: string;
   /** 이 턴에 실제로 보낸 추론 강도(`RegionASdkOutput.reasoning`) — «안 보냄» 표식 포함. 모르면 생략. */
@@ -1017,7 +1027,7 @@ export interface RegionATurnErrorPayload {
   /** 표시·필터·집계용 라벨 (라우팅 아님). 트리거 메시지의 thread. */
   threadKey: string;
   /** 어느 어댑터가 실패했는지 (turn_done 과 동일 라벨 도메인). */
-  adapter: "claude" | "codex" | "openai";
+  adapter: "claude" | "codex" | "openai" | ExecutorId;
   /** 시도한 모델 (있으면). spec.model "" 거나 미상이면 생략. */
   model?: string;
   /** 실패까지의 wall-clock 소요. 항상 채움 (타임아웃 진단·효율 학습용). */
@@ -1061,6 +1071,11 @@ export interface RegionATurnErrorPayload {
   /** turn_done 과 동형 하위 작업 컨텍스트. */
   subagentDepth?: number;
   workerDepth?: number;
+  /**
+   * 실패 전에 **이미 완료된 요청**이 보고한 사용량(turn_done 과 같은 모양). 끝나지 않은 요청은 없다 — 시도 전체는
+   * 여전히 미확인(하한)이다. 완료 요청이 없으면 생략. (`llm.turn_cancelled` 도 같은 키를 싣는다.)
+   */
+  requestUsageEntries?: RequestUsageEntry[];
 }
 
 // Legacy alias — V1 facade 호환 (plugin 진입점 import 무수정 게이트).

@@ -16,6 +16,7 @@
  */
 import { resolveProviderConn, envValue } from "./provider-registry.js";
 import { getAuthProvider } from "./auth-registry.js";
+import { isExecutorId, isExecutorRegistered } from "./executor-registry.js";
 
 /**
  * claude 어댑터 인증 — 키 **또는** 구독 OAuth 토큰. 어댑터의 가드가 이걸 부른다
@@ -47,6 +48,8 @@ export const providerAuthAvailable = (provider: string, cwd?: string): boolean =
   const conn = resolveProviderConn(provider, cwd);
   if (conn === null) return false;
   if (conn.adapter === "claude") return claudeAuthAvailable();
+  // 외부 실행기 — «등록돼 있어 시도할 수 있다» 는 뜻뿐이다. 로그인 여부는 실행기의 `open` 만 안다(화면은 «인증됨» 으로 적지 않는다).
+  if (isExecutorId(conn.adapter)) return isExecutorRegistered(conn.adapter);
   if (conn.adapter === "codex-oauth") {
     // 심이 없으면(Business 빌드 EXCLUDE·미로드) 어댑터가 AuthProviderMissingError 로
     // 죽는다 — 실행이 못 하는 것을 가용이라 말하지 않는다.

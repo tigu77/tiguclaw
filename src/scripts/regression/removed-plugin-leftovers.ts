@@ -130,7 +130,7 @@ const treeBytes = async (root: string): Promise<Record<string, string>> => {
 const readOrNull = (p: string): Promise<string | null> => readFile(p).then((b) => b.toString("base64"), () => null);
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 const pick = (d: Record<string, unknown> | undefined): unknown =>
-  d === undefined ? null : { key: d.key, text: d.text, source: d.source, group: d.group, createdAt: d.createdAt, updatedAt: d.updatedAt };
+  d === undefined ? null : { key: d.key, text: d.text, source: d.source, group: d.group, createdAt: d.createdAt, updatedAt: d.updatedAt, confirmed: d.confirmed };
 
 export const check: RegressionCheck = {
   name: "removed-plugin-leftovers",

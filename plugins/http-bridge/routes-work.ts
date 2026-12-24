@@ -14,7 +14,8 @@ import { RUNNING_WORK, stampFor } from "../../src/core/resource-revision.js";
 import { cancelJob, cancelQueuedTurn, getJobActivity, getJobForRead, listJobs, resolveOwnerThreadKey } from "../../src/core/worker-jobs.js";
 import { NOTICE_MAX_ATTEMPTS, safeNoticeRecoverability } from "../../src/core/job-report-delivery.js";
 import { deleteSchedule, getSchedule, isTimer, listSchedules } from "../../src/store/schedules.js";
-import { Cron } from "croner";
+import { scheduleTiming } from "../../src/core/schedule-timing.js";
+import { scheduleRepeat } from "../../src/core/schedule-repeat.js";
 import { readJsonBody, bodyErrorStatus } from "./http-body.js";
 import type { RouteCtx } from "./route-ctx.js";
 
@@ -48,6 +49,9 @@ const handleWorkerJobOne = (ctx: RouteCtx, jobId: string): void => {
     ...(j.errorCapped !== undefined ? { errorCapped: j.errorCapped } : {}),
     ...(j.bodyPredates === true ? { bodyPredates: true } : {}),
     ...(j.effort !== undefined ? { effort: j.effort } : {}),
+    // 토큰 합계 — `run_info` 와 같은 값(`getJobForRead().run.usage`). 끝난 잡은 목록에 없어, 종료 뒤 늦게 바뀐 합계
+    //  (진행 중 시도의 취소 — `llm.turn_cancelled` 는 `worker.cancelled` 뒤에 온다)를 카드가 여기서 받는다. 메모리에 있을 때만.
+    ...(j.run?.usage !== undefined ? { usage: j.run.usage } : {}),
     ...(row !== undefined
       ? { notice: { state: n?.state ?? null, attempts: n?.attempts ?? 0, max: NOTICE_MAX_ATTEMPTS, at: n?.at ?? null, recover: safeNoticeRecoverability(row) } }
       : {}),
@@ -186,17 +190,15 @@ export const handleTimers = async (ctx: RouteCtx): Promise<void> => {
     .map((r) => ({ id: r.id, label: r.label, prompt: r.prompt.slice(0, 200), runAt: r.runAt, originThreadKey: r.originThreadKey, enabled: r.enabled, lastStatus: r.lastStatus, lastError: r.lastError }));
   // 예약은 실행 중인 작업이 아니다. 기존 타이머 응답은 보존하고, 반복 예약은 화면에
   // 필요한 안전 메타만 가산한다(실행 prompt/발송 목적지/오류 본문을 이름 상세로 노출하지 않는다).
+  //  다음 실행·종료는 표시 자리 모두가 쓰는 `scheduleTiming` 하나(잘못된 식·끝 이후 = null — 미정을 클라이언트에서 추정하지 않는다). 꺼진 행은 null(종전 정책).
+  const now = Date.now();
   const schedules = rows.filter((r) => !isTimer(r)).map((r) => {
-    let nextRun: number | null = null;
-    if (r.enabled && r.triggerType === "cron") {
-      try {
-        nextRun = new Cron(r.cronExpr, { timezone: r.timezone, paused: true }).nextRun()?.getTime() ?? null;
-      } catch {
-        // 미정인 다음 시각을 클라이언트에서 추정하지 않는다(인벤토리와 같은 계산 기준).
-      }
-    }
+    const timing = scheduleTiming(r, now);
+    const nextRun = r.enabled && r.triggerType === "cron" ? timing.nextRun : null;
+    // `repeat` = 반복 주기 표시 스펙(흔한 형태만, 아니면 null → 화면이 Cron 원문을 보인다 — `schedule-repeat.ts`).
     return { id: r.id, label: r.label, triggerType: r.triggerType, cronExpr: r.cronExpr,
-      timezone: r.timezone, originThreadKey: r.originThreadKey, enabled: r.enabled, nextRun };
+      timezone: r.timezone, originThreadKey: r.originThreadKey, enabled: r.enabled, nextRun, endsAt: timing.endsAt, ended: timing.ended,
+      repeat: r.triggerType === "cron" ? scheduleRepeat(r.cronExpr) : null };
   });
   writeJson(ctx.res, 200, { timers, schedules });
 };

@@ -492,7 +492,7 @@ if (phase === "delivery-b") {
     const item = (jobId: string) => ({ kind: "job" as const, at: Date.now(), label: "x", jobId });
     const sched = addSchedule({ label: "재개", cronExpr: "", prompt: "p", destChannel: "telegram", destTarget: "111", triggerType: "once", runAt: Date.now() + 10 * 60_000, originThreadKey: S6 });
     // 대기 중(L1) — 그 사이 다른 실패가 합쳐 시각을 늦췄다.
-    putLimitResume({ threadKey: S6, scheduleId: sched.id, items: [item(ids.L1!)], claimedItems: [item(ids.L2!)], arms: 1, claimed: true });
+    putLimitResume({ threadKey: S6, scheduleId: sched.id, items: [item(ids.L1!)], claimedItems: [item(ids.L2!)], claimed: true });
     updateSchedule(sched.id, { runAt: Date.now() + 90 * 60_000 });
     const render = (id: string): string => delivery.renderRedelivery(row(id)!);
     out.limit = {
@@ -508,14 +508,14 @@ if (phase === "delivery-b") {
     (out.limit as Record<string, unknown>).sentTexts = tgSends.slice(tg0).map((s) => s.text);
     // 옮긴 타이머 — 이 대화 것이 아니다 → none → 한도 실패면 unknown
     const moved = addSchedule({ label: "옮김", cronExpr: "", prompt: "p", destChannel: "telegram", triggerType: "once", runAt: Date.now() + 60_000, originThreadKey: "dashboard:elsewhere" });
-    putLimitResume({ threadKey: S6, scheduleId: moved.id, items: [item(ids.L4!)], claimedItems: [], arms: 1, claimed: false });
+    putLimitResume({ threadKey: S6, scheduleId: moved.id, items: [item(ids.L4!)], claimedItems: [], claimed: false });
     (out.limit as Record<string, unknown>).moved = render(ids.L4!);
     // /stop 으로 지워진 뒤 — none
     deleteSchedule(moved.id);
     (out.limit as Record<string, unknown>).deleted = render(ids.L4!);
     // 지난 해제 시각 — 대기 중인데 runAt 이 이미 지났다
     const past = addSchedule({ label: "지남", cronExpr: "", prompt: "p", destChannel: "telegram", triggerType: "once", runAt: Date.now() - 30 * 60_000, originThreadKey: S6 });
-    putLimitResume({ threadKey: S6, scheduleId: past.id, items: [item(ids.L4!)], claimedItems: [], arms: 1, claimed: false });
+    putLimitResume({ threadKey: S6, scheduleId: past.id, items: [item(ids.L4!)], claimedItems: [], claimed: false });
     (out.limit as Record<string, unknown>).pastWaiting = render(ids.L4!);
     // 조회 예외 — 대기가 살아 있는데 저장소가 던진다 → unreadable
     sessions.getDb().exec(`ALTER TABLE limit_resumes RENAME TO limit_resumes_hidden`);
@@ -537,7 +537,7 @@ if (phase === "delivery-b") {
     const lim = mk("뒤한도알림", S12, TG);
     await wj.onWorkerComplete(lim, { error: "429 usage limit reached — rate limit" });
     const sched = addSchedule({ label: "재개", cronExpr: "", prompt: "p", destChannel: "telegram", triggerType: "once", runAt: Date.now() + 10 * 60_000, originThreadKey: S12 });
-    putLimitResume({ threadKey: S12, scheduleId: sched.id, items: [{ kind: "job", at: Date.now(), label: "x", jobId: lim }], claimedItems: [], arms: 1, claimed: false });
+    putLimitResume({ threadKey: S12, scheduleId: sched.id, items: [{ kind: "job", at: Date.now(), label: "x", jobId: lim }], claimedItems: [], claimed: false });
     tgMode = "gate";
     const tg0 = tgSends.length;
     const r = recover("telegram", S12, "1212");
@@ -545,7 +545,7 @@ if (phase === "delivery-b") {
     const release = gate as (() => void) | undefined;
     gate = undefined;
     deleteSchedule(sched.id); // `/stop` 처럼 — 대기 중 예약이 사라졌다
-    putLimitResume({ threadKey: S12, scheduleId: null, items: [], claimedItems: [], arms: 1, claimed: false });
+    putLimitResume({ threadKey: S12, scheduleId: null, items: [], claimedItems: [], claimed: false });
     tgMode = "ok";
     release?.();
     await r.p;

@@ -592,6 +592,19 @@
       .plugin-auth-cmd code { flex:1; min-width:0; font-family:var(--font-mono); font-size:.6875rem; padding:6px 9px; border-radius:8px; background:rgb(var(--shadow-rgb) / .28); border:1px solid var(--border); color:var(--text); overflow-wrap:anywhere; }
       .plugin-auth-paste { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
       .plugin-auth-paste .list-search-input { flex:1; min-width:160px; }
+      /* 여러 단계 연결(설치·로그인·등록) — 안내 → 지금 하는 일 → 버튼 순. */
+      .plugin-setup, .plugin-setup-notes { display:grid; grid-template-columns:minmax(0,1fr); gap:7px; }
+      .plugin-setup-message { font-size:.75rem; line-height:1.55; color:var(--text); overflow-wrap:anywhere; }
+      .plugin-setup-message:empty { display:none; }
+      .plugin-setup-message.bad { color:var(--bad); }
+      .plugin-setup:has(> .plugin-setup-open:not([hidden])) > .plugin-setup-notes { order:1; } /* 로그인 중의 안내는 안 될 때만 읽는다 — 버튼 아래. */
+      .plugin-setup-open { justify-self:start; text-align:center; text-decoration:none; }
+      .plugin-setup .plugin-auth-paste { align-items:flex-end; }
+      .plugin-setup-code { flex:1 1 220px; min-width:0; display:grid; grid-template-columns:minmax(0,1fr); gap:5px; font-size:.75rem; line-height:1.5; color:var(--text); }
+      .plugin-setup-code .list-search-input { min-width:0; }
+      .plugin-setup-bar { width:100%; height:6px; accent-color:var(--accent-2); }
+      .plugin-setup-actions { display:flex; flex-wrap:wrap; gap:8px; }
+      .plugin-setup-actions .settings-toggle { white-space:normal; }
       .plugin-settings { display:grid; gap:6px; margin-top:8px; padding-top:8px;
         border-top:1px solid var(--border); flex-basis:100%; width:100%; }
       .plugin-setting { display:flex; align-items:center; gap:10px; font-size:.75rem; }
@@ -835,6 +848,7 @@
       .md li { margin:2px 0; }
       .md blockquote { margin:6px 0; padding:2px 10px; border-left:3px solid var(--border-strong); color:var(--text-mute); }
       .md a { color:var(--info); text-decoration:underline; }
+      .md a[data-file-path] { cursor:pointer; }
       .md code { font-family:var(--font-mono); font-size:0.75rem; background:rgb(var(--fg-rgb) / .07); padding:1px 5px; border-radius:5px; }
       .md pre { margin:7px 0; padding:10px 12px; background:rgb(var(--shadow-rgb) / .32); border:1px solid var(--border); border-radius:10px; overflow-x:auto; }
       .md pre code { display:block; background:none; padding:0; white-space:pre; line-height:1.5; }
@@ -1046,6 +1060,11 @@
       .fv-title { flex:1; min-width:0; font-family:var(--font-mono); font-size:0.75rem; color:var(--text-mute); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .fv-jump, .fv-close { flex:none; padding:3px 8px; border:1px solid var(--border); border-radius:7px; background:transparent; color:var(--text-mute); cursor:pointer; font-size:0.75rem; }
       .fv-jump:hover, .fv-close:hover { color:var(--text); background:var(--card-hover); }
+      .fv-md { margin:0; padding:4px 18px 18px; font-family:var(--font-ui); }
+      .fv-actions { flex:1; min-height:0; overflow:auto; padding:14px; display:flex; flex-direction:column; align-items:flex-start; gap:8px; }
+      .fv-action { padding:8px 12px; border:1px solid var(--border); border-radius:9px; background:var(--card); color:var(--text); font-size:0.78125rem; text-align:left; cursor:pointer; }
+      .fv-action:hover { background:var(--card-hover); }
+      .fv-actions-note { font-size:0.6875rem; color:var(--text-mute); }
       .fv-frag { flex:none; max-height:30%; overflow:auto; padding:6px 10px; border-bottom:1px solid var(--border); }
       .fv-note { flex:none; padding:6px 12px; font-size:0.6875rem; color:var(--text-mute); border-bottom:1px solid var(--border); }
       .fv-file { flex:1; min-height:0; overflow:auto; padding:8px 0; font-family:var(--font-mono); font-size:0.75rem; line-height:1.5; }
@@ -1056,6 +1075,9 @@
       .fv-code, .fv-line { flex:1; margin:0; padding:0 12px; white-space:pre; color:var(--text); }
       .fv-add .fv-line { background:rgb(var(--diff-add-rgb) / .15); box-shadow:inset 3px 0 0 var(--diff-add-op); }
       .fv-del .fv-line { background:rgb(var(--diff-del-rgb) / .15); box-shadow:inset 3px 0 0 var(--diff-del-op); }
+      /* 새 탭(`file.html`) — 창이 화면 전체다. */
+      .file-page > .fv-back:not([role]) { padding:0; background:var(--bg); z-index:0; }
+      .file-page > .fv-back:not([role]) > .fv-box { width:100%; height:100%; border:none; border-radius:0; }
       @media (max-width: 900px) { .fv-back { padding:0; } .fv-box { width:100%; height:100%; border-radius:0; border:none; } .fv-frag { max-height:35%; } }
       .act-step.expanded .act-diff-body, .hist-tool.expanded .act-diff-body, .hist-step.expanded .act-diff-body, .bg-step.expanded .act-diff-body { display:block; }
       /* ExitPlanMode 계획 카드 — 항상 표시(.expanded 무관). 계획(마크다운)을 사용자가 바로 보게. */
@@ -1322,7 +1344,10 @@
          날짜가 먼저 제 폭을 쓰고 세션은 남는 폭(최소 min(6em, 35%))에서 말줄임. */
       .bg-timer-info { flex:1; min-width:0; display:grid; grid-template-columns:minmax(0, max-content) minmax(min(6em, 35%), 1fr) auto; align-items:center; column-gap:6px; row-gap:3px; }
       .bg-timer-info > .bg-timer-when, .bg-timer-info > .bg-schedule-when { grid-area:1 / 1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-      .bg-timer-info > .bg-timer-label { grid-area:2 / 1 / 3 / 4; }
+      .bg-timer-info > .bg-timer-name { grid-area:2 / 1 / 3 / 4; display:flex; align-items:baseline; gap:6px; min-width:0; }
+      .bg-timer-name > .bg-timer-label { flex:1; }
+      /* 예약 번호 «#214» — 이름 앞에 작고 흐리게. 줄지 않는다(좁으면 이름이 줄어든다) · 끌어서 복사할 수 있다. */
+      .resv-no { flex:none; color:var(--text-mute); font-size:0.6875rem; font-weight:500; letter-spacing:0; white-space:nowrap; user-select:text; -webkit-user-select:text; }
       .bg-timer-info > .bg-timer-session { grid-area:1 / 2; justify-self:end; max-width:100%; }
       .bg-timer-info > .bg-timer-menu { grid-area:1 / 3; opacity:1; }
       .bg-timer-menu:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
@@ -1907,6 +1932,15 @@
       /* 받기(다운로드) 버튼 — 칩 우하단 오버레이(제거 ✕ 와 대칭 위치). download 속성으로 파일 저장. */
       .att-dl { position:absolute; bottom:-7px; right:-7px; width:17px; height:17px; border-radius:50%; background:rgb(var(--bg-soft-rgb) / .96); border:1px solid var(--border-strong); color:var(--text); font-size:0.5625rem; line-height:1; display:flex; align-items:center; justify-content:center; cursor:pointer; text-decoration:none; z-index:2; }
       .att-dl:hover { color:var(--accent-2); border-color:var(--accent-2); }
+      /* 파일 메뉴 ⋯ — 글자는 여기서 그린다(말풍선 글에 섞이면 답글 인용·복사에 들어간다). */
+      .att-more { position:absolute; top:-7px; right:-7px; width:17px; height:17px; border-radius:50%; background:rgb(var(--bg-soft-rgb) / .96); border:1px solid var(--border-strong); color:var(--text); font-size:0.5625rem; line-height:1; display:flex; align-items:center; justify-content:center; cursor:pointer; padding:0; z-index:2; }
+      .att-more::before { content:"⋯"; }
+      .att-more:hover, .att-more:focus-visible { color:var(--accent-2); border-color:var(--accent-2); }
+      /* 주 입력이 터치인 기기 — 길게 누르기가 파일 메뉴다. 글자 선택·iOS 링크 메뉴가 겹치지 않게 파일 대상에서만 끈다. */
+      @media (pointer: coarse) {
+        .md a[data-file-path], .att-chip[data-file-rel] { -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
+        .att-more { width:24px; height:24px; top:-10px; right:-10px; font-size:0.75rem; }
+      }
       .att-caption { font-size:0.625rem; color:var(--text-mute); line-height:1.3; max-width:200px; word-break:break-word; }
       .att-textpreview { margin:2px 0 0; padding:6px 8px; font-size:0.625rem; line-height:1.35; max-width:230px; max-height:120px; overflow:auto; background:rgb(var(--fg-rgb) / .03); border:1px solid var(--border); border-radius:8px; white-space:pre-wrap; word-break:break-word; color:var(--text-mute); font-family:var(--font-mono); }
       #right.drag-over { outline:2px dashed var(--accent-2); outline-offset:-6px; }
@@ -1985,7 +2019,7 @@
       .chat-elapsed { font-family:var(--font-mono); }
       .schedule-alerts { position:fixed; right:12px; top:54px; z-index:50; max-width:min(420px,90vw); max-height:45vh; overflow:auto; }
       .schedule-alerts button { display:block; width:100%; margin-bottom:6px; padding:12px; text-align:left; overflow-wrap:anywhere; color:var(--text); background:rgb(var(--bg-soft-rgb)); border:1px solid var(--border-strong); border-radius:12px; box-shadow:var(--shadow); }
-      #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%) translateY(20px); z-index:50; max-width:90vw; padding:11px 16px; border-radius:13px; background:rgb(var(--bg-soft-rgb) / .96); border:1px solid var(--border-strong); box-shadow:var(--shadow); color:var(--text); font-size:0.75rem; font-weight:700; opacity:0; pointer-events:none; transition:opacity .18s, transform .18s; }
+      #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%) translateY(20px); z-index:500; /* 파일 창·메뉴(400) 위 */ max-width:90vw; padding:11px 16px; border-radius:13px; background:rgb(var(--bg-soft-rgb) / .96); border:1px solid var(--border-strong); box-shadow:var(--shadow); color:var(--text); font-size:0.75rem; font-weight:700; opacity:0; pointer-events:none; transition:opacity .18s, transform .18s; }
       #toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
       #toast.warn { border-color:rgb(var(--warn-rgb) / .45); } #toast.bad { border-color:rgb(var(--bad-rgb) / .5); } #toast.good { border-color:rgb(var(--good-rgb) / .45); }
       .home-action.danger:hover { border-color:rgb(var(--bad-rgb) / .4); }
@@ -2098,7 +2132,7 @@
       .cm-item .cm-sub-arrow { flex:none; margin-left:auto; color:var(--text-dim); }
       .cm-item.cm-open { background:var(--card-hover); }
       .cm-sep { height:1px; margin:5px 4px; background:var(--border); flex:none; }
-      .cm-header { padding:6px 10px 4px; font-size:0.6875rem; font-weight:650; color:var(--text-mute); }
+      .cm-header { padding:6px 10px 4px; font-size:0.6875rem; font-weight:650; color:var(--text-mute); overflow-wrap:anywhere; }
       @media (max-width: 900px) {
         .ctx-menu { min-width:180px; max-width:min(320px, 92vw); }
         .cm-item { padding:11px 12px; font-size:0.84375rem; } /* 터치 타깃 확대. */

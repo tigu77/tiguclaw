@@ -19,18 +19,21 @@
 import { coreMcpServer } from "./_core-server.js";
 import { z } from "zod";
 import { tool, type McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
-import { DIRECTIVE_INDEX_CAP_BYTES, directivePromptLine } from "../../prompt-assembly.js";
-import { BLOCK_BEGIN, BLOCK_END, deleteDirective, listDirectives, upsertDirective } from "../../../store/self-growth-md.js";
+import { DIRECTIVE_INDEX_CAP_BYTES, directivePromptLine, directiveTag } from "../../prompt-assembly.js";
+import {
+  BLOCK_BEGIN, BLOCK_END, confirmedAfterWrite, deleteDirective, listDirectives, upsertDirective,
+} from "../../../store/self-growth-md.js";
 import { onDemand } from "../tool-load-policy.js";
 
 /** 한 줄 규칙 길이 상한(글자). 길면 한 줄이 아니라 문단이고, 문단은 스킬·문서 자리다. */
 export const FEEDBACK_TEXT_MAX = 200;
 const KEY_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 
-type Existing = { key: string; source: string; text: string };
+type Existing = { key: string; source: string; text: string; confirmed?: boolean };
 
 export type FeedbackPlan =
-  | { ok: true; action: "set"; key: string; text: string; userBytes: number; userCount: number }
+  // confirmed = «이 문장을 사용자가 확인했다» 는 이번 호출의 근거. 남는 상태는 저장소가 정한다(`confirmedAfterWrite`).
+  | { ok: true; action: "set"; key: string; text: string; confirmed: boolean; userBytes: number; userCount: number }
   | { ok: true; action: "retire"; key: string }
   | { ok: true; action: "list" }
   | { ok: false; reason: string };
@@ -70,17 +73,19 @@ export const planFeedback = (
   if ([...text].length > FEEDBACK_TEXT_MAX) {
     return { ok: false, reason: `규칙이 ${String(FEEDBACK_TEXT_MAX)}자를 넘습니다 — 한 줄로 줄이세요.` };
   }
-  const next = [...existing.filter((d) => d.key !== key), { key, source: "user", text }];
+  const confirmed = args.confirmed === true;
+  const landing = confirmedAfterWrite(existing.find((d) => d.key === key), { source: "user", text, confirmed });
+  const next: Existing[] = [...existing.filter((d) => d.key !== key), { key, source: "user", text, confirmed: landing }];
   const userBytes = userPromptBytes(next);
   if (userBytes > DIRECTIVE_INDEX_CAP_BYTES) {
     return {
       ok: false,
       reason:
-        `사용자 확정 지침이 상한(${String(DIRECTIVE_INDEX_CAP_BYTES)}B)을 넘습니다(이 규칙을 넣으면 ${String(userBytes)}B). ` +
+        `사용자 쪽(user) 지침이 상한(${String(DIRECTIVE_INDEX_CAP_BYTES)}B)을 넘습니다(이 규칙을 넣으면 ${String(userBytes)}B). ` +
         "비슷한 기존 규칙과 합쳐(같은 key 로 set) 줄이거나, 더는 안 쓰는 규칙을 retire 한 뒤 다시 시도하세요.",
     };
   }
-  return { ok: true, action, key, text, userBytes, userCount: next.filter((d) => d.source === "user").length };
+  return { ok: true, action, key, text, confirmed, userBytes, userCount: next.filter((d) => d.source === "user").length };
 };
 
 const result = (text: string, isError = false) => ({
@@ -113,18 +118,23 @@ const confirmFeedbackNow = async (
     if (existing.length === 0) return { text: "확정 지침이 없습니다.", isError: false };
     const lines = [...existing]
       .sort((a, b) => (a.source === b.source ? 0 : a.source === "user" ? -1 : 1))
-      .map((d) => `- ${d.key} [${d.source}] ${d.text.split("\n")[0]}`);
-    return { text: `확정 지침 ${String(existing.length)}개 (key [출처] 본문):\n${lines.join("\n")}`, isError: false };
+      .map((d) => `- ${d.key} [${directiveTag(d)}] ${d.text.split("\n")[0]}`);
+    return {
+      text:
+        `확정 지침 ${String(existing.length)}개 (key [출처] 본문 — user·확인=사용자가 확인한 문장, user·해석=비서가 반응을 해석한 문장, ` +
+        `user=확인 여부 미상, auto=옛 자동 지침):\n${lines.join("\n")}`,
+      isError: false,
+    };
   }
   if (plan.action === "retire") {
     return (await deleteDirective(plan.key))
       ? { text: `'${plan.key}' 지침을 내렸습니다.`, isError: false }
       : { text: `'${plan.key}' 지침을 내리지 못했습니다.`, isError: true };
   }
-  const landed = await upsertDirective({ key: plan.key, text: plan.text, source: "user" }).catch(() => null);
+  const landed = await upsertDirective({ key: plan.key, text: plan.text, source: "user", confirmed: plan.confirmed }).catch(() => null);
   if (landed === null) return { text: "확정 지침 파일에 쓰지 못했습니다.", isError: true };
   return {
-    text: `올렸습니다 — 다음 턴부터 적용됩니다. 사용자 확정 지침 ${String(plan.userCount)}개 · ${String(plan.userBytes)}/${String(DIRECTIVE_INDEX_CAP_BYTES)}B.`,
+    text: `[${directiveTag(landed)}] 로 올렸습니다 — 다음 턴부터 적용됩니다. 사용자 쪽(user) 지침 ${String(plan.userCount)}개 · ${String(plan.userBytes)}/${String(DIRECTIVE_INDEX_CAP_BYTES)}B.`,
     isError: false,
   };
 };
@@ -142,6 +152,13 @@ export const createDirectivesMcpServer = (): McpSdkServerConfigWithInstance => {
         .string()
         .optional()
         .describe("한 줄 규칙(set 일 때). 상황을 앞에: «변경 기록을 쓸 때: 예시를 넣지 않는다»"),
+      confirmed: z
+        .boolean()
+        .optional()
+        .describe(
+          "set 일 때. 사용자에게 **이 문장**을 보였고 사용자가 그대로 기억하라고 분명히 동의했을 때만 true. " +
+            "반응을 보고 정리한 규칙이면 생략 — 비서 해석으로 적힌다. 문장을 고치면 이전 확인은 이어지지 않는다",
+        ),
       action: z.enum(["set", "retire", "list"]).optional().describe("set(기본) · retire · list(지금 있는 지침과 key 보기)"),
     },
     async (args) => {

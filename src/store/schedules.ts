@@ -33,6 +33,8 @@ export interface ScheduleRow {
   originThreadKey: string | null;
   /** 명시 선택 확인용 실행만 omit. 기존·미인식 값은 deliver. */
   reportDefault: "deliver" | "omit";
+  /** 반복 예약(cron)의 종료 시각(ms, 배타 경계 — 이 시각부터 받아들이는 실행은 없다). null = 끝 없음(기존 행 전부). 판정은 `isPastEnd`(core/schedule-timing). */
+  endAt: number | null;
 }
 
 interface DbScheduleRow {
@@ -54,13 +56,14 @@ interface DbScheduleRow {
   run_at: number | null;
   origin_thread_key: string | null;
   report_default: string;
+  end_at: number | null;
 }
 
 const SELECT_COLS = `id, label, cron_expr, timezone, prompt,
        dest_channel, dest_target, enabled,
        created_at, updated_at,
        last_fired_at, last_status, last_error,
-       trigger_type, keep_runs, run_at, origin_thread_key, report_default`;
+       trigger_type, keep_runs, run_at, origin_thread_key, report_default, end_at`;
 
 const toRow = (r: DbScheduleRow): ScheduleRow => ({
   reportDefault: r.report_default === "omit" ? "omit" : "deliver",
@@ -82,6 +85,7 @@ const toRow = (r: DbScheduleRow): ScheduleRow => ({
   keepRuns: typeof r.keep_runs === "number" && r.keep_runs >= 0 ? r.keep_runs : null,
   runAt: typeof r.run_at === "number" ? r.run_at : null,
   originThreadKey: typeof r.origin_thread_key === "string" && r.origin_thread_key !== "" ? r.origin_thread_key : null,
+  endAt: typeof r.end_at === "number" ? r.end_at : null,
 });
 
 export const addSchedule = (input: {
@@ -96,6 +100,7 @@ export const addSchedule = (input: {
   runAt?: number | null;
   originThreadKey?: string | null;
   reportDefault?: "deliver" | "omit";
+  endAt?: number | null;
 }): ScheduleRow => {
   const handle = getDb();
   const now = Date.now();
@@ -107,8 +112,8 @@ export const addSchedule = (input: {
       `INSERT INTO schedules
        (label, cron_expr, timezone, prompt, dest_channel, dest_target,
         enabled, created_at, updated_at,
-        last_fired_at, last_status, last_error, trigger_type, keep_runs, run_at, origin_thread_key, report_default)
-       VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?)`,
+        last_fired_at, last_status, last_error, trigger_type, keep_runs, run_at, origin_thread_key, report_default, end_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       input.label,
@@ -124,6 +129,7 @@ export const addSchedule = (input: {
       input.runAt ?? null,
       input.originThreadKey ?? null,
       input.reportDefault === "omit" ? "omit" : "deliver",
+      input.endAt ?? null,
     );
   const id = Number(result.lastInsertRowid);
   const created = getSchedule(id);
@@ -177,6 +183,7 @@ export const updateSchedule = (
     runAt: number | null;
     originThreadKey: string | null;
     reportDefault: "deliver" | "omit";
+    endAt: number | null;
   }>,
 ): ScheduleRow | undefined => {
   const existing = getSchedule(id);
@@ -232,6 +239,10 @@ export const updateSchedule = (
     sets.push("report_default = ?");
     vals.push(patch.reportDefault === "omit" ? "omit" : "deliver");
   }
+  if (patch.endAt !== undefined) {
+    sets.push("end_at = ?");
+    vals.push(patch.endAt);
+  }
   if (sets.length === 0) return existing;
 
   sets.push("updated_at = ?");
@@ -275,6 +286,25 @@ export const deleteSchedule = (id: number): boolean => {
   const result = handle.prepare(`DELETE FROM schedules WHERE id = ?`).run(id);
   deleteTriggerRuns(SCHEDULE_RUN_LOG, id); // 그 스케줄의 발화 기록도 같이 간다
   return result.changes > 0;
+};
+
+
+/**
+ * 종료 시각이 지난 반복 예약을 **끈다**(지우지 않는다 — 발화 기록·`last_*` 보존, 설계 §4.2-3 · D1). 바뀐 id 를 돌려준다.
+ *  조건이 한 문장 안에 있어(better-sqlite3 동기) 끝을 늘리거나 지운 행·종류를 바꾼 행은 바뀌지 않는다. id 단위라 남의 예약은 건드릴 수 없다.
+ *  `busyIds` = 실행 중 ∪ 전달 재전송 대기 — 이미 받아들인 실행·마지막 결과 복구를 사용자 «끄기» 처럼 취소하지 않게 뺀다.
+ */
+export const expireSchedules = (now: number, busyIds: readonly number[]): number[] => {
+  const busy = busyIds.filter((id) => Number.isSafeInteger(id));
+  const notBusy = busy.length > 0 ? ` AND id NOT IN (${busy.map(() => "?").join(", ")})` : "";
+  const rows = getDb()
+    .prepare(
+      `UPDATE schedules SET enabled = 0, updated_at = ?
+       WHERE enabled = 1 AND trigger_type = 'cron' AND end_at IS NOT NULL AND end_at <= ?${notBusy}
+       RETURNING id`,
+    )
+    .all(now, now, ...busy) as Array<{ id: number }>;
+  return rows.map((r) => r.id);
 };
 
 export { KEEP_RUNS_MAX } from "./trigger-runs.js";

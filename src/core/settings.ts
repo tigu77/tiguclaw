@@ -22,6 +22,7 @@ import { createRequire } from "node:module";
 import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { PROVIDER_REGISTRY } from "./llm-runtime/provider-registry.js";
+import { isExecutorId } from "./llm-runtime/executor-registry.js";
 import { readSettingsRootForWrite, writeSettingsRootAtomic } from "./settings-file.js";
 import { getEventBus } from "./eventbus.js";
 import { appRoot, getPaths, projectScope, projectScopeLegacy } from "./paths.js";
@@ -83,7 +84,21 @@ export interface ModelProfile {
    *  고를 수 없는 색이 예쁘지 않게 나오는 쪽이 더 나쁘다.
    */
   color?: string;
+  /** 이 프로파일을 더한 플러그인. 사용자가 만든 것이 아니라서, 지정이 없을 때의 기본은 이것을 마지막에 고른다(`getDefaultProfileName`). */
+  addedBy?: string;
+  /** 파일에 없는 자동 조립이다(`AUTO_PROFILE`). */
+  auto?: true;
 }
+
+/**
+ * **플러그인이 더한 프로파일만 있을 때 함께 보이는 자동 조립** (2026-12-23). 프로파일이 하나라도 있으면 빌트인 자동 조립이 꺼지는데, 플러그인이 모델을
+ * 하나 더했다고 쓰던 기본이 사라지면 안 된다. 파일에는 적지 않는다 — 읽을 때마다 지금 인증된 것으로 만들고, 사용자가 프로파일을 만들면 종전처럼 사라진다.
+ * 이름이 `default` 가 아닌 것은 그 이름이 «상속» 별칭이라서다(`normalizeSessionModelProfile`).
+ * 조립은 인증 판정을 아는 `llm-runtime/builtin-profiles.ts` 가 꽂는다.
+ */
+export const AUTO_PROFILE = "auto";
+let autoProfile: (cwd: string) => ModelProfile | undefined = () => undefined;
+export const setAutoProfileSource = (source: typeof autoProfile): void => { autoProfile = source; };
 
 /** `#rrggbb` 만 통과 — 대시보드가 이 값을 CSS 로 쓴다(주입 차단은 여기 한 곳). */
 export const isBadgeColor = (v: unknown): v is string =>
@@ -104,6 +119,7 @@ export const profileToSettingsJson = (p: ModelProfile): Record<string, unknown> 
   ),
   ...(p.fallback !== undefined ? { fallback: p.fallback } : {}),
   ...(p.color !== undefined ? { color: p.color } : {}),
+  ...(p.addedBy !== undefined ? { addedBy: p.addedBy } : {}),
 });
 
 /** 표시·파싱용 spec 문자열만 — 표현을 두 벌 들고 다니지 않기 위한 **파생**(정의점은 pool). */
@@ -392,6 +408,7 @@ const validateProfile = (
     return undefined;
   }
   const profile: ModelProfile = { pool };
+  if (typeof o.addedBy === "string" && o.addedBy !== "") profile.addedBy = o.addedBy;
   if (typeof o.description === "string") profile.description = o.description;
   if (typeof o.fallback === "string" && o.fallback.trim() !== "") {
     profile.fallback = o.fallback.trim();
@@ -435,6 +452,11 @@ export const loadModelProfiles = (
       if (validated !== undefined) merged[name] = validated;
     }
   }
+  const all = Object.values(merged);
+  if (all.length > 0 && all.every((p) => p.addedBy !== undefined) && merged[AUTO_PROFILE] === undefined) {
+    const auto = autoProfile(cwd);
+    if (auto !== undefined) merged[AUTO_PROFILE] = { ...auto, auto: true };
+  }
   return merged;
 };
 
@@ -442,7 +464,7 @@ export const loadModelProfiles = (
  * **홈 층에서 읽히는 프로파일 수** — 프로젝트 층을 섞지 않는다 (2026-09-29).
  * ★홈에 무엇을 쓸지 정하는 판정(옛 .env 이전·설치 마법사 시드)은 홈만 봐야 한다 — 병합값을 보면 데몬 cwd 의 프로젝트
  *  프로파일 때문에 홈 이전이 건너뛰어졌다(적대 검토 P-3). 원시 키 수가 아니라 **읽히는** 수다 — 읽히지 않는 `{ spec }`
- *  시드를 «있음» 으로 세면 다시 시드하지 않았다(P-7).
+ *  시드를 «있음» 으로 세면 다시 시드하지 않았다(P-7). 플러그인이 더한 것(`addedBy`)은 사용자가 만든 것이 아니라서 세지 않는다.
  */
 export const countHomeModelProfiles = (): number => {
   let n = 0;
@@ -451,7 +473,8 @@ export const countHomeModelProfiles = (): number => {
     const profiles = layer.settings.models?.profiles;
     if (profiles === null || typeof profiles !== "object") continue;
     for (const [name, val] of Object.entries(profiles as Record<string, unknown>)) {
-      if (validateProfile(name, val, false) !== undefined) n += 1;
+      const p = validateProfile(name, val, false);
+      if (p !== undefined && p.addedBy === undefined) n += 1;
     }
   }
   return n;
@@ -484,10 +507,17 @@ const validateProviderConfig = (
     return undefined;
   }
   const baseURL = typeof o.baseURL === "string" && o.baseURL.trim() !== "" ? o.baseURL.trim() : undefined;
-  const known = new Set(["adapter", "baseURL", "apiKeyEnv"]);
+  const known = new Set(["adapter", "baseURL", "apiKeyEnv", "addedBy"]); // addedBy = 더한 플러그인(`plugins/executor-model.ts`)
   const unknown = Object.keys(o).filter((k) => !known.has(k));
   if (diagnose && unknown.length > 0) {
     console.warn(`[settings] models.providers.${name}: 모르는 필드 ${unknown.map((k) => `\`${k}\``).join(", ")} — 무시합니다(쓰는 필드: adapter · baseURL · apiKeyEnv).`);
+  }
+  // 외부 실행기(`plugin:<이름>`)는 키도 주소도 없다 — 로그인은 상대 프로그램이 갖고 있다(2026-12-23).
+  if (isExecutorId(o.adapter.trim())) {
+    if (diagnose && (baseURL !== undefined || typeof o.apiKeyEnv === "string")) {
+      console.warn(`[settings] models.providers.${name}: 플러그인 실행기는 \`baseURL\`·\`apiKeyEnv\` 를 쓰지 않습니다 — 그 두 값은 무시합니다.`);
+    }
+    return { adapter: o.adapter.trim() };
   }
   // ★**키 없는 서버는 `"apiKeyEnv": null` 로 명시한다** (2026-09-28 — 적대 검토 3라운드 끝에 판정 방식을 바꿈).
   //  «`apiKeyEnv` 가 없으면 키 없는 서버» 로 추론했더니, 빠뜨림·오타(`apikeyEnv`)·다른 도구 철자(`apiKey`)·가짜 키가 전부
@@ -1443,8 +1473,9 @@ export const getDefaultProfileName = (
   //  이 값은 실행·표시에 영향이 없다 — 화면은 `effectiveDefaultProfileName`(빌트인이면 `default`), 실행은 `defaultPool`(빌트인 풀).
   if (explicit !== undefined && Object.keys(profiles).length === 0) return explicit;
   // 미지정/댕글링 → 첫 프로파일(순서상 처음). 없으면 "default"(어댑터 디폴트 폴백).
-  const first = Object.keys(profiles)[0];
-  return first ?? "default";
+  //  ★플러그인이 더한 것은 뒤로 미룬다 — Gemini 를 연결했다고 기본 모델이 조용히 바뀌지 않게(2026-12-23).
+  const names = Object.keys(profiles);
+  return names.find((n) => profiles[n]!.addedBy === undefined) ?? names[0] ?? "default";
 };
 
 /**

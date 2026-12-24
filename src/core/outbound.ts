@@ -112,7 +112,7 @@ export interface OutboundInput {
    *  핸들러를 우회하는 턴 밖 통지(매니저 실패 raw 통지·재시작 중단 통지·한도 안내)가 그 대화에서 도는 턴의 카드에
    *  답으로 흡수되던 것(실시간 미표시·진행 말풍선 덮어쓰기)의 근본 처방. 라이브·적재·이력·중복 키는 이미 이 표식을 따른다
    *  (`util.js` `standaloneIdOf` · `event-persist` `data.standalone`). 사본(`copyOfRecorded`)엔 싣지 않는다.
-   * 백그라운드 작업의 실패 알림 전달에 사용한다.
+   *  근거: `docs/decisions/2026-12-15-background-failure-notice-delivery.md`.
    */
   standalone?: true;
 }

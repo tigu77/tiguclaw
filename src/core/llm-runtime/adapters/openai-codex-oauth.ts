@@ -1,4 +1,4 @@
-import { failureNoticeOf, partialReportOf, withFailureNotice, withPartialReport } from "../partial-failure.js";
+import { failureNoticeOf, partialReportOf, withFailureNotice, withPartialReport, withReceivedUsage } from "../partial-failure.js";
 /**
  * 영역 A 세 번째 어댑터 — OpenAI Codex backend (ChatGPT OAuth).
  *
@@ -153,6 +153,7 @@ import type {
   RegionASdkInput,
   RegionASdkOutput,
   RegionAToolCallDeltaPayload,
+  RequestUsageEntry,
 } from "../types.js";
 import { REGION_A_SYSTEM_PROMPT as SYSTEM_PROMPT } from "./_shared-sysprompt.js";
 import { adaptClaudeMcpServer, adaptSharedClaudeMcpServer } from "./_mcp-bridge.js";
@@ -565,6 +566,14 @@ const convertMcpToolsToResponsesTools = (
 //        tool name → bridge 라우팅 테이블로 callTool 디스패치. cwd 외부 path 접근 거부.
 // 깨짐 시 error throw — V4 폴백 (claude 어댑터 자동 합류) 후속.
 
+/** 완료된 요청의 원장 사본 — 성공 반환(`withTurnTotals`)과 실패·취소 시도(`withReceivedUsage`)가 같은 모양을 쓴다. */
+const requestLedger = (requests: readonly NonNullable<CodexSseResult["usage"]>[]): RequestUsageEntry[] =>
+  requests.map(({ inputTokens, outputTokens, cachedTokens, reasoningTokens }) => ({
+    inputTokens, outputTokens,
+    ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+  }));
+
 /**
  * 턴 usage = 마지막 iteration 값(기존 계약 보존) + **턴 전체 합계**(신규, additive).
  *
@@ -581,7 +590,15 @@ export const withTurnTotals = (
   requests: readonly NonNullable<CodexSseResult["usage"]>[],
   attemptedRequests?: number,
 ): RegionASdkOutput["usage"] => {
-  if (last === undefined) return undefined;
+  // 마지막 요청의 사용량은 없지만 앞서 완료된 요청은 보고됐다(예: 완료 뒤 끊긴 요청 → usage 없는 재전송 성공) — 원장·합계는 살리고
+  //  자리값(마지막으로 **관측한** 요청)을 마지막 호출로 내지 않는다(`lastCallUnknown`, openai-agents-sdk 와 같은 계약). 보고된 요청이 없으면 종전대로 없음.
+  if (last === undefined) {
+    const seen = requests[requests.length - 1];
+    if (seen === undefined) return undefined;
+    last = { inputTokens: seen.inputTokens, outputTokens: seen.outputTokens, ...(seen.cachedTokens !== undefined ? { cachedTokens: seen.cachedTokens } : {}) };
+    const known = withTurnTotals(last, totals, requests, attemptedRequests);
+    return known === undefined ? undefined : { ...known, lastCallUnknown: true };
+  }
   // 요청별 관측값은 반환 시 복사한다. 이후 루프/호출자의 변경이 기록을 바꾸지 않는다.
   // ★`reasoningTokens` 를 여기서 **버리고 있었다** (2026-09-22, Codex 검토 ②).
   //  파서는 `output_tokens_details.reasoning_tokens` 를 이미 읽어 `usage` 에 담는데,
@@ -589,11 +606,7 @@ export const withTurnTotals = (
   //  `RunMetrics.reasoningTokens` 필드는 존재했지만 채우는 쪽이 없었다 — 타입에 자리가
   //  있는 것과 값이 흐르는 것은 다르다.
   //  ★미보고는 **생략**이다(0으로 채우지 않는다).
-  const requestUsageEntries = requests.map(({ inputTokens, outputTokens, cachedTokens, reasoningTokens }) => ({
-    inputTokens, outputTokens,
-    ...(cachedTokens !== undefined ? { cachedTokens } : {}),
-    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
-  }));
+  const requestUsageEntries = requestLedger(requests);
   const coverage = attemptedRequests === undefined ? {} : {
     unreportedRequests: Math.max(0, attemptedRequests - requests.length),
   };
@@ -1339,6 +1352,15 @@ export const runOpenAiCodex = async (
   const requestUsageEntries: NonNullable<CodexSseResult["usage"]>[] = [];
   let attemptedRequests = 0;
   let outputTokensTotal = 0;
+  /**
+   * 완료된 요청 하나의 보고 사용량을 원장·턴 합계에 넣는 **단일 지점** — 정상 반환(아래 iteration 확정)과
+   *  완료 이벤트 뒤 끊김(시도 catch)이 모두 여기로 온다. 한 요청은 둘 중 한 갈래에서만 온다(던지면 반환이 없다).
+   */
+  const recordRequestUsage = (usage: NonNullable<CodexSseResult["usage"]>): void => {
+    requestUsageEntries.push({ ...usage });
+    addUsage(usageTotals, usage);
+    outputTokensTotal += usage.outputTokens;
+  };
   /** 턴 끝 한 줄 — 붕괴가 있었을 때만 말한다(정상은 침묵). */
   const logCacheCollapses = (): void => {
     const line = describeTally(usageTotals, model);
@@ -2019,6 +2041,8 @@ export const runOpenAiCodex = async (
         //  그게 생존 신호인지 진행 이벤트인지, 긴 추론인지 정체인지 가를 수 없었다(회사돌쇠 10-05 · 맥 돌쇠 9~10월 spinning 19건).
         const iterEvents = new Map<string, number>();
         const iterItems = newCodexItemObservation();
+        // 이 시도의 요청이 완료 이벤트로 보고한 사용량 — 그 뒤 끊기거나 실패로 던지면 아래 catch 가 한 번 센다.
+        const iterReceived: { usage?: CodexSseResult["usage"] } = {};
         let lastProgressKind: CodexProgressKind | undefined;
         let lastProgressAt = 0;
         const iterStart = Date.now();
@@ -2232,6 +2256,7 @@ export const runOpenAiCodex = async (
             iterEvents.set(kind, (iterEvents.get(kind) ?? 0) + 1);
           },
           iterItems,
+          iterReceived,
         );
         if (typeof sseResult.lastEvent === "string") lastSseEvent = sseResult.lastEvent;
         {
@@ -2321,6 +2346,12 @@ export const runOpenAiCodex = async (
         // abort 가 유휴(1층)·턴(2층) 타임아웃이면 해당 에러로 승격 (facade 일관 신호,
         // 둘 다 비매칭 — I-3/TT-I3). reason 은 linkAbort 가 effectiveAc 로 보존.
         // sideEffectExecuted 시 throw 대신 fallback 텍스트는 함수 바깥 catch (§4.4)에서.
+        // 완료 이벤트까지 받은 요청이 그 뒤 끊김·보고 실패로 던져졌다 — 반환이 없어 아래 iteration 확정에 못 닿으므로 여기서 한 번 센다
+        //  (재전송·이어 쓰기·실패 rethrow 어느 쪽이든). 재시도 판정·오류 객체는 그대로다.
+        if (iterReceived.usage !== undefined) {
+          recordRequestUsage(iterReceived.usage);
+          iterReceived.usage = undefined;
+        }
         const reason = effectiveAc.signal.reason;
         if (e instanceof CodexContextLimitError) {
           if (!effectiveAc.signal.aborted && rescueContextLimit()) continue;
@@ -2594,9 +2625,7 @@ export const runOpenAiCodex = async (
         //  ★그림·PDF 가 실린 요청은 재지 않는다 — base64 는 글자가 많고 토큰은 거의 안 들어 비율이 부푼다(적대 검토 실측: 300KB 그림 하나로
         //   5.25 → 다음 요청 상한 포화 → 창 초과). 직전 값을 그대로 둔다(없으면 보수값).
         if (lastReqBytes.mediaChars === 0) recordTokenDensity(input.threadKey, lastReqBytes.total, usage.inputTokens);
-        requestUsageEntries.push({ ...usage });
-        addUsage(usageTotals, usage);
-        outputTokensTotal += usage.outputTokens;
+        recordRequestUsage(usage);
         // ★캐시 붕괴 계수 (2026-08-13) — 턴 합계(84%)만 보면 "왜 낮은지" 를 못 가른다.
         //  실측 곡선(XL 15 iteration): 96·14·94·92·13·81·89·82·10·79·10·9·98·94·62%.
         //  낮은 회차의 `cached` 는 **매번 정확히 3,456** 이었다 — 맨 앞 최소 조각만 걸린 것.
@@ -3171,8 +3200,8 @@ export const runOpenAiCodex = async (
                 output = formatToolBlock(tc.name, pre.blockReason);
                 toolErr = true;
               } else {
-                // 도구 호출 요청과 실제 실행 시작을 구분한다.
-                // 승인 대기 중에는 실행 시작으로 표시하지 않는다.
+                // ★실행 기준은 시작 표시가 아니라 **실제 브리지 호출**이다 (2026-12-15, SIWC 단계 A 판정 4 ② —
+                //  `docs/decisions/2026-12-15-siwc-minimal-validation/stage-a/REPORT.md`). 시작 표시 뒤·승인 훅을 기다리는
                 //  사이에 온 취소(/stop)는 훅이 허용해도 여기서 막는다. 여기서 `bridge.callTool` 까지 await 가 없어 이 검사와
                 //  호출 사이에 취소가 끼어들 틈이 없다. 던진 사유는 아래 catch 가 결과·끝 표시로 남기고, 다음 요청 직전 검사가
                 //  턴을 취소로 끝낸다(재전송·폴백 없음). 이미 브리지에 들어간 호출은 못 끊는다(위 orphan 한계 그대로).
@@ -3342,7 +3371,10 @@ export const runOpenAiCodex = async (
       if (err instanceof CodexBackendFailureError && failureNoticeOf(err) === undefined) {
         withFailureNotice(err, `${translate("srv.codex.backendFailed", { why: err.userWhy })}\n\n${codexFailureAdvice(err)}`);
       }
-      throw withPartialReport(err, partial);
+      const failure = withPartialReport(err, partial);
+      // 이 시도에서 이미 완료된 요청의 보고 사용량 — 시도 자체는 퍼사드·장부에서 계속 «미확인» 이다.
+      withReceivedUsage(failure, input, requestLedger(requestUsageEntries));
+      throw failure;
     };
     // ★실패·취소로 끝난 턴도 분해를 남긴다 (2026-10-03, 회사돌쇠 후속 보고) — 지금까지 끝난 요청 + 끝나지 않은 요청이
     //  어디서 멈췄나(조립 · 헤더 대기 · 첫출력 대기 · 출력 중). 성공 턴만 찍으면 가장 궁금한 턴이 안 보인다.
@@ -3608,8 +3640,14 @@ export const runOpenAiCodex = async (
         ` userText=${JSON.stringify(input.text.slice(0, 80))}`,
     );
     if ((sideEffectExecuted || toolHandlingStarted || nativeStreamAccepted || responseEmitted || executedToolNames.size > 0) && input.replay !== undefined) input.replay.blockedReason ??= "codex empty report after tools";
+    // 빈 답도 실패 시도다 — 완료된 요청의 보고 사용량은 오류에 실어 보낸다(위 `rethrow` 와 같은 규칙).
+    const emptyFailure = (message: string): Error => {
+      const failure = new Error(message);
+      withReceivedUsage(failure, input, requestLedger(requestUsageEntries));
+      return failure;
+    };
     if (!sideEffectExecuted) {
-      throw new Error(
+      throw emptyFailure(
         `codex: the final response text was empty (no side-effecting tool ran) — falling back to the next model${describeOversizeSuspicion(input.text.length)}`,
       );
     }
@@ -3619,7 +3657,7 @@ export const runOpenAiCodex = async (
       executedToolNames.size > 0
         ? `\n\n${translate("srv.codex.toolsRan", { tools: [...executedToolNames].join(", ") })}`
         : "";
-    throw new Error(`${translate("srv.codex.noSummary")}${ranList}\n\n${translate("srv.codex.checkOrAskAgain")}`);
+    throw emptyFailure(`${translate("srv.codex.noSummary")}${ranList}\n\n${translate("srv.codex.checkOrAskAgain")}`);
   }
 
   return {

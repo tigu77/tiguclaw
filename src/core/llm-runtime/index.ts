@@ -1,4 +1,4 @@
-import { markReplayBlocked } from "./partial-failure.js";
+import { failureNoticeOf, markReplayBlocked, takeReceivedUsage } from "./partial-failure.js";
 /**
  * 영역 A facade — 모델 풀 + 응답 후 통합 처리 (V5 / 2026-05-24 provider:model 통일).
  *
@@ -30,18 +30,21 @@ import {
   canReplay,
   createReplayGuard,
   replayBlockedReason,
+  type ReplayGuard,
 } from "./replay-safety.js";
 import { runClaude } from "./adapters/claude-agent-sdk.js";
 import { deliverOutbound } from "../outbound.js";
 import { runOpenAi } from "./adapters/openai-agents-sdk.js";
 import { openaiCarriesSpeed } from "./adapters/_openai-speed.js";
 import { listProviderNames, resolveProviderConn } from "./provider-registry.js";
-import { assertLiveModelAllowed, regressionModel } from "./regression-model-guard.js";
+import { assertLiveModelAllowed, regressionModel, hasRegressionExecutor } from "./regression-model-guard.js";
 import { runOpenAiCodex } from "./adapters/openai-codex-oauth.js";
+import { runPluginExecutor } from "./adapters/plugin-executor.js";
+import { isExecutorId, type ExecutorId } from "./executor-registry.js";
 import { compactHistoryAfterTurn, turnItemsReplayedChars } from "./adapters/openai-codex-oauth-history.js";
 import { blendTokenDensity } from "../../store/token-density.js";
 import { setSummarizerCooldownPort, type CooldownPort } from "./adapters/openai-codex-oauth-history.js";
-import { saveSession } from "../../store/sessions.js";
+import { getSession, saveSession } from "../../store/sessions.js";
 import { formatAttachments } from "../prompt-assembly.js";
 import { enrichTranscripts } from "./transcription/index.js";
 import {
@@ -55,6 +58,7 @@ import type {
   RegionASdkOutput,
   RegionATurnDonePayload,
   RegionATurnErrorPayload,
+  RequestUsageEntry,
 } from "./types.js";
 import { builtinPool, isSelectableProfile } from "./builtin-profiles.js";
 import { TurnTimeoutError } from "./turn-timeout.js";
@@ -84,6 +88,7 @@ import {
   AUTH_COOLDOWN_MS,
   isAuthRejected,
   formatResetAt,
+  ProviderUnavailableError,
 } from "./rate-limit.js";
 import { applyInlineSuggestion, readSuggestionSettings, withInlineSuggestion } from "../next-message-suggestion.js";
 import { redactSecrets } from "../outbound-sanitize.js";
@@ -239,9 +244,10 @@ export const isProviderUnavailable = (errStr: string): boolean =>
 
 /** 자격 증명 부재인가 — 이름 먼저, 문구는 폴백. */
 export const providerUnavailable = (e: unknown): boolean =>
-  (e instanceof Error && e.name === "ProviderUnavailableError") || isProviderUnavailable(errorDetail(e));
+  e instanceof ProviderUnavailableError || (e instanceof Error && e.name === "ProviderUnavailableError") || isProviderUnavailable(errorDetail(e));
 
-export type RegionAAdapter = "claude" | "openai" | "codex-oauth";
+/** 내장 셋, 또는 플러그인이 내는 외부 실행기(`plugin:<이름>` — `executor-registry.ts`). */
+export type RegionAAdapter = "claude" | "openai" | "codex-oauth" | ExecutorId;
 
 /** 모델 스펙 — provider 가 결정한 어댑터(런타임) + 모델 버전. model "" = 어댑터 디폴트. */
 export interface ModelSpec {
@@ -290,7 +296,7 @@ const KNOWN_ADAPTERS: Record<RegionAAdapter, true> = {
   "codex-oauth": true,
 };
 const isKnownAdapter = (a: string): a is RegionAAdapter =>
-  Object.prototype.hasOwnProperty.call(KNOWN_ADAPTERS, a);
+  isExecutorId(a) || Object.prototype.hasOwnProperty.call(KNOWN_ADAPTERS, a);
 
 // 사용자 정의 provider → 어댑터. 하드코딩 5종에 없는 provider 만 settings.json models.providers
 // 에서 해석(known adapter 검증). 미지 provider·미지 adapter → undefined(parseModelSpec 이 drop).
@@ -359,7 +365,7 @@ export const parseModelSpec = (raw: string, cwd?: string): ModelSpec | null => {
  */
 export const speedCostKeyFor = (raw: string, cwd?: string): string | undefined => {
   const spec = parseModelSpec(raw, cwd);
-  if (spec === null) return undefined;
+  if (spec === null || isExecutorId(spec.adapter)) return undefined; // 외부 실행기는 «빠름» 을 읽지 않는다(계약에 없다).
   if (spec.adapter !== "openai") return spec.adapter;
   const conn = resolveProviderConn(spec.provider, cwd);
   if (conn === null) return undefined;
@@ -663,6 +669,8 @@ const callAdapter = (
       return runOpenAi(input);
     case "codex-oauth":
       return runOpenAiCodex(input);
+    default:
+      return runPluginExecutor(adapter, input);
   }
 };
 
@@ -928,7 +936,7 @@ export const publishTurnDone = (
       // 거짓값 금지 — 어댑터가 보고한 경우만 포함(미보고 시 키 생략).
       ...(output.model !== undefined && output.model !== null && output.model !== ""
         ? { model: output.model }
-        : spec.model !== ""
+        : spec.model !== "" && output.modelUnknown !== true
           ? { model: spec.model }
           : {}),
       // 실제로 보낸 추론 강도 — 어댑터가 알려준 값만(화면이 설정을 다시 읽어 계산하지 않는다).
@@ -996,6 +1004,33 @@ export const publishTurnDone = (
   }
 };
 
+/**
+ * 취소로 끝난 시도 — 실패가 아니므로 `turn_error` 를 내지 않지만(건강 점검·실패 집계 제외),
+ * 그 시도가 쓴 사용량은 보고되지 않았다는 사실은 남긴다. 없으면 잡 합계가 완전한 값처럼 보인다.
+ */
+const publishTurnCancelled = (
+  spec: ModelSpec, input: RegionASdkInput, durationMs: number, received?: RequestUsageEntry[],
+): void => {
+  if (input.internal === true) return;
+  try {
+    getEventBus().publish({
+      type: "llm.turn_cancelled",
+      ts: Date.now(),
+      payload: {
+        channel: input.channel,
+        threadKey: input.threadKey,
+        adapter: adapterLabel(spec.adapter),
+        durationMs,
+        ...(spec.model !== "" ? { model: spec.model } : {}),
+        // 취소 전에 이미 완료된 요청의 보고 사용량 — 시도 전체는 여전히 미확인이다(장부가 하한으로 센다).
+        ...(received !== undefined && received.length > 0 ? { requestUsageEntries: received } : {}),
+      },
+    });
+  } catch (pubErr) {
+    console.error("llm-runtime: turn_cancelled publish failed:", pubErr);
+  }
+};
+
 const publishTurnError = (
   spec: ModelSpec,
   /**
@@ -1014,6 +1049,8 @@ const publishTurnError = (
    *  사유가 통째로 사라진다. 같은 파일이 이미 겪은 실패 모양이다(485자에 해설 유실).
    */
   blockedReason?: string,
+  /** 실패 전에 이미 완료된 요청의 보고 사용량(`takeReceivedUsage`). 시도 전체는 여전히 미확인이다. */
+  received?: RequestUsageEntry[],
 ): void => {
   try {
     const raw = errorDetail(e);
@@ -1045,6 +1082,7 @@ const publishTurnError = (
       ...(input.workerDepth !== undefined
         ? { workerDepth: input.workerDepth }
         : {}),
+      ...(received !== undefined && received.length > 0 ? { requestUsageEntries: received } : {}),
     };
     getEventBus().publish({
       type: "llm.turn_error",
@@ -1522,7 +1560,7 @@ const clearCooldownsWhere = (match: (key: string) => boolean): string[] => {
 const recordMainContext = (spec: ModelSpec, input: RegionASdkInput, output: RegionASdkOutput): void => {
   try {
     const provider = spec.provider ?? ADAPTER_TO_PROVIDER[spec.adapter];
-    const model = output.model !== undefined && output.model !== null && output.model !== "" ? output.model : spec.model;
+    const model = output.model !== undefined && output.model !== null && output.model !== "" ? output.model : output.modelUnknown === true ? "" : spec.model;
     const input_ = currentUsage(output).input;
     const policy = output.contextPolicy;
     const c = policy?.compaction;
@@ -1541,6 +1579,49 @@ const recordMainContext = (spec: ModelSpec, input: RegionASdkInput, output: Regi
     });
   } catch (e) {
     console.error("llm-runtime: session context record failed:", e);
+  }
+};
+
+/** 이력에 남기는 사용자 글 — 어댑터가 프롬프트에 붙이는 것과 같은 첨부 블록을 앞에 둔다. */
+const storedUserText = (input: RegionASdkInput): string => {
+  const attachmentBlock = formatAttachments(input.attachments);
+  return attachmentBlock.length > 0 ? `${attachmentBlock}\n\n${input.text}` : input.text;
+};
+
+/**
+ * 되돌릴 수 없는 도구가 시작된 뒤 실패한 턴을 이력에 남긴다(2026-12-22). `persistOutput` 은 성공만 적어서, 연결이 돌아온 뒤
+ *  «이어서 해줘» 를 받은 모델이 원 요청도 이미 시작된 도구도 몰랐다 — 사용자가 요청을 되풀이하면 같은 도구가 또 돈다.
+ */
+const persistFailedTurn = (input: RegionASdkInput, replay: ReplayGuard, e: unknown): void => {
+  try {
+    const channel = input.sessionChannel ?? input.channel;
+    const sid = `failed-${randomUUID()}`;
+    // 부분 답변 전문은 넣지 않는다 — 길면 이력 글자 상한에 걸려 이 행이나 바로 앞 원 요청이 통째로 빠진다. 원인·안내는 공급자
+    //  오류 본문이 그대로 들어와 길어질 수 있어 자른다(가린 뒤에 잘라야 비밀값이 반 토막으로 남지 않는다).
+    const brief = (s: string): string => redactSecrets(s).slice(0, 2_000);
+    // 다른 차단 사유(문맥 구조 등)가 먼저 적혔으면 거기엔 도구 이름이 없다 — «어느 도구가 시작됐나» 는 늘 따로, 자르지 않고 적는다.
+    const started = replayBlockedReason({ ...replay, blockedReason: undefined });
+    appendApiTurn({
+      channel,
+      threadKey: input.threadKey,
+      claudeSessionId: sid,
+      userContent: storedUserText(input),
+      assistantContent: [
+        brief(errorDetail(e)),
+        brief(failureNoticeOf(e) ?? ""),
+        redactSecrets(replay.blockedReason ?? ""),
+        redactSecrets(started),
+      ].filter((part) => part !== "").join("\n\n"),
+    });
+    // Claude 어댑터는 세션 행이 있을 때만 이력을 싣는다 — 첫 턴이 실패한 대화엔 행이 없어 만든다(해시 없음 = resume 안 함).
+    //  이미 있는 행은 건드리지 않는다(resume sid·모델 보존).
+    if (getSession(channel, input.threadKey) === undefined) {
+      saveSession({
+        channel, threadKey: input.threadKey, claudeSessionId: sid, model: null, systemPromptHash: null, preserveSessionId: true,
+      });
+    }
+  } catch (err) {
+    console.error(`llm-runtime: failed-turn persist failed (thread=${input.threadKey}):`, err);
   }
 };
 
@@ -1628,11 +1709,7 @@ const persistOutput = (
       // loadThreadHistory 가 과거 codex 첨부 사실·경로를 소실. 어댑터가 prompt 에
       // prepend 하는 것과 *동일* formatAttachments 결과를 persist content 에도 prepend
       // (의미적으로 claude jsonl 과 동등, 중복/불일치 0). 첨부 없으면 "" → 현행 동등.
-      const attachmentBlock = formatAttachments(input.attachments);
-      const userContent =
-        attachmentBlock.length > 0
-          ? `${attachmentBlock}\n\n${input.text}`
-          : input.text;
+      const userContent = storedUserText(input);
       // 기록은 모델이 낸 모양 그대로(제안 태그 포함) — Claude 기록과 같은 모양이라 다음 턴 이력이 어댑터마다 갈리지 않는다.
       //  ★제안을 껐으면 다시 붙이지 않는다 — 안 그러면 «지난 답 모방» 이 꺼진 기능의 태그를 계속 낳는다(적대 검토).
       const storedAssistant = readSuggestionSettings().enabled ? withInlineSuggestion(output.text, output.nextSuggestion) : output.text;
@@ -1702,14 +1779,16 @@ const runPool = async (
     // 성공/실패 경로에서 정확히 1회 (turn_done XOR turn_error). 발행 자체는 best-effort
     // (publishTurnDone/Error 내부 try/catch) — 턴/데몬 안 죽임(임무 §4).
     const startedAt = Date.now();
+    // model "" → undefined (어댑터 디폴트). input.model 로 주입.
+    // provider 운반 — openai 어댑터가 self-lookup 으로 baseURL/apiKey 해석.
+    // claude/codex 어댑터는 이 필드를 읽지 않음(무시) → 회귀 0.
+    // ★이 객체가 곧 «이 어댑터 호출» 이다 — 실패·취소 시도의 수신 사용량을 이 호출 몫으로만 꺼낸다(`takeReceivedUsage`).
+    const adapterInput: RegionASdkInput = {
+      ...adapterInputFor(input, spec),
+      replay, // 어댑터 내부 재시작(claude fresh·openai no-tools)도 같은 상태를 본다.
+    };
     try {
-      // model "" → undefined (어댑터 디폴트). input.model 로 주입.
-      // provider 운반 — openai 어댑터가 self-lookup 으로 baseURL/apiKey 해석.
-      // claude/codex 어댑터는 이 필드를 읽지 않음(무시) → 회귀 0.
-      const output = await callAdapter(spec.adapter, {
-        ...adapterInputFor(input, spec),
-        replay, // 어댑터 내부 재시작(claude fresh·openai no-tools)도 같은 상태를 본다.
-      });
+      const output = await callAdapter(spec.adapter, adapterInput);
       // ★인라인 제안 뜯기 — **persist·publish 보다 앞**, 어댑터별 분기 0 (2026-08-25).
       //  여기가 세 어댑터의 유일한 합류점이라, 여기서 벗기면 transcripts·turn_done·
       //  channel.message.out·응답이 **전부** 깨끗하다. 아래 한 곳이라도 놓치면 사용자
@@ -1743,13 +1822,20 @@ const runPool = async (
         const notice = translate("srv.openai.answeredWithoutTools", { model: output.model || spec.model });
         return { ...output, text: output.text === "" ? notice : `${output.text}\n\n${notice}`, runtimeNotice: notice };
       }
+      // 외부 실행기가 실은 안내(전달 여부를 모르는 추가 지시) — 자리는 위와 같이 저장 **뒤**.
+      if (output.runtimeNotice !== undefined && input.internal !== true) {
+        return { ...output, text: output.text === "" ? output.runtimeNotice : `${output.text}\n\n${output.runtimeNotice}` };
+      }
       return output;
     } catch (e) {
+      // 이 시도에서 이미 완료된 요청의 보고 사용량(어댑터가 오류에 실었으면) — 꺼내면서 지운다(한 번만 집계).
+      const received = takeReceivedUsage(e, adapterInput);
       // 사용자 /stop 취소 = 실패 아님 → turn_error 미발행(실패 집계·건강 점검 오염 방지) +
       // 폴백 단락(같은 abortSignal 이라 다음 모델도 즉시 죽음 = 무의미). abort reason 의 name 으로
       // 판별 — 판정은 `stoppedByUser`(core/steering.ts) 한 곳. 핸들러가
       // turnAc.signal.reason 으로 조용히 종료(사용자엔 /stop 이 이미 안내).
       if (stoppedByUser(input.abortSignal)) {
+        publishTurnCancelled(spec, input, Date.now() - startedAt, received);
         throw e;
       }
       // 잡 취소(WorkerCancelledError) = 실패 아님 (U-I4 개정) — worker 취소, 그리고 claude
@@ -1760,6 +1846,7 @@ const runPool = async (
       // 다음 모델도 즉시 죽음 = 무의미, 또 Task 취소는 폴백=재실행이라 "stop 이 실제 stop" 위반).
       // worker 경로는 onWorkerComplete 가 이미 status="cancelled" 를 보존한다.
       if (e instanceof Error && e.name === "WorkerCancelledError") {
+        publishTurnCancelled(spec, input, Date.now() - startedAt, received);
         throw e;
       }
       // ★★**부작용이 시작됐으면 다음 후보로 넘기지 않는다** (2026-09-14).
@@ -1856,7 +1943,7 @@ const runPool = async (
               ? translate("srv.limit.authRejected", { adapter: adapterLabel(spec.adapter) })
               : translate("srv.limit.reached", { adapter: adapterLabel(spec.adapter), when })) +
             (replayBlocked
-              ? "\n" + translate("srv.limit.replayBlocked")
+              ? "\n" + (replay.handedOff === true ? translate("srv.limit.handedOff") : translate("srv.limit.replayBlocked"))
               : !canSwitch
                 ? ""
                 : "\n" +
@@ -1885,19 +1972,25 @@ const runPool = async (
           e,
           Date.now() - startedAt,
           blockedReason,
+          received,
         );
       }
       // 2층 턴 타임아웃(§6) — 폴백 단락. 턴 전체가 wall-clock 초과로 죽은 것이라
       // 다음 spec 으로 폴백해봐야 같은 turn signal 이 이미 abort 라 즉시 또 죽는다(무의미).
       // TurnTimeoutError 는 isModelRejected 비매칭(TT-I3)이라 runRegionA 의 override
       // 자동폴백도 안 타고 핸들러로 직행 → "⏱️ 중단" 정직 보고. 여기서 명시 단락해 깔끔히.
-      if (e instanceof TurnTimeoutError) throw e;
-      if (externallyAborted) throw e;
+      if (e instanceof TurnTimeoutError || externallyAborted) {
+        // 외부 실행기에 이미 넘긴 요청은 남긴다 — 다음 턴이 모르면 같은 일을 또 시킨다. 내장 실행기는 종전 그대로(안 남긴다).
+        if (replay.handedOff === true && input.internal !== true) persistFailedTurn(input, replay, e);
+        throw e;
+      }
       // 부작용 이후 폴백 금지 — 후처리(쿨다운·안내·turn_error)를 **지나고 나서** 단락한다.
       if (replayBlocked) {
         // Keep the cause intact for downstream workers as well as this facade.
         // Replay prohibition is separately available to displays and failure consumers.
         if (blockedReason !== undefined) markReplayBlocked(e, blockedReason);
+        // 차단 사유만 있고 부작용은 없는 실패(읽기·부분 글 뒤)는 남기지 않는다 — 다시 해도 두 번 실행될 것이 없다.
+        if ((replay.unsafe || replay.handedOff === true) && input.internal !== true) persistFailedTurn(input, replay, e);
         if (kind === "limit") markResumable(e, blockedReason);
         throw e;
       }
@@ -1935,7 +2028,7 @@ const runPool = async (
 //  그 주입으로 받고, Codex·Claude 입구는 각자의 규칙으로 다시 막는다. ★facade 앞단(전사·자격증명 따라가기·티어 해석)도 함께 열리므로
 //  주입은 `fetch` 를 표식 없이 막은 회귀 자식에서만 쓴다(적대 검토 지적 — «OpenAI 경로만 연다» 는 부정확했다).
 export const assertRuntimeModelAllowed = (): void => {
-  if (!adapterForTest && regressionModel() === undefined) assertLiveModelAllowed({ fetchOnly: true });
+  if (!adapterForTest && regressionModel() === undefined && !hasRegressionExecutor()) assertLiveModelAllowed({ fetchOnly: true });
 };
 
 export const runRegionA = async (

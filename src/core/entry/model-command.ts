@@ -104,7 +104,7 @@ export const handleModelMenu = async (msg: IncomingMessage, args: string): Promi
       return true;
     }
     // 검증→원자 저장→소비 사이 await를 두지 않는다. 실패 시 기존 raw/profile이 모두 남는다.
-    applySessionModelProfile(canonicalSessionChannel(msg.threadKey, msg.channel), msg.threadKey, name);
+    applySessionModelProfile(canonicalSessionChannel(msg.threadKey, msg.channel), msg.threadKey, name, "command");
     menus.delete(token);
     await replyCommand(msg, `${t("srv.model.menu.selected")}\n${renderSessionModelStatus(msg)}`);
   } catch {
@@ -163,7 +163,7 @@ export const handleModelRawCommand = async (msg: IncomingMessage, args: string, 
   }
   // canonical 저장 — region specLabel 이 adapter→provider 복원 보장(round-trip 안전).
   // 원문이 아니라 정규화된 provider:model 풀을 저장해 router 재-parse 가 항상 성공.
-  const canonical = applySessionModelOverride(sidChannel, msg.threadKey, validPool);
+  const canonical = applySessionModelOverride(sidChannel, msg.threadKey, validPool, "command");
   // sanity 경고 — 각 유효 spec(canonical 라벨)에 prefix 휴리스틱 적용, 합산.
   const sanityWarnings = validPool
     .map((s) => modelSpecSanityWarning(specLabel(s)))

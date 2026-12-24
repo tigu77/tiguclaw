@@ -1,6 +1,6 @@
 /**
  * `openai-hook-wait-cancel` 의 자식 — 실제 OpenAI 어댑터(`runOpenAi`)에서 **승인 훅을 기다리는 사이 취소**가 오면,
- * OpenAI 도구의 승인 대기 중 취소 경로를 검사한다.
+ * 훅이 허용해도 도구가 실제로 불리지 않는지 센다. Codex `hook-wait-cancel`(SIWC 단계 A 판정 4 ②)의 OpenAI 쪽 짝이다.
  * 모델 호출 0(회귀 모델 주입) · 네트워크 차단 · 합성 자식 홈만 쓴다.
  * - 부작용 도구 Write 로 «브리지가 실제로 불렸나»(파일 생성)·replay 부작용 표식·PostToolUse 발행을 직접 센다.
  * - 승인 훅 = 진입 표식 → 0.5초 대기 → 허용(exit 0)·허용 표식. 훅은 Node 픽스처(`nodeCommand`)라 Windows `cmd` 에서도 같다.

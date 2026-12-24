@@ -72,6 +72,26 @@ export const check: RegressionCheck = {
         String(turnSpend({ outputTokens: 5 })),
       ),
     );
+    // ① 입력 칸 0 — 자리값(원장 없음)은 «없음», 보고된 0(요청 원장 있음)은 원장 보고값의 합(2026-12-22 usage5).
+    {
+      const zeroIn = turnSpend({ inputTokens: 0, outputTokens: 30, requestUsageEntries: [{ inputTokens: 0, outputTokens: 30 }] });
+      const zeros = turnSpend({ inputTokens: 0, outputTokens: 0, requestUsageEntries: [{ inputTokens: 0, outputTokens: 0 }] });
+      const placeholder = turnSpend({ inputTokens: 0, outputTokens: 0 });
+      const placeholderLast = turnSpend({ inputTokens: 0, outputTokens: 40, cachedTokens: 0, iterations: 1, inputTokensTotal: 950,
+        requestUsageEntries: [{ inputTokens: 950, outputTokens: 40, cachedTokens: 800 }] });
+      const twoZero = turnSpend({ inputTokens: 0, outputTokens: 20, iterations: 2, inputTokensTotal: 0, outputTokensTotal: 50,
+        requestUsageEntries: [{ inputTokens: 0, outputTokens: 30 }, { inputTokens: 0, outputTokens: 20 }] });
+      const bad = turnSpend({ inputTokens: 0, outputTokens: 30, requestUsageEntries: [{ inputTokens: 0 }] });
+      out.push(assert(
+        "① 입력 0 — 원장 있으면 보고값 합(0·30 / 0·0 / 자리값 0 대신 원장 950 / 2요청 0·50) · 원장 없거나 모양이 틀리면 «없음»",
+        JSON.stringify(zeroIn) === JSON.stringify({ input: 0, output: 30, requests: 1 }) &&
+          JSON.stringify(zeros) === JSON.stringify({ input: 0, output: 0, requests: 1 }) &&
+          placeholder === undefined &&
+          JSON.stringify(placeholderLast) === JSON.stringify({ input: 950, output: 40, cached: 800, requests: 1 }) &&
+          JSON.stringify(twoZero) === JSON.stringify({ input: 0, output: 50, requests: 2 }) && bad === undefined,
+        JSON.stringify({ zeroIn, zeros, placeholder, placeholderLast, twoZero, bad }),
+      ));
+    }
 
     // ① 소비처는 층을 다시 고르지 않는다 — `*TokensTotal` 을 직접 읽는 순간 두 번째 규칙이 생긴다.
     //  대상: 채팅 줄(token-delta) · 게이트웨이 · 로그 적중률 집계. (생산자인 어댑터·발행자의

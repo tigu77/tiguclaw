@@ -59,6 +59,19 @@
 
       // 항목 수집(§1.2) — 등록 provider(들) concat + 외부 기여(type 매칭) append. 외부 항목은
       // contributed:true 로 태깅(실행 시 보안 경계 재확인용, executeMenuAction 참조).
+      /**
+       * 이 대상에 보일 외부 기여 항목. 화면 종류를 모르는 일반 고리 둘 — `ctx.external === false` 면 하나도 합치지 않고,
+       *  항목에 `ext` 가 있으면 `ctx.ext` 와 맞을 때만 낸다.
+       * ★`children` 은 떼어 낸다 — 하위 항목엔 «외부» 표시가 이어지지 않아 실행 제한(`executeMenuAction`)을 비켜 간다. 서버 응답은 원래 한 단이다.
+       * `ctx.send` 가 있는 대상에선 `group: default` 를 기본 묶음에 섞지 않는다 — 보내는 항목 위에 둔 안내보다 앞에 오지 않게.
+       */
+      const externalMenuItems = (type, ctx) => {
+        if (ctx && ctx.external === false) return [];
+        const groupOf = (it) => (!it.group || (it.group === "default" && ctx && ctx.send) ? "external" : it.group);
+        return (externalMenuIndex.get(type) || [])
+          .filter((it) => it && (it.ext === undefined || (Array.isArray(it.ext) && it.ext.includes(ctx ? ctx.ext : undefined))))
+          .map((it) => Object.assign({}, it, { contributed: true, group: groupOf(it), children: undefined }));
+      };
       const collectMenuItems = (type, ctx) => {
         const items = [];
         const set = menuProviders.get(type);
@@ -70,8 +83,7 @@
             console.warn("context-menu: provider 실패(" + type + "):", err && err.message ? err.message : err);
           }
         }
-        const ext = externalMenuIndex.get(type);
-        if (ext) for (const it of ext) if (it) items.push(Object.assign({}, it, { contributed: true, group: it.group || "external" }));
+        items.push(...externalMenuItems(type, ctx));
         return items;
       };
 
@@ -85,6 +97,8 @@
 
       /** 지금 열린 메뉴가 이 버튼에서 열렸나. */
       const isMenuOpenAt = (el) => menuEl !== null && !!el && menuAnchorEl === el;
+      /** 메뉴가 떠 있나 — 아래에 깔린 창이 Esc 를 메뉴에 양보할 때 본다. */
+      const isMenuOpen = () => menuEl !== null;
 
       const closeMenu = (restoreFocus) => {
         if (menuTeardown) { try { menuTeardown(); } catch {} menuTeardown = null; }
@@ -106,6 +120,12 @@
           console.warn("context-menu: 외부 기여 항목이 금지된 action(" + action.kind + ") 시도 — 무시");
           return;
         }
+        // `ctx.send` = 이 대상은 비서에게 보내는 방법을 스스로 정한다(대상 재확인·보낼 대화). 그런 대상에서 외부 기여는 스킬 실행만 넘긴다.
+        const send = ctx && typeof ctx.send === "function" ? ctx.send : null;
+        if (send !== null && item.contributed && action.kind !== "invoke_skill") {
+          console.warn("context-menu: 이 대상의 외부 기여는 invoke_skill 만 됩니다(" + action.kind + ") — 무시");
+          return;
+        }
         try {
           if (action.kind === "builtin") {
             const fn = builtinHandlers.get(action.handler);
@@ -119,6 +139,8 @@
             }
             if (tab && typeof setActiveTab === "function") setActiveTab(tab);
             if (drawer === "background" && typeof openBg === "function") openBg();
+          } else if (send !== null && (action.kind === "send_message" || action.kind === "invoke_skill")) {
+            await send(action);
           } else if (action.kind === "send_message" || action.kind === "invoke_skill") {
             // §2.4 — 템플릿은 ${label}/${targetId} 단순 치환만(엔진 금지, Q6 가드). invoke_skill 은
             // 고정 문구로 정규화. 전부 POST /api/messages(threadKey=ctx) — 모델 매개, 기존 승인/
@@ -405,10 +427,16 @@
       // pointerdown(터치/펜만 — 마우스는 우클릭 경로와 중복이라 제외) ~500ms. pointermove 가
       // 임계(≈10px) 넘으면 스크롤로 간주해 취소(§1.3 충돌 회피). 메뉴 뜬 뒤에만 선택 억제되므로
       // 스크롤·텍스트 선택 방해 0.
-      const attachLongPress = (el, type, ctxFn) => {
+      const LONG_PRESS_MOVE = 10, LONG_PRESS_MS = 500;
+      /**
+       * `opts.guard`(2026-12-22) — 누르면 다른 일(열기·이동)이 일어나는 대상을 문서에서 한 번에 받을 때. **한 번 누르면 메뉴 하나**, 손을 뗄 때의
+       *  클릭은 삼킨다. 주지 않으면 종전 그대로다(작업·프로젝트·위젯).
+       */
+      const attachLongPress = (el, type, ctxFn, opts) => {
         if (!el) return;
+        if (opts && opts.guard === true) { attachGuardedLongPress(el, type, ctxFn); return; }
         let timer = null, startX = 0, startY = 0, moved = false;
-        const THRESH = 10, DURATION = 500;
+        const THRESH = LONG_PRESS_MOVE, DURATION = LONG_PRESS_MS;
         const clear = () => { if (timer) { clearTimeout(timer); timer = null; } };
         el.addEventListener("pointerdown", (ev) => {
           if (ev.pointerType === "mouse") return;
@@ -428,6 +456,58 @@
         el.addEventListener("pointerup", clear);
         el.addEventListener("pointercancel", clear);
         el.addEventListener("pointerleave", clear);
+      };
+
+      /** 누르기가 끝난 뒤 늦게 오는 `click`·`contextmenu` 를 기다리는 시한 — 다음 조작(누름·키)이 먼저 오면 그때 푼다. */
+      const LONG_PRESS_RELEASE_MS = 800;
+      /**
+       * `attachLongPress` 의 보호 모드. 상태는 누르기 하나(`press`)뿐이다.
+       *  - `pending` 성립 전 — 0.5초 타이머와 브라우저의 `contextmenu` 중 **먼저 온 것**이 성립이다(다른 쪽은 버린다).
+       *    10px 이동·`pointercancel`·두 번째 손가락·손 떼기·누른 요소 제거면 메뉴를 열지 않는다.
+       *  - `opened` 성립 — 뒤따르는 `click`·`contextmenu` 는 대상이 무엇이든 막는다(열린 메뉴 항목이 손을 떼며 눌리지 않게). 메뉴가 닫혀도 남는다.
+       *  - `ended` 손을 뗌 — 다음 `pointerdown`·`keydown` 이나 짧은 시한에 푼다.
+       *  대상이 아닌 곳(`ctxFn` 이 null)에서 시작한 누르기엔 관여하지 않는다. 캡처에서 받는다 — 아래 요소가 전파를 멈춰도 판정이 갈리지 않게.
+       */
+      const attachGuardedLongPress = (el, type, ctxFn) => {
+        let press = null;
+        const settle = (p) => { p.pending = false; clearTimeout(p.timer); };
+        const establish = (p) => {
+          settle(p);
+          const ctx = p.ev.target.isConnected ? ctxFn(p.ev) : null; // 성립할 때의 값으로 다시 만든다
+          if (!ctx) return;
+          p.opened = true;
+          openMenu(type, ctx, { pos: { x: p.ev.clientX, y: p.ev.clientY } });
+        };
+        const swallow = (ev) => { ev.preventDefault(); ev.stopImmediatePropagation(); };
+        el.addEventListener("pointerdown", (ev) => {
+          if (ev.isPrimary === false) { if (press) settle(press); return; } // 두 번째 손가락
+          if (press) settle(press);
+          press = null;
+          if (ev.pointerType === "mouse" || !ctxFn(ev)) return;
+          const p = { ev, pending: true, opened: false, ended: false, timer: 0 };
+          p.timer = setTimeout(() => establish(p), LONG_PRESS_MS);
+          press = p;
+        }, true);
+        el.addEventListener("pointermove", (ev) => {
+          if (!press || !press.pending || ev.isPrimary === false) return;
+          if (Math.abs(ev.clientX - press.ev.clientX) > LONG_PRESS_MOVE || Math.abs(ev.clientY - press.ev.clientY) > LONG_PRESS_MOVE) settle(press);
+        }, true);
+        const end = (ev) => {
+          if (!press || press.ended || ev.isPrimary === false) return;
+          const p = press;
+          settle(p);
+          p.ended = true;
+          setTimeout(() => { if (press === p) press = null; }, LONG_PRESS_RELEASE_MS);
+        };
+        el.addEventListener("pointerup", end, true);
+        el.addEventListener("pointercancel", end, true);
+        el.addEventListener("keydown", () => { if (press && press.ended) press = null; }, true);
+        el.addEventListener("contextmenu", (ev) => {
+          if (!press) return;
+          swallow(ev);
+          if (press.pending) establish(press);
+        }, true);
+        el.addEventListener("click", (ev) => { if (press && press.opened) swallow(ev); }, true);
       };
 
       const attachContextMenu = (el, type, ctxFn) => {

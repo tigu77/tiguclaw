@@ -25,7 +25,7 @@ if (mode === "hook-block") {
   settings.hooks = { PreToolUse: [{ matcher: "^Read$", hooks: [{ type: "command", command: "exit 2" }] }] };
   writeFileSync(settingsPath, JSON.stringify(settings));
 }
-// Write 도구 호출의 실제 실행 시점을 확인한다.
+// 실행 기준 = 실제 브리지 호출(SIWC 단계 A 판정 4 ②). 부작용 도구 Write 로 «브리지가 실제로 불렸나»(파일 생성)·
 // replay 부작용 표식·PostToolUse 발행을 직접 센다. 승인 훅은 진입 표식 → 0.5초 대기 → 허용(exit 0)·허용 표식.
 // 훅은 Node 픽스처(`nodeCommand`)라 Windows `cmd` 에서도 같다(OpenAI 짝 `_openai-hook-wait-cancel-child.ts` 와 같은 방식).
 const writeModes = new Set(["parallel-cancel", "hook-wait-cancel", "hook-wait-allow"]);

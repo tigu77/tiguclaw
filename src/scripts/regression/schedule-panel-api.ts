@@ -32,7 +32,9 @@ export const check: RegressionCheck = {
       type Row = { id: number; enabled: boolean; nextRun: number | null; originThreadKey: string | null; triggerType: string };
       const body = JSON.parse(res.body) as { timers: Row[]; schedules: Row[] };
       const byId = (id: number) => body.schedules.find((r) => r.id === id);
-      const expectedKeys = ["id", "label", "triggerType", "cronExpr", "timezone", "originThreadKey", "enabled", "nextRun"].sort();
+      // 2026-12-21 종료 시각(설계 §4.4): 비밀 아닌 `endsAt`·`ended` 둘만 가산 — 프롬프트·목적지·자유 오류 비노출은 그대로.
+      // 2026-12-22 반복 주기 표시: Cron 식에서 해석한 언어 중립 반복 구조 `repeat` 하나 가산(비밀 아님 — `cronExpr` 의 다른 표현).
+      const expectedKeys = ["id", "label", "triggerType", "cronExpr", "timezone", "originThreadKey", "enabled", "nextRun", "endsAt", "ended", "repeat"].sort();
       const beforeMove = byId(cron.id);
       out.push(
         assert("기존 timers는 once만, schedules는 cron/reboot 별도 배열", body.timers.some((r) => r.id === once.id) && !body.timers.some((r) => r.id === cron.id) && !body.schedules.some((r) => r.id === once.id) && [cron.id, off.id, boot.id, invalid.id].every((id) => byId(id) !== undefined), body),

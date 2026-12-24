@@ -1,4 +1,5 @@
 import { createClaudeRequestUsage } from "./_claude-request-usage.js";
+import { withReceivedUsage } from "../partial-failure.js";
 /**
  * 영역 A 첫 어댑터 — Claude Agent SDK 위임.
  *
@@ -2820,6 +2821,8 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
     //  안 끊으면 `restore` 가 깨운 옛 생성기가 방금 되돌린 메시지를 다시 꺼내 죽은 프로세스에 넘겼다(resume 재시도 경로와 같은 순서).
     attemptInputAc.abort(new Error("claude 턴 실패 — 이 시도의 입력 스트림을 닫는다"));
     giveBackSteering();
+    // 이 시도에서 이미 완료된 요청의 보고 사용량 — 시도 자체는 퍼사드·장부에서 계속 «미확인» 이다.
+    withReceivedUsage(e, input, requestUsage.completed());
     throw e;
   } finally {
     // 열어 둔 입력의 안전장치 해제 — 턴이 어떤 길로 끝나든 타이머가 남지 않게(닫기는 턴 finally 가 2차로 한다).
@@ -2872,7 +2875,9 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
   //  앱 도구 캡처(externalTools)뿐이다(그건 정상 종료다 — 위 catch 의 같은 가드).
   if (effectiveAc.signal.aborted && pendingExternalToolCalls.length === 0) {
     giveBackSteering();
-    throw effectiveAc.signal.reason ?? new Error("claude: the turn was aborted");
+    const stopped: unknown = effectiveAc.signal.reason ?? new Error("claude: the turn was aborted");
+    withReceivedUsage(stopped, input, requestUsage.completed());
+    throw stopped;
   }
 
   // ★`??` 는 **빈 문자열에 폴백하지 않는다** (2026-08-09 적대 검토 A). 합성 턴(백그라운드

@@ -139,6 +139,22 @@ const pixelSize = async (
     : undefined;
 };
 
+/** 촬영이 막힌 단계 → 안내. 단계마다 할 일이 다르다. 경로·원시 오류는 싣지 않고, 크기는 로그만으로 가를 수 있게 수치를 남긴다. */
+const macCaptureFailure = (
+  stage?: unknown,
+  size?: unknown,
+): { ok: false; reason: "failed"; detail: string; message: string } => {
+  const again = "look으로 한 번 다시 관측하고, 같은 실패가 이어지면 되풀이하지 말고 사용자에게 알리세요.";
+  const px = Array.isArray(size) && size.length === 4 && size.every((n) => typeof n === "number")
+    ? `(그림 ${String(size[0])}×${String(size[1])}px · 배치 ${String(size[2])}×${String(size[3])}px)` : "";
+  const [detail, next] = stage === "capture" ? ["화면 그림을 받지 못했습니다", again]
+    : stage === "size" ? [`찍은 그림의 크기가 화면 배치와 달라 쓰지 않았습니다${px}`, again]
+    : stage === "save" ? ["찍은 그림을 파일로 저장하지 못했습니다", "저장 공간과 저장 폴더 권한을 확인하도록 사용자에게 알리세요."]
+    : stage === "layout" ? ["화면 배치나 창 정보를 확인하지 못했습니다", again]
+    : ["화면 촬영 스크립트를 실행하지 못했습니다", again];
+  return { ok: false, reason: "failed", detail, message: `화면을 찍지 못했습니다 — ${detail}. ${next}` };
+};
+
 export const capture = async (
   target: CheckedTarget,
   outPath: string,
@@ -146,23 +162,32 @@ export const capture = async (
   indicatorPid?: number,
 ): Promise<import("./observe.js").CaptureResult> => {
   const screen = screenForTarget(target, layout);
-  const detail = "화면 또는 창 정보를 확인하지 못했습니다. look으로 다시 관측하세요.";
-  if (!screen?.id) return { ok: false, reason: "failed", detail };
+  if (!screen?.id) {
+    if (target.kind !== "display" || !layout?.length) return macCaptureFailure("layout");
+    // 배치는 읽었고 번호만 없다 — 도구 설명이 약속한 대로 실제 개수를 알려준다.
+    const n = String(layout.length);
+    const detail = `${String(target.index)}번 화면이 없습니다. 화면은 ${n}개입니다`;
+    return { ok: false, reason: "failed", detail, message: `${detail}(display 는 1~${n}).` };
+  }
   const area = target.kind === "region"
     ? { x: target.x, y: target.y, w: target.width, h: target.height } : screen;
   const rawPath = `${outPath}.raw.png`;
   const shot = await jxa(CAPTURE_SCRIPT, {
     TIGUCLAW_CAPTURE: JSON.stringify({ layout, id: screen.id, area, rawPath, indicatorPid }),
   });
-  let macScene: MacScene;
-  try {
-    macScene = JSON.parse(shot.out) as MacScene;
-    if (!shot.ok || macScene.id !== screen.id || JSON.stringify(macScene.layout) !== JSON.stringify(layout)
-      || JSON.stringify(macScene.area) !== JSON.stringify(area)) throw new Error();
-  } catch {
+  type Shot = MacScene & { failed?: unknown; size?: unknown };
+  let scene: Shot | null = null;
+  try { scene = JSON.parse(shot.out) as Shot | null; } catch { /* 아래에서 실행 실패로 다룬다 */ }
+  if (!shot.ok || scene === null || scene.failed !== undefined || scene.id !== screen.id
+    || JSON.stringify(scene.layout) !== JSON.stringify(layout) || JSON.stringify(scene.area) !== JSON.stringify(area)) {
     await fs.rm(rawPath, { force: true }).catch(() => {});
-    return { ok: false, reason: shot.ok ? "failed" : shot.reason, detail };
+    if (!shot.ok) {
+      return shot.reason === "timeout" ? { ok: false, reason: "timeout", detail: shot.detail }
+        : { ...macCaptureFailure(), detail: shot.detail };
+    }
+    return scene === null ? macCaptureFailure() : macCaptureFailure(scene.failed ?? "layout", scene.size);
   }
+  const macScene: MacScene = scene;
   const converted = await run("/usr/bin/sips", [
     "-Z",
     String(FRAME_LONG_EDGE),
@@ -180,7 +205,7 @@ export const capture = async (
   if (converted.ok) await fs.rm(rawPath, { force: true }).catch(() => {});
   try {
     const st = await fs.stat(finalPath);
-    if (st.size === 0) return { ok: false, reason: "failed", detail: "빈 파일" };
+    if (st.size === 0) return { ...macCaptureFailure("save"), detail: "빈 파일" };
     return {
       ok: true,
       macScene,
@@ -192,7 +217,7 @@ export const capture = async (
       deliveredPx: (await pixelSize(finalPath))?.deliveredPx ?? null,
     };
   } catch {
-    return { ok: false, reason: "failed", detail: "산출물 없음" };
+    return { ...macCaptureFailure("save"), detail: "산출물 없음" };
   }
 };
 
@@ -239,19 +264,27 @@ function windowsNow(pid) {
   return out;
 }`;
 const CAPTURE_SCRIPT = SCENE_JS + `
-var q=JSON.parse($.NSProcessInfo.processInfo.environment.objectForKey('TIGUCLAW_CAPTURE').js);
-var d=displayFor(q), a=q.area, k=d.scale, before=windowsNow(q.indicatorPid);
-var image=$.CGDisplayCreateImage(d.id);
-var after=windowsNow(q.indicatorPid); displayFor(q);
+// 어느 단계에서 막혔는지(stage)만 부모에 알린다 — 원시 오류 문구는 싣지 않는다.
+var stage='layout', size, k, out;
+// JXA 는 64비트 정수(size_t·NSInteger)를 문자열로 돌려준다 — 비교 전에 숫자로 바꾼다. 그림이 없으면 0×0 이다.
 function checkSize(img,w,h) {
-  if ($.CGImageGetWidth(img)!==w*k || $.CGImageGetHeight(img)!==h*k) throw Error('size');
+  var pw=Number($.CGImageGetWidth(img)), ph=Number($.CGImageGetHeight(img));
+  if (!(pw>0 && ph>0)) { stage='capture'; throw Error('image'); }
+  if (pw!==w*k || ph!==h*k) { stage='size'; size=[pw,ph,w*k,h*k]; throw Error('size'); }
 }
-checkSize(image,d.w,d.h);
-var crop=$.CGImageCreateWithImageInRect(image,$.CGRectMake((a.x-d.x)*k,(a.y-d.y)*k,a.w*k,a.h*k));
-checkSize(crop,a.w,a.h);
-var rep=$.NSBitmapImageRep.alloc.initWithCGImage(crop);
-if (!rep.representationUsingTypeProperties(4,$.NSDictionary.dictionary).writeToFileAtomically($(q.rawPath),true)) throw Error('png');
-JSON.stringify({layout:q.layout,id:d.id,area:a,before:before,after:after,indicatorPid:q.indicatorPid})`;
+try {
+  var q=JSON.parse($.NSProcessInfo.processInfo.environment.objectForKey('TIGUCLAW_CAPTURE').js);
+  var d=displayFor(q), a=q.area, before=windowsNow(q.indicatorPid); k=d.scale;
+  stage='capture'; var image=$.CGDisplayCreateImage(d.id);
+  stage='layout'; var after=windowsNow(q.indicatorPid); displayFor(q);
+  stage='capture'; checkSize(image,d.w,d.h);
+  var crop=$.CGImageCreateWithImageInRect(image,$.CGRectMake((a.x-d.x)*k,(a.y-d.y)*k,a.w*k,a.h*k));
+  checkSize(crop,a.w,a.h);
+  stage='save'; var rep=$.NSBitmapImageRep.alloc.initWithCGImage(crop);
+  if (!rep.representationUsingTypeProperties(4,$.NSDictionary.dictionary).writeToFileAtomically($(q.rawPath),true)) throw Error('png');
+  out={layout:q.layout,id:d.id,area:a,before:before,after:after,indicatorPid:q.indicatorPid};
+} catch (_) { out={failed:stage,size:size}; }
+JSON.stringify(out)`;
 
 export const displays = async (): Promise<ScreenRect[] | null> => {
   const r = await jxa(SCENE_JS + "\nJSON.stringify(layoutNow())");
@@ -388,7 +421,8 @@ function samePoint(p) {
     if (expected[1]===ctx.pid || (expected[6]===1001 && expected[1]===s.indicatorPid)) return false;
     if (stamp!==JSON.stringify(topAt(s.after,p)) || stamp!==JSON.stringify(topAt(windowsNow(ctx.pid),p))) return false;
     var pt=$.NSMakePoint(p.x,s.layout[0].h-p.y);
-    if ($.NSWindow.windowNumberAtPointBelowWindowWithWindowNumber(pt,0)!==expected[0]) return false;
+    // NSInteger 도 문자열로 온다(위 checkSize 와 같은 이유).
+    if (Number($.NSWindow.windowNumberAtPointBelowWindowWithWindowNumber(pt,0))!==expected[0]) return false;
     if (p.t==='scroll') {
       var c=$.CGEventGetLocation($.CGEventCreate($()));
       if (c.x!==p.x || c.y!==p.y) return false;
@@ -598,7 +632,9 @@ export const POST_SCRIPT = [
   // 빈 연습만: `from` 이 있으면 시작점을 그것으로 고정한다(커서를 안 읽는다) — 회귀가 사람의 커서와 무관하게 정확한 거리를 주고,
   //  목표는 실제 조작과 같은 절대좌표 분기를 지난다.
   "    if (!samePoint(e)) { pointStop(); break; }",
-  "    var c0 = (DRY && e.from) ? e.from : $.CGEventGetLocation($.CGEventCreate($()));",
+  // ★이벤트는 **두 길 모두** 여기서 만든다 — 프로세스의 첫 CGEvent 생성은 부하가 크면 0.1초 넘게 막힌다(2026-12-23 실측 중앙값 76·최대 145ms).
+  //  실제 조작은 그 값을 시계(`g0`) 앞에서 치르는데, `from` 만 건너뛰면 빈 연습의 첫 박자가 대신 물어 검사가 «늦다» 고 틀리게 말한다.
+  "    var ce = $.CGEventCreate($()); var c0 = (DRY && e.from) ? e.from : $.CGEventGetLocation(ce);",
   "    var gdx = e.x - c0.x; var gdy = e.y - c0.y; var gd = Math.sqrt(gdx * gdx + gdy * gdy);",
   "    var gT = gd > 0 ? Math.min(GLIDE_MAX, GLIDE_MIN + gd * GLIDE_PER_PX) : 0; var gu = gT > 0 ? 0 : 1; var gstop = ''; var g0 = PI.systemUptime;",
   "    while (gu < 1) {",

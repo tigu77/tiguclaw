@@ -89,7 +89,7 @@ export const check: RegressionCheck = {
     const budget = { auth: keepsFoldBudget(AUTH), limit: keepsFoldBudget(LIMIT), overloaded: keepsFoldBudget("error/server_is_overloaded: Our servers are currently overloaded. Please try again later."), size: keepsFoldBudget(new IdleTimeoutError("idle", 90_000).message) };
     // ★크기 실패 표본은 **실제로 던져지는 문구**로 잰다(레드팀 F2) — 지어낸 한국어 문구를 쓰면 «시간 초과면 예산 유지» 로
     //  넓힌 변이가 통과했다(실제 요약 시간 초과는 IdleTimeoutError 의 영어 원문이다).
-    const wired = /\(keepsFoldBudget\(msg\)\s*\?/.test(hist);
+    const wired = /\(keepsFoldBudget\(msg\) \|\| keepsFoldBudgetMark\(e\)\s*\?/.test(hist);
     return [
       assert("① 실제 인증 거부 문구는 전부 잡는다", posMiss.length === 0, posMiss.length === 0 ? `${positives.length}건 전부` : `★놓침: ${posMiss.join(" | ")}`),
       assert("★① 인증이 아닌 실패(숫자 속 401·인덱스·도구 오류·한도)는 안 잡는다", negHit.length === 0, negHit.length === 0 ? `${negatives.length}건 전부 아님` : `★오분류: ${negHit.join(" | ")}`),

@@ -33,7 +33,9 @@ import { DEFAULT_SESSION_ID } from "../threadkey.js";
 import { collectInventory, formatInventoryForUser } from "../plugins/inventory.js";
 import { pluginHookSources, runnablePluginHookCounts } from "../plugins/plugin-hooks.js";
 import { contextPressureLabel, lookupContextWindow } from "../llm-runtime/context-windows.js";
-import { deleteSchedule, getSchedule, isTimer, listSchedules, updateSchedule } from "../../store/schedules.js";
+import { deleteSchedule, getSchedule, listSchedules, updateSchedule } from "../../store/schedules.js";
+import { enableBlock, scheduleTiming } from "../schedule-timing.js";
+import { repeatParams, scheduleRepeat } from "../schedule-repeat.js";
 import { SESSION_STORAGE_CHANNEL, getSession, getThreadName, listThreads, sessionDisplayName, setThreadName } from "../../store/sessions.js";
 import { clearCooldowns, resolveModelSpecs } from "../llm-runtime/index.js";
 import { appBuildId, appVersion } from "../version.js";
@@ -182,17 +184,21 @@ export const handleSchedule = async (ctx: SlashCtx): Promise<void> => {
                 : s.lastStatus === "ok"
                   ? "ok"
                   : `err: ${s.lastError ?? "?"}`;
-            const en = s.enabled ? "on" : "off";
+            // 끝나서 꺼진 반복 예약은 `[ended]` + 끝 시각 — 표시 자리 모두가 쓰는 `scheduleTiming` 값(설계 §4.4).
+            const timing = scheduleTiming(s, Date.now());
+            const en = timing.ended ? "ended" : s.enabled ? "on" : "off";
             const dest =
               s.destTarget !== null && s.destTarget.length > 0
                 ? `${s.destChannel}:${s.destTarget}`
                 : s.destChannel;
+            // 흔한 반복 형태는 쉬운 말을 앞에 붙인다 — Cron 원문·시간대·끝 시각은 종전 그대로(`schedule-repeat.ts`).
+            const repeat = s.triggerType === "cron" ? scheduleRepeat(s.cronExpr) : null;
             const triggerPart =
               s.triggerType === "reboot"
                 ? "reboot"
                 : s.triggerType === "once"
                   ? `timer (${s.runAt !== null ? new Date(s.runAt).toISOString() : "-"})`
-                  : `cron (${s.cronExpr} | ${s.timezone})`;
+                  : `${repeat !== null ? `${translate(repeat.key, repeatParams(repeat, readLocale()))} · ` : ""}cron (${s.cronExpr} | ${s.timezone}${timing.endsAt !== null ? ` | ends ${new Date(timing.endsAt).toISOString()}` : ""})`;
             return `#${s.id} [${en}] ${s.label} ${triggerPart} → ${dest} | last: ${status}`;
           });
           await replyCommand(msg,lines.join("\n"));
@@ -246,9 +252,11 @@ export const handleSchedule = async (ctx: SlashCtx): Promise<void> => {
       const enable = sub === "enable";
       try {
         // 시각이 지난 타이머는 켜지 않는다 — 켜면 곧바로 «늦게» 울거나(24시간 안) 말없이 지워졌다(적대 검토 10-20 #7). 새로 걸게 한다.
+        //  끝난 반복 예약도 켜지 않는다 — 끝을 바꾸는 건 `update_schedule ends_at`(켜기 판단은 한 함수 `enableBlock`).
         const before = getSchedule(id);
-        if (enable && before !== undefined && isTimer(before) && (before.runAt ?? 0) <= Date.now()) {
-          await replyCommand(msg, translate("srv.schedule.timerPast", { id }));
+        const block = enable && before !== undefined ? enableBlock(before, Date.now()) : null;
+        if (block !== null) {
+          await replyCommand(msg, translate(block === "timer_past" ? "srv.schedule.timerPast" : "srv.schedule.ended", { id }));
           return;
         }
         const updated = updateSchedule(id, { enabled: enable });
@@ -673,6 +681,7 @@ export const handleCompact = async (ctx: SlashCtx): Promise<void> => {
         resolveReasoningEffort("codex", codexModel),
         signal,
       );
+      if (r.ok) (await import("../llm-runtime/adapters/_executor-resume.js")).dropConversation(sidChannel, msg.threadKey, "/compact");
       await replyCommand(
         msg,
         r.ok

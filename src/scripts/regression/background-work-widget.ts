@@ -113,6 +113,10 @@ export const check: RegressionCheck = {
         { titles, labels, sessions },
       ),
     );
+    const numbered = w.root.querySelectorAll(".rw-row").find((e: any) => String(e.textContent).includes("빌드 확인"));
+    out.push(assert("★타이머 줄은 이름 앞에 예약 번호 «#7»(툴팁도) · 잡 줄엔 번호가 없다",
+      JSON.stringify(w.text(".rw-no")) === JSON.stringify(["#7"]) && numbered?.children.map((c: any) => c.className).join() === "rw-ic,rw-no,rw-label,rw-since,rw-go" && numbered?.title === "#7 빌드 확인",
+      { no: w.text(".rw-no"), cls: numbered?.children.map((c: any) => c.className), title: numbered?.title }));
     // 상한 없음
     w.push("running-work", Array.from({ length: 70 }, (_, i) => ({ jobId: "x" + i, label: "잡" + i, status: "running", startedAt: now - i * 1000, ownerThreadKey: "dashboard:a" })));
     out.push(assert("상한 없음 — 진행 중 잡 70개가 70줄", w.text(".rw-row").length === 70 + 1, { rows: w.text(".rw-row").length }));

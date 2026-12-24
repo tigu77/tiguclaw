@@ -164,7 +164,7 @@ try {
   const ui = fs.readFileSync(new URL("../../../packages/dashboard/js/virtualization.js", import.meta.url), "utf8");
   const helper = ui.slice(ui.indexOf("      const buildReadBlock ="), ui.indexOf("      // ExitPlanMode 계획 카드"));
   // Read 행 문법 색이 부르는 이웃(경로→언어·hljs 줄 자르기) — 진짜 소스. hljs 가 없는 이 컨텍스트에선 평문이어야 한다(색 자체는 tool-output-syntax-highlight).
-  const hlHelpers = ui.slice(ui.indexOf("      // 파일 확장자 → highlight.js 언어"), ui.indexOf("      // 리치 diff 블록(Edit/Write"));
+  const hlHelpers = fs.readFileSync(new URL("../../../packages/dashboard/js/file-kinds.js", import.meta.url), "utf8") + ui.slice(ui.indexOf("      /**\n       * 새 강조 자리(Read·첨부)의 판별"), ui.indexOf("      // 리치 diff 블록(Edit/Write"));
   const document = new MiniDocument();
   const context = vm.createContext({ document, queueMicrotask, i18n: (k: string, v?: unknown) => k + (v ? JSON.stringify(v) : ""), buildOutputBlock: () => document.createElement("div") });
   vm.runInContext(hlHelpers + helper + "\nglobalThis.renderRead = buildReadBlock; globalThis.bindRead = wireReadToggle;", context);

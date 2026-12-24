@@ -1,10 +1,11 @@
 import { spawn, spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import ts from "typescript";
-import { assert, type Assertion, type RegressionCheck } from "./_framework.js";
+import { assert, skip, type Assertion, type RegressionCheck } from "./_framework.js";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 // Windows already supplies PowerShell/.NET. No Python/Bash install or silent skip.
 const powershell = (script: string, input?: string) => spawnSync("powershell.exe", [
@@ -170,7 +171,7 @@ const run = async (): Promise<Assertion[]> => {
   for (const name of ["darwinRestart", "linuxRestart", "winRestart", "linuxStart", "darwinStart", "winStart", "darwinInstall", "linuxInstall", "winInstall"]) {
     const events: string[] = []; let c: any = { ...context };
     const capture = (value: any) => { events.push("cutoff"); value.launchExpectation = { notBefore: 100, oldBootIds: ["old"] }; };
-    const deps = { buildLaunchdPlist: () => "fixture", buildSystemdUnit: () => "fixture", mkdirSync: () => {}, writeFileSync: () => {}, systemdUnitPath: () => "/fixture.service", os: { userInfo: () => ({ username: "fixture" }) }, spawnSync: () => ({ status: 1 }), daemonPresence: () => ({state:"absent"}), winEnsureTask: () => true, winPort: () => "7021", healthSaysOurs: () => { events.push("baseline"); return { ok: true, bootId: "old" }; }, expectFreshLaunch: capture, isDaemonRunning: () => false, launchdDomain: () => "gui/1", launchdPlistPath: () => "/fixture.plist", existsSync: () => true, execFileSync: (_cmd: string, args: string[]) => events.push(args[0] === "bootout" ? "stop" : "service"), systemctlUser: (args: string[]) => events.push(args[0] === "daemon-reload" ? "reload" : "service"), winStopTask: () => { events.push("stop"); return { pids: [] }; }, winPs: () => { events.push("service"); return { status: 0 }; }, winEnableStartScript: () => "inert", winTaskName: () => "fixture",  reportLaunch: () => {}, waitForListening: () => ({}), listeningOnBridge: () => ({}), path, console, process: { exitCode: 0 } };
+    const deps = { assertRegistrationIsOurs: () => {}, waitForBootout: () => {}, buildLaunchdPlist: () => "fixture", buildSystemdUnit: () => "fixture", mkdirSync: () => {}, writeFileSync: () => {}, systemdUnitPath: () => "/fixture.service", os: { userInfo: () => ({ username: "fixture" }) }, spawnSync: () => ({ status: 1 }), daemonPresence: () => ({state:"absent"}), winEnsureTask: () => true, winPort: () => "7021", healthSaysOurs: () => { events.push("baseline"); return { ok: true, bootId: "old" }; }, expectFreshLaunch: capture, isDaemonRunning: () => false, launchdDomain: () => "gui/1", launchdPlistPath: () => "/fixture.plist", existsSync: () => true, execFileSync: (_cmd: string, args: string[]) => events.push(args[0] === "bootout" ? "stop" : "service"), systemctlUser: (args: string[]) => events.push(args[0] === "daemon-reload" ? "reload" : "service"), winStopTask: () => { events.push("stop"); return { pids: [] }; }, winPs: () => { events.push("service"); return { status: 0 }; }, winEnableStartScript: () => "inert", winTaskName: () => "fixture",  reportLaunch: () => {}, waitForListening: () => ({}), listeningOnBridge: () => ({}), path, console, process: { exitCode: 0 } };
     try { fn([name], deps)(c); out.push(assert(`capture precedes ${name} service`, events.includes("cutoff") && events.indexOf("cutoff") < events.indexOf("service") && (name !== "winRestart" || events.indexOf("baseline") < events.indexOf("stop")), events)); }
     catch (e) { out.push(assert(`capture fixture ${name}`, false, String(e))); }
   }
@@ -218,13 +219,44 @@ const run = async (): Promise<Assertion[]> => {
   const cli = await readFile(path.join(ROOT, "src/cli.ts"), "utf8");
   const linkSection = section(cli, '  console.log("\\n[4/5]', "  // ★완료 판정");
   const linkJs = ts.transpileModule(linkSection, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  for (const fixture of [{ name: "linked but absent PATH", status: 0, exposed: false }, { name: "linked and exposed", status: 0, exposed: true }, { name: "permission failure", status: 1, exposed: false, error: "EACCES fixture" }, { name: "network failure", status: 1, exposed: false, error: "certificate fixture" }]) {
-    const lines: string[] = []; let finds = 0;
+  // `found` = npm link 뒤 이 프로세스에서 명령이 보이나 · `exposed` = 새 터미널에서도 쓸 수 있다고 안내해도 되나. 전용 Node 로 돌면 둘이 갈린다.
+  const linkFixtures: { name: string; status: number; exposed: boolean; found?: boolean; execPath?: string; error?: string }[] = [
+    { name: "linked but absent PATH", status: 0, exposed: false }, { name: "linked and exposed", status: 0, exposed: true },
+    { name: "linked into this install's private Node", status: 0, exposed: false, found: true, execPath: "/fixture/install a'b/.node/bin/node" },
+    { name: "permission failure", status: 1, exposed: false, error: "EACCES fixture" }, { name: "network failure", status: 1, exposed: false, error: "certificate fixture" },
+  ];
+  const onboardLink = (fixture: Omit<(typeof linkFixtures)[number], "name">, lines: string[], platform = "darwin", cwd = "/fixture/install a'b"): { commandAvailable: boolean; manageLine: string } => {
+    let finds = 0;
     const execute = new Function("resolveCmd", "globalTiguclawIsOurs", "spawnSync", "process", "path", "console", linkJs + ";return { commandAvailable, manageLine };");
+    return execute(() => ++finds > 1 && (fixture.found ?? fixture.exposed) ? "/fixture/tiguclaw" : null, () => true, () => ({ status: fixture.status, error: fixture.error ? { message: fixture.error } : undefined }), { platform, cwd: () => cwd, execPath: fixture.execPath ?? "/fixture/private node/bin/node" }, platform === "win32" ? path.win32 : path, { log: (s: string) => lines.push(s), warn: (s: string) => lines.push(s) });
+  };
+  for (const fixture of linkFixtures) {
+    const lines: string[] = [];
     try {
-      const result = execute(() => ++finds > 1 && fixture.exposed ? "/fixture/tiguclaw" : null, () => true, () => ({ status: fixture.status, error: fixture.error ? { message: fixture.error } : undefined }), { platform: "darwin", cwd: () => "/fixture/install a'b", execPath: "/fixture/private node/bin/node" }, path, { log: (s: string) => lines.push(s), warn: (s: string) => lines.push(s) });
-      out.push(assert(`onboard ${fixture.name}`, result.commandAvailable === fixture.exposed && (fixture.exposed || result.manageLine.includes("npm run daemon:status") && result.manageLine.includes("private node")) && (!fixture.error || lines.join("\n").includes(fixture.error)) && !lines.join("\n").includes("From any folder"), { result, lines }));
+      const result = onboardLink(fixture, lines);
+      out.push(assert(`onboard ${fixture.name}`, result.commandAvailable === fixture.exposed && (fixture.exposed || result.manageLine.includes("npm run daemon:status") && result.manageLine.includes(fixture.execPath === undefined ? "private node" : "/.node/bin")) && (!fixture.error || lines.join("\n").includes(fixture.error)) && !lines.join("\n").includes("From any folder"), { result, lines }));
     } catch (e) { out.push(assert(`onboard ${fixture.name}`, false, String(e))); }
+  }
+  // PowerShell 에서 `npm` 은 npm.ps1 이라 실행 정책에 막힌다 — 안내는 npm.cmd 여야 한다.
+  {
+    const { manageLine } = onboardLink({ status: 0, exposed: false, found: true, execPath: "C:\\fixture\\install a'b\\.node\\node.exe" }, [], "win32", "C:\\fixture\\install a'b");
+    out.push(assert("onboard Windows guidance uses npm.cmd with the private Node", manageLine.startsWith("   Manage from this install: Set-Location -LiteralPath 'C:\\fixture\\install a''b'; $env:PATH = 'C:\\fixture\\install a''b\\.node' + [IO.Path]::PathSeparator + $env:PATH; npm.cmd run daemon:status (or "), manageLine));
+  }
+  // 전용 Node 로 끝난 설치의 관리 명령을 node 없는 새 셸에 그대로 붙여넣는다.
+  const pasteName = "onboard private-Node guidance runs as printed in a fresh shell";
+  if (windows) out.push(skip(pasteName, "POSIX shell command"));
+  else {
+    const iso = realpathSync(mkdtempSync(path.join(tmpdir(), "manage-line-")));
+    try {
+      const dir = path.join(iso, "my $HOME 'tc' dir"); const bin = path.join(dir, ".node/bin");
+      mkdirSync(bin, { recursive: true });
+      symlinkSync(process.execPath, path.join(bin, "node"));
+      writeFileSync(path.join(bin, "npm"), "#!/usr/bin/env node\nconsole.log(JSON.stringify([process.cwd(), ...process.argv.slice(2)]));\n", { mode: 0o755 });
+      const { manageLine } = onboardLink({ status: 0, exposed: false, found: true, execPath: path.join(bin, "node") }, [], "darwin", dir);
+      const command = section(manageLine, "cd ", " (or ");
+      const result = spawnSync("/bin/sh", ["-c", command], { cwd: iso, env: { PATH: "/usr/bin:/bin", HOME: iso }, encoding: "utf8", timeout: 15_000 });
+      out.push(assert(pasteName, completed(result, 0) && result.stdout.trim() === JSON.stringify([dir, "run", "daemon:status"]), { command, stdout: result.stdout, stderr: result.stderr, status: result.status }));
+    } finally { rmSync(iso, { recursive: true, force: true }); }
   }
   return out;
 };

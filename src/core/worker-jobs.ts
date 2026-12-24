@@ -57,6 +57,7 @@ import {
 } from "../store/worker-jobs.js";
 import { getEventBus } from "./eventbus.js";
 import type { TurnSpend } from "./llm-runtime/turn-spend.js";
+import type { RequestUsageEntry } from "./llm-runtime/types.js";
 import { formatDuration, formatDurationKo } from "./format-duration.js";
 import { translate } from "./i18n.js";
 import { isDerivedThread } from "./threadkey.js";
@@ -438,7 +439,7 @@ export interface WorkerJobRecord {
   /** 이 잡 좌표에서 끝난 턴들의 토큰 합계 — `recordJobTurnUsage` 가 채운다. 런타임 전용. */
   usage?: JobUsage;
   /**
-   * 한도로 실패해 재개를 걸었거나 상한에 닿았다 — 실패 통지(raw)와 합류 결과가 **같은 칸**을 읽어 문구를 붙인다
+   * 한도로 실패해 재개를 걸었다 — 실패 통지(raw)와 합류 결과가 **같은 칸**을 읽어 문구를 붙인다
    *  (판단 하나, 표현 둘 — 2026-10-23 한도 자동 이어가기 §3.6). 런타임 전용.
    */
   limitResume?: ResumeNote;
@@ -456,7 +457,7 @@ export interface WorkerJobRecord {
    */
   followups?: Array<{ raw: string; at: number; from?: string; fromThread?: string; unapplied?: boolean }>;
   /**
-   * 이 잡의 **가장 최근 턴 시작(`llm.turn_meta`)의 요청 모델·실제 전송 강도**와 그 이벤트 시각 — 카드의 모델 배지
+   * 이 잡의 **가장 최근 `llm.turn_meta` 의 모델·강도**(내장은 요청 모델·실제 전송 강도, 외부 실행기는 상대가 확인해 준 값)와 그 이벤트 시각 — 카드의 모델 배지
    *  옆 강도의 원천(2026-12-13 v0.91.0 후보). ★합계(`usage`)는 요약 실행만으로도 생겨 강도가 없을 수 있고 진행 중 첫 턴은 아직 안 세므로,
    *  화면이 합계로 강도를 덮으면 실시간 강도가 지워지고 새로고침하면 빠졌다. 강도가 없으면 «모름»(화면은 안 붙인다) · «안 보냄» 은 표식 그대로.
    *  런타임 전용(재시작하면 잡이 끝난다).
@@ -1020,7 +1021,7 @@ export const isJobReadableBy = (job: ReadableJob, threadKey: string): boolean =>
 
 /**
  * **단건 실행 요약** — `read_worker_result(run_info)` 가 붙인다(2026-12-19 #46 둘째 항목).
- * ★관측한 것만 말한다: 요청 프로필 · 마지막 턴 시작의 요청 모델(`effort`) · 완료 턴 기록의 모델(`runTrace`)을 각각 따로 —
+ * ★관측한 것만 말한다: 요청 프로필 · 마지막 턴에 건 모델(`effort`) · 완료 턴 기록의 모델(`runTrace`)을 각각 따로 —
  *  마지막 모델 하나로 전체 실행이나 폴백을 추정하지 않는다. 미보고는 0 으로 쓰지 않고 «미보고» 로, 미보고가 섞인 합계는 «하한» 으로 밝히고
  *  캐시는 완전히 보고된 때만 합계를 낸다(적중률은 내지 않는다 — 대시보드 `setJobUsage` 와 같은 완전성 규칙). 자식 작업 비용은 그 잡의 몫이라 넣지 않는다.
  * ★원오류·본문은 싣지 않는다 — 실패는 분류(`failureKind`)만. 저장 행엔 실행 기록이 없으니 «미확인».
@@ -1040,7 +1041,7 @@ export const formatRunInfo = (job: ReadableJob): string => {
   const { modelTier, usage: u, trace: t } = job.run;
   const e = job.effort;
   lines.push(
-    `· 요청 프로필: ${modelTier ?? "기록 없음"} · 마지막 턴 시작의 요청 모델: ` +
+    `· 요청 프로필: ${modelTier ?? "기록 없음"} · 마지막 턴에 건 모델: ` +
       (e === undefined ? "관측 없음" : `${e.model}${e.reasoning !== undefined ? `(강도 ${e.reasoning})` : ""}`),
   );
   lines.push(
@@ -1066,23 +1067,33 @@ export const formatRunInfo = (job: ReadableJob): string => {
   const turns = u?.turns ?? 0;
   const missingTurns = u?.unreportedTurns ?? 0;
   const missingRequests = u?.unreportedRequests ?? 0;
-  if (u === undefined || turns === 0) {
-    lines.push(`· 사용량: 완료 턴 0 — 관측 없음${failed > 0 ? ` · 실패 시도 ${failed}회의 사용량 미확인` : ""}`);
-  } else if (u.inputTokens <= 0) {
+  const cancelled = u?.unreportedCancelledAttempts ?? 0;
+  const cancelledNote = cancelled > 0 ? ` · 중지된 시도 ${cancelled}회의 사용량 미확인` : "";
+  // 판정은 기록한 관측 사실(보고된 요청 수)로 한다 — 토큰 값으로 가르면 입력 0·출력 양수나 명시 0·0 수신분이 «관측 없음» 이 된다.
+  //  보고된 요청은 완료 턴의 보고분 + 실패·중지 시도에서 완료된 요청이다. 완료 턴이 없어도 후자가 있으면 아래 하한 줄로 낸다.
+  const callsUnknown = u?.requestsUnknownTurns ?? 0;
+  if (u === undefined || (turns === 0 && u.requests === 0 && callsUnknown === 0)) {
+    lines.push(`· 사용량: 완료 턴 0 — 관측 없음${failed > 0 ? ` · 실패 시도 ${failed}회의 사용량 미확인` : ""}${cancelledNote}`);
+  } else if (u.requests === 0 && callsUnknown === 0 && u.inputTokens <= 0) {
     lines.push(
       `· 사용량: 완료 턴 ${turns}회 모두 미보고 — 토큰 합계 없음(0 이 아님)` +
         (missingRequests > 0 ? ` · 전송 시도 ${missingRequests}회의 사용량 미확인` : "") +
-        (failed > 0 ? ` · 실패 시도 ${failed}회의 사용량 미확인` : ""),
+        (failed > 0 ? ` · 실패 시도 ${failed}회의 사용량 미확인` : "") +
+        cancelledNote,
     );
   } else {
     const gaps = [
       missingTurns > 0 ? `사용량 미보고 턴 ${missingTurns}회` : "",
       missingRequests > 0 ? `사용량 미확인 전송 시도 ${missingRequests}회` : "",
       failed > 0 ? `사용량 미확인 실패 시도 ${failed}회` : "",
+      cancelled > 0 ? `사용량 미확인 중지된 시도 ${cancelled}회` : "",
     ].filter((g) => g !== "");
     const cacheComplete = u.unreportedCacheTurns === 0 && gaps.length === 0;
+    const fromUnfinished = u.unfinishedAttemptRequests ?? 0;
     lines.push(
-      `· 사용량${gaps.length > 0 ? `(하한 — 미포함: ${gaps.join(" · ")})` : ""}: 턴 ${turns}회 · API 호출 ${u.requests}회 · ` +
+      `· 사용량${gaps.length > 0 ? `(하한 — 미포함: ${gaps.join(" · ")})` : ""}: 턴 ${turns}회 · API 호출 ` +
+        `${callsUnknown === 0 ? `${u.requests}회` : u.requests === 0 ? "수 미확인" : `${u.requests}회 이상(수 미확인 턴 ${callsUnknown}회)`}` +
+        `${fromUnfinished > 0 ? `(실패·중지 시도에서 완료된 요청 ${fromUnfinished}회 포함)` : ""} · ` +
         `입력 ${u.inputTokens} · 출력 ${u.outputTokens} 토큰 · ` +
         (cacheComplete ? `캐시 ${u.cachedTokens} 토큰` : "캐시: 미보고가 있어 합계·적중률을 내지 않음"),
     );
@@ -1167,16 +1178,42 @@ export interface JobUsage {
   unreportedCacheTurns: number;
   /** 사용량을 알 수 없는 실패 시도. 완료 턴·관측 요청 수와 별도로 센다. */
   unreportedFailedAttempts?: number;
+  /** 취소로 끝나 사용량이 보고되지 않은 시도(`llm.turn_cancelled`). 실패가 아니라 폴백 판정엔 안 쓴다. */
+  unreportedCancelledAttempts?: number;
+  /** 실패·취소로 끝난 시도 안에서 **완료돼 사용량을 보고한** 요청 수 — 위 합계·`requests` 에 포함됐다(시도 자체는 미확인). */
+  unfinishedAttemptRequests?: number;
   unreportedRequests?: number;
   /** 가장 최근 턴에 실제로 보낸 추론 강도 — 잡 카드의 모델 배지 옆에 붙는다(없으면 표시 없음). */
   reasoning?: string;
   /** 그 강도를 보낸 모델 — 화면이 현재 모델과 짝일 때만 강도를 붙인다(폴백 뒤 다른 모델에 붙지 않게). */
   reasoningModel?: string;
+  /** 토큰은 받았지만 모델 호출 수를 모르는 턴·시도(외부 실행기의 턴 합계) — `requests` 에 넣지 않는다. */
+  requestsUnknownTurns?: number;
   /** 별도 요약 실행. 위 본 작업 합계와 합치지 않는다. */
   summary?: { executions: number; inputTokens: number; outputTokens: number; unreported: number };
 }
 
 const summaryExecutions = new WeakMap<object, Set<string>>();
+
+/**
+ * 실패·취소로 끝난 시도가 실어 온 **완료된 요청**의 보고 사용량을 합계에 더한다. 형식이 하나라도 틀리면 통째로 버린다
+ *  (부분합을 만들지 않는다 — 그 시도는 어차피 «미확인» 으로 남는다). 캐시가 빠진 요청이 있으면 캐시 합계는 미보고로 둔다.
+ */
+const addReceivedUsage = (u: JobUsage, raw: unknown): void => {
+  if (!Array.isArray(raw) || raw.length === 0) return;
+  const n = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+  if (!raw.every((e) => e !== null && typeof e === "object" && n((e as RequestUsageEntry).inputTokens) && n((e as RequestUsageEntry).outputTokens))) return;
+  const entries = raw as RequestUsageEntry[];
+  // 시도 합계 하나(외부 실행기)는 요청 수가 아니다 — 호출 수를 모르는 턴으로 센다.
+  const known = entries.filter((e) => e.turnTotal !== true).length;
+  if (known < entries.length) u.requestsUnknownTurns = (u.requestsUnknownTurns ?? 0) + 1;
+  u.requests += known;
+  if (known > 0) u.unfinishedAttemptRequests = (u.unfinishedAttemptRequests ?? 0) + known;
+  u.inputTokens += entries.reduce((sum, e) => sum + e.inputTokens, 0);
+  u.outputTokens += entries.reduce((sum, e) => sum + e.outputTokens, 0);
+  if (entries.every((e) => n(e.cachedTokens))) u.cachedTokens += entries.reduce((sum, e) => sum + (e.cachedTokens ?? 0), 0);
+  else u.unreportedCacheTurns += 1;
+};
 
 /** 턴 하나를 그 좌표의 잡에 더한다. 모르는 좌표·잡이면 무시. */
 export const recordJobTurnUsage = (payload: Record<string, unknown>): void => {
@@ -1206,11 +1243,13 @@ export const recordJobTurnUsage = (payload: Record<string, unknown>): void => {
   //  다시 고르면 채팅 줄과 잡 합계가 다른 규칙으로 센다.
   const s = payload.spend as Partial<TurnSpend> | undefined | null;
   const ok = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
-  if (s === undefined || s === null || !ok(s.input) || s.input <= 0) {
+  // 입력 0 은 미보고가 아니다 — `turnSpend` 는 보고 근거(요청 원장)가 있을 때만 0 을 낸다(자리값 0 은 `spend` 자체가 없다).
+  if (s === undefined || s === null || !ok(s.input)) {
     u.unreportedTurns += 1;
     return;
   }
-  u.requests += ok(s.requests) ? s.requests : 1;
+  if (s.requestsUnknown === true) u.requestsUnknownTurns = (u.requestsUnknownTurns ?? 0) + 1;
+  else u.requests += ok(s.requests) ? s.requests : 1;
   u.inputTokens += s.input;
   if (ok(s.cached)) u.cachedTokens += s.cached;
   else u.unreportedCacheTurns += 1;
@@ -1254,10 +1293,10 @@ const ensureUsageLedger = (): void => {
   if (usageLedgerOn) return;
   usageLedgerOn = true;
   getEventBus().subscribe((ev) => {
-    if (ev.type !== "llm.turn_done" && ev.type !== "llm.turn_error" && ev.type !== "llm.auxiliary_usage" && ev.type !== "llm.turn_meta") return;
+    if (ev.type !== "llm.turn_done" && ev.type !== "llm.turn_error" && ev.type !== "llm.turn_cancelled" && ev.type !== "llm.auxiliary_usage" && ev.type !== "llm.turn_meta") return;
     const p = ev.payload as Record<string, unknown> | undefined;
     if (p === undefined) return;
-    // 턴 시작의 **요청 모델**·실제 전송 강도(어댑터가 보낼 변수 그대로 — `turn-meta.ts`). 턴 끝(`turn_done`)은 쓰지 않는다 — 거기 모델은
+    // 이 턴에 건 모델·강도(내장은 보낼 값 그대로, 외부 실행기는 상대가 확인해 준 값 — `turn-meta.ts`). 턴 끝(`turn_done`)은 쓰지 않는다 — 거기 모델은
     //  SDK 가 보고한 응답 식별자라 요청 별칭과 다를 수 있다(GPT D-R1 #1). 요약 실행·실패 시도도 안 바꾼다.
     if (ev.type === "llm.turn_meta") { recordJobEffort(p, ev.ts); return; }
     if (ev.type === "llm.turn_done" || ev.type === "llm.turn_error") recordJobRunTrace(ev.type, p);
@@ -1285,6 +1324,12 @@ const ensureUsageLedger = (): void => {
           outputTokens: prior.outputTokens + (outputKnown ? p.outputTokens as number : 0),
           unreported: prior.unreported + (p.ok === true && inputKnown && outputKnown ? 0 : 1),
         };
+        return;
+      }
+      // 실패·취소 전에 이미 완료된 요청의 보고 사용량은 더한다 — 시도 자체는 아래에서 계속 «미확인» 으로 센다(하한).
+      addReceivedUsage(u, p.requestUsageEntries);
+      if (ev.type === "llm.turn_cancelled") {
+        u.unreportedCancelledAttempts = (u.unreportedCancelledAttempts ?? 0) + 1;
         return;
       }
       u.unreportedFailedAttempts = (u.unreportedFailedAttempts ?? 0) + 1;
@@ -3939,12 +3984,12 @@ export const humanizeWorkerError = (raw: string, errorName?: string): string => 
  * failed 는 humanizeWorkerError 로 *왜·언제 다시* 를 담는다(actionable, 임무 §2).
  */
 /**
- * 통지에 쓰는 한도 재개 상태. **첫 발송**은 메모리 `job.limitResume`(armed·capped — 실패 출구 직후라 그 값이 곧 현재),
+ * 통지에 쓰는 한도 재개 상태. **첫 발송**은 메모리 `job.limitResume`(armed — 실패 출구 직후라 그 값이 곧 현재),
  * **재전달**은 발송 직전에 재개 저장소에서 읽은 현재 상태(waiting·resuming·unknown·unreadable — 설계 §4-4).
  */
 export type JobNoticeLimit =
   | ResumeNote
-  | { kind: "waiting"; scheduleId: number; runAt: number }
+  | { kind: "waiting"; scheduleId: number; runAt: number; readyAt?: number }
   | { kind: "resuming" }
   | { kind: "unknown" }
   | { kind: "unreadable" };
@@ -3965,20 +4010,21 @@ const failureCauseOf = (n: JobNoticeInput, now: number): { cause: string; resume
   if (limit === undefined) return { cause: humanizeWorkerError(n.error ?? "", n.errorName) };
   if (limit.kind === "armed") {
     // ★한도 자동 이어가기 (2026-10-23 §3.8) — 재개를 걸었으면 «다시 시켜주세요»·«알려주시면» 대신 «{when} 이어서 · 취소 길» 을 **같은 메시지**에.
-    const ms = parseCooldownMs(n.error ?? "") ?? Math.max(0, limit.wakeAt - RESUME_MARGIN_MS - now);
+    // 풀리는 시각 = 이 실패의 것(`readyAt`) — 실제로 깨우는 시각은 묶음 폭 안에서 같은 묶음의 늦은 쪽일 수 있다(2026-12-21 #67).
+    const ms = parseCooldownMs(n.error ?? "") ?? Math.max(0, (limit.readyAt ?? limit.wakeAt) - RESUME_MARGIN_MS - now);
     return {
       cause: translate("srv.job.error.limitPaused", { when: formatResetAt(ms, now) }),
       resume: resumeNoteLine(limit, now),
     };
   }
-  if (limit.kind === "capped") {
-    return { cause: humanizeWorkerError(n.error ?? "", n.errorName), resume: resumeNoteLine(limit) };
-  }
   // ── 재전달 — 원오류의 «N초 뒤 풀림» 은 실패 당시 기준이라 지금은 낡았다(설계 §4-4 ⑱ 실측). 시각은 지금 읽은 예약에서만 낸다.
   if (limit.kind === "waiting") {
-    const note: ResumeNote = { kind: "armed", scheduleId: limit.scheduleId, wakeAt: limit.runAt };
+    const note: ResumeNote = {
+      kind: "armed", scheduleId: limit.scheduleId, wakeAt: limit.runAt,
+      ...(limit.readyAt !== undefined ? { readyAt: limit.readyAt } : {}),
+    };
     return {
-      cause: translate("srv.job.error.limitPaused", { when: formatResetAt(Math.max(0, limit.runAt - RESUME_MARGIN_MS - now), now) }),
+      cause: translate("srv.job.error.limitPaused", { when: formatResetAt(Math.max(0, (limit.readyAt ?? limit.runAt) - RESUME_MARGIN_MS - now), now) }),
       resume: resumeNoteLine(note, now),
     };
   }
@@ -4012,7 +4058,7 @@ export const renderJobNotice = (n: JobNoticeInput, now: number = Date.now()): st
       report: n.result,
     });
   }
-  if (n.limit !== undefined && n.limit.kind !== "capped") {
+  if (n.limit !== undefined) {
     return translate("srv.job.failedLimitResume", { label: n.label, cause, resume: resume ?? "" });
   }
   const failed = translate("srv.job.failed", { label: n.label, cause });
@@ -4527,7 +4573,7 @@ const routeCompletion = async (
       // ★턴 밖 통지 — 그 대화에서 도는(또는 막 끝난) 턴의 답이 아니다(독립 출력 표식, 2026-12-15).
       const observed = await sendJobNotice(dest, { ...baseOpts, standalone: true }, text);
       settleFirstNotice(jobId, true, noticeSession);
-      // 작업 완료 알림은 턴 답변과 구분해 전달한다.
+      // ★사본은 전달 상태를 확정한 **뒤** — 완료 보고와 같은 egress 규칙(2026-12-15 정태님: «백그라운드 작업중에 한도에 걸리면 안오는거같은데»).
       await copyJobNoticeToEgress(job, dest, text, observed);
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);

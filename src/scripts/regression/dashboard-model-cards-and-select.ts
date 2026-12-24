@@ -9,7 +9,7 @@
  *  «같다» 고 보고 오류 문구를 남긴다) — 이 검사가 그 경로도 밟는다.
  *
  * ── ② 드롭다운 실패 ──────────────────────────────────────────────────────
- *  고르면 탭 상태를 먼저 바꾸고(낙관) 저장하는데, 실패하면 토스트만 띄우고 **그대로 뒀다** — 서버는 옛 프로파일로
+ *  고르면 화면을 먼저 바꾸고(낙관) 저장하는데, 실패하면 토스트만 띄우고 **그대로 뒀다** — 서버는 옛 프로파일로
  *  도는데 화면은 새 이름이었다. 고침: 실패하면 되돌린다. ★단 그 사이 다른 값을 또 골랐으면 건드리지 않는다
  *  (늦게 온 실패가 새 선택을 지우면 그게 새 결함이다).
  *
@@ -92,21 +92,25 @@ export const check: RegressionCheck = {
     // ── ② 채팅 모델 드롭다운 ──────────────────────────────────────────────
     {
       const clock = makeClock();
+      let server: string | null = null; // 서버에 저장된 이 대화의 프로필
       const saves: Array<{ profile: string; resolve: (status: number) => void }> = [];
       const dash = bootDashboard({
         clock,
         i18n: i18nForContext,
         ids: ["chat-model-select"],
         fetch: (url: string, init?: { body?: string }) => {
-          if (url.startsWith("/api/model-profiles")) return Promise.resolve(jsonResponse(profiles("#ff0000")));
+          if (url.startsWith("/api/session-model")) return Promise.resolve(jsonResponse({ direct: null, profile: server, profileUnavailable: false, profiles: profiles("#ff0000").profiles }));
           if (url.startsWith("/api/set-session-profile"))
             return new Promise((res) => {
               const profile = (JSON.parse(init?.body ?? "{}") as { profile: string }).profile;
-              saves.push({ profile, resolve: (status) => res(jsonResponse(status === 200 ? { ok: true } : { error: "nope" }, status)) });
+              saves.push({ profile, resolve: (status) => {
+                if (status === 200) server = profile === "" ? null : profile;
+                res(jsonResponse(status === 200 ? { ok: true } : { error: "nope" }, status));
+              } });
             });
           return Promise.resolve(jsonResponse({}, 404));
         },
-        stubs: 'let openTabs = [{ threadKey: "dashboard:default", modelProfile: null }]; activeThreadKey = "dashboard:default";',
+        stubs: 'let openTabs = [{ threadKey: "dashboard:default" }]; activeThreadKey = "dashboard:default";',
       });
       dash.run(dashSource("model-select.js"), "model-select.js");
       await clock.advance(5);
@@ -115,18 +119,17 @@ export const check: RegressionCheck = {
         sel.value = v;
         dispatch(sel, makeEvent("change", { bubbles: true }));
       };
-      const tab = (): unknown => dash.run("openTabs[0].modelProfile");
 
       pick("fast");
       await clock.advance(1);
-      const optimistic = tab();
+      const optimistic = sel.value;
       saves.shift()?.resolve(500);
       await clock.advance(5);
       out.push(
         assert(
-          "★★저장이 **실패하면** 드롭다운과 탭 상태가 원래 값(기본)으로 돌아간다",
-          optimistic === "fast" && sel.value === "" && tab() === null,
-          `고른 즉시 탭=${String(optimistic)} → 실패 뒤 드롭다운=${JSON.stringify(sel.value)} 탭=${String(tab())}`,
+          "★★저장이 **실패하면** 드롭다운이 원래 값(기본)으로 돌아간다",
+          optimistic === "fast" && sel.value === "",
+          `고른 즉시=${String(optimistic)} → 실패 뒤=${JSON.stringify(sel.value)}`,
         ),
       );
 
@@ -138,14 +141,14 @@ export const check: RegressionCheck = {
       const queued = saves.length; // 앞 요청이 안 끝났으면 뒤 요청은 아직 안 나간다
       saves.shift()?.resolve(500); // 옛 선택(fast) 실패
       await clock.advance(5);
-      const whilePending = { sel: sel.value, tab: tab() }; // 더 최신 선택(slow)이 가는 중 — 지우면 안 된다
+      const whilePending = sel.value; // 더 최신 선택(slow)이 가는 중 — 지우면 안 된다
       saves.shift()?.resolve(200); // 새 선택(slow) 성공
       await clock.advance(5);
       out.push(
         assert(
           "★옛 선택의 실패는 가는 중인 새 선택을 지우지 않고, 요청은 줄을 선다(한 번에 하나)",
-          queued === 1 && whilePending.sel === "slow" && whilePending.tab === "slow" && sel.value === "slow" && tab() === "slow",
-          { 동시요청: queued, 실패직후: whilePending, 끝: { 드롭다운: sel.value, 탭: tab() } },
+          queued === 1 && whilePending === "slow" && sel.value === "slow",
+          { 동시요청: queued, 실패직후: whilePending, 끝: sel.value },
         ),
       );
 
@@ -165,13 +168,14 @@ export const check: RegressionCheck = {
       out.push(
         assert(
           "★A 성공 → B 실패면 화면은 서버가 받아들인 A 다(화면과 서버가 갈리지 않는다)",
-          sel.value === "fast" && tab() === "fast",
-          { 드롭다운: sel.value, 탭: tab() },
+          sel.value === "fast",
+          { 드롭다운: sel.value },
         ),
       );
 
-      // 서버 동기화(다른 기기·새로고침)로 탭 값이 바뀐 뒤의 실패는 **그 값**으로 되돌린다(옛 기준값 X — 재검토 #7)
-      dash.run('openTabs[0].modelProfile = "slow"; window.hydrateModelSelect();');
+      // 다른 기기·명령이 바꾼 뒤의 실패는 **그 값**으로 되돌린다(옛 기준값 X — 재검토 #7)
+      server = "slow";
+      dash.run("window.hydrateModelSelect();");
       await clock.advance(1);
       pick("");
       await clock.advance(1);
@@ -179,9 +183,9 @@ export const check: RegressionCheck = {
       await clock.advance(5);
       out.push(
         assert(
-          "서버 동기화로 바뀐 탭 값이 되돌림의 기준이다(낡은 확정값으로 가지 않는다)",
-          sel.value === "slow" && tab() === "slow",
-          { 드롭다운: sel.value, 탭: tab() },
+          "다른 길로 바뀐 서버 값이 되돌림의 기준이다(낡은 확정값으로 가지 않는다)",
+          sel.value === "slow",
+          { 드롭다운: sel.value },
         ),
       );
       out.push(assert("드롭다운에서 던진 것이 없다", clock.errors.length === 0, clock.errors.join(" | ") || "예외 0"));

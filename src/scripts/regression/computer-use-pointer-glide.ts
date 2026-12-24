@@ -139,8 +139,8 @@ export const check: RegressionCheck = {
     // 실측이 기대 이상이고, 마지막 박자 하나 + 부하 여유(40ms) 안에 끝났나. 실행부 상한을 180ms 로 늘리면 빨강이다.
     // ★실행부가 정한 목표 시간(T)이 식과 **정확히** 같아야 한다(같은 연산 순서) — 실측 구간만 보면 «100px 이하는 전부 50ms» 같은 식 오류가
     //  구간 안에 숨는다(R5).
-    const onTime = (g: GlideRow | undefined): boolean =>
-      g !== undefined && g.T === expectMs(g.d) && g.ms >= g.T - 1 && g.ms < g.T + ctl.GLIDE_TICK_MS + 40;
+    const exact = (g: GlideRow | undefined): g is GlideRow => g !== undefined && g.T === expectMs(g.d) && g.ms >= g.T - 1;
+    const late = (g: GlideRow): boolean => g.ms >= g.T + ctl.GLIDE_TICK_MS + 40;
 
     // P3 — 먼 목표(화면 밖이어도 빈 연습은 안 쏜다): 이동 점을 여럿 찍고 mousemove·down·up 3개 · 길이 = min(상한, 최소 + 거리비) — 긴 이동 약 0.1초 ·
     //  중간(100px)·대각(50px)은 거리비대로 · 짧은 이동(2px)은 최소 근처. ★박자 수로 길이를 정하면 실행부 오버헤드가 쌓여 r4 «216ms» 가 실측 ~309ms 였다.
@@ -148,9 +148,22 @@ export const check: RegressionCheck = {
     //  우연히 같아지지 않고, 사람이 커서를 옮겨도 거리가 정확하다(R3·R5). 목표는 실제 조작과 같은 절대좌표 분기를 지난다.
     {
       const r = await mac.dryPost(clickAt(FAR, FAR));
-      const at = async (x: number, y: number): Promise<{ code: number | null; g: GlideRow | undefined }> => {
-        const res = await dryLines([{ t: "mark", i: 0 }, { t: "glide", x, y, from: FROM }]);
-        return { code: res.code, g: res.glides[0] };
+      // ★첫 표본이 늦은 목표만 **5번을 채워 3번 이상 늦으면 실패**다(2026-12-23). 벽시계엔 기계가 바빠 프로세스가 CPU 를 못 받은 시간이 섞여,
+      //  부하 ~100 에서 표본 하나만 +60~146ms 로 튀었다. 여유(40ms)는 그대로고, 거리·T·«T 보다 일찍 끝나지 않음» 은 **모든** 표본이 지켜야 한다.
+      //  잡는 것은 상시·잦은 지연이다. 드문 지연(열에 하나)은 부하와 못 가른다 — 알려진 원인(첫 이벤트 생성)은 아래 P5 가 원문 순서로 잡는다.
+      const at = async (x: number, y: number): Promise<{ ok: boolean; g: GlideRow | undefined; tries: Array<number | undefined> }> => {
+        const tries: Array<number | undefined> = [];
+        let lates = 0;
+        for (;;) {
+          const res = await dryLines([{ t: "mark", i: 0 }, { t: "glide", x, y, from: FROM }]);
+          const g = res.glides[0];
+          tries.push(g?.ms);
+          if (res.code !== 0 || !exact(g)) return { ok: false, g, tries };
+          if (late(g)) lates += 1;
+          if (lates > 0 && tries.length < 5) continue;
+          if (lates > 0) console.log(`  (P3 다시 잼 — T=${g.T} 실측 ${tries.join("·")}ms, 늦음 ${lates}/5)`);
+          return { ok: lates < 3, g, tries };
+        }
       };
       const far = await at(FROM.x + FAR, FROM.y);
       const mid = await at(FROM.x + 100, FROM.y);
@@ -160,10 +173,10 @@ export const check: RegressionCheck = {
       out.push(assert(
         "P3 mac 빈 연습: 먼 목표면 이동 점을 여럿 찍고 누르기 3개 · 고정 시작점에서 실행부가 쓴 거리(먼·100px·대각 50px·2px 정확히)와 정한 시간 T = min(상한, 최소+거리비)(긴 이동 약 0.1초) · 실측이 T 대로 · 짧을수록 T 가 짧다",
         r["ok"] === true && typeof r["tried"] === "number" && (r["tried"] as number) >= 3 + 4 && r["stopped"] === false &&
-          ctl.GLIDE_MAX_MS <= 120 && [far, mid, diag, near].every((x) => x.code === 0 && onTime(x.g)) &&
+          ctl.GLIDE_MAX_MS <= 120 && [far, mid, diag, near].every((x) => x.ok) &&
           far.g?.d === FAR && mid.g?.d === 100 && diag.g?.d === 50 && near.g?.d === 2 &&
           near.g.T < diag.g.T && diag.g.T < mid.g.T && mid.g.T < far.g.T && far.g.T === ctl.GLIDE_MAX_MS,
-        { farTried: r["tried"], far: far.g, mid: mid.g, diag: diag.g, near: near.g },
+        { farTried: r["tried"], far: far.g, mid: mid.g, diag: diag.g, near: near.g, tries: [far.tries, mid.tries, diag.tries, near.tries] },
       ));
     }
 
@@ -255,6 +268,8 @@ export const check: RegressionCheck = {
         glideTimedEaseOut: p.includes("gu = Math.min(1, (PI.systemUptime - g0) * 1000 / gT); var gs = 1 - (1 - gu) * (1 - gu) * (1 - gu);") &&
           // 감속 값이 실제로 쏘는 좌표 **두 축**에 쓰인다(계산만 하고 선형으로 쏘면 빨강).
           p.includes("post($.CGEventCreateMouseEvent($(), 5, {x: c0.x + gdx * gs, y: c0.y + gdy * gs}, 0));"),
+        // 첫 CGEvent 생성(부하가 크면 0.1초 넘게 막힌다)은 두 길 모두 시계 **앞**이다 — 뒤로 가면 미끄러짐이 가끔 그만큼 늘어난다.
+        glideEventBeforeClock: p.includes("var ce = $.CGEventCreate($());") && p.indexOf("var ce = $.CGEventCreate($());") < p.indexOf("var g0 = PI.systemUptime;"),
         clickHold: /pause\(e\.t === 'mousedown' \? CLICK_HOLD : 0\.012\);/.test(p),
       };
       out.push(assert(

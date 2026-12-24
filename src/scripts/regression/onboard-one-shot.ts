@@ -30,10 +30,11 @@ export const check: RegressionCheck = {
     "모델 자동 모드에서 REGION_A_MODELS 가 비어 codex 인증 단계가 통째로 건너뛰어지던 것(무인증 부팅) + deps 없는 첫 clone 에서 tiguclaw 명령이 MODULE_NOT_FOUND 로 죽던 것",
   run: async (): Promise<Assertion[]> => {
     const out: Assertion[] = [];
-    const { codexProviderFromEnvBody } = await import("../../core/onboard-provider.js");
+    const { codexProviderFromEnvBody, connectsLaterFromEnvBody } = await import("../../core/onboard-provider.js");
 
     // ★자동 모드의 .env — 모델을 아무것도 안 적는다. 그래도 codex 인증은 필요하다.
     const autoEnv = "TIGUCLAW_PROVIDER=codex\nREGION_A_MODELS=\nMODEL_TIER_HIGH=\n";
+    out.push(assert("«나중에 연결» 은 그 값이 적힌 설치에서만", connectsLaterFromEnvBody("A=1\nTIGUCLAW_PROVIDER=later\n") && !connectsLaterFromEnvBody("TIGUCLAW_PROVIDER=codex\n") && !connectsLaterFromEnvBody("# TIGUCLAW_PROVIDER=later\n"), null));
     out.push(
       assert(
         "★모델을 자동으로 둬도 codex 인증 단계가 켜진다(무인증 부팅 방지)",

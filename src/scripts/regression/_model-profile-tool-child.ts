@@ -134,7 +134,7 @@ try {
   }
 
   // ── 조회(무변경) ───────────────────────────────────────────────────────────────
-  setSessionModelProfile(C, "dashboard:mp-touch", "mid"); // DB 에 행이 있는 상태에서 덤프 비교가 의미를 갖게
+  setSessionModelProfile(C, "dashboard:mp-touch", "mid", "command"); // DB 에 행이 있는 상태에서 덤프 비교가 의미를 갖게
   const st = await noWrite("status(상속)", {}, A, true);
   check("★status: «설정 기준» 머리 · 상속 · 기본 프로필 high · 후보 = high 풀(강도 표식)", st.text.includes("설정 기준") && st.text.includes("실제로 응답한 모델이 아닙니다") && st.text.includes("상속") && st.text.includes("기본 프로필 high") && st.text.includes("codex:gpt-a [high] → anthropic:claude-x [medium] [fast]"), st.text);
   const stModel = msel.sessionModelState(A.channel, A.sessionId);
@@ -160,12 +160,12 @@ try {
     check("두 좌표 서버가 각자 자기 대화만", getSessionModelProfile(C, A.sessionId) === "mid" && getSessionModelProfile(C, B.sessionId) === "low");
     // 상속 별칭·raw 해제 — 대시보드와 같은 결과.
     for (const alias of ["", "default", "high"]) {
-      setSessionModelProfile(C, A.sessionId, "mid");
-      setSessionModelOverride(C, A.sessionId, "codex:gpt-b");
+      setSessionModelProfile(C, A.sessionId, "mid", "command");
+      setSessionModelOverride(C, A.sessionId, "codex:gpt-b", "command");
       const a = await call({ action: "select", profile: alias }, A);
       check(`select 별칭 ${alias === "" ? '""' : alias} → 상속 · raw 해제`, a.ok && getSessionModelProfile(C, A.sessionId) === null && getSessionModelOverride(C, A.sessionId) === null, a.text.slice(0, 160));
     }
-    setSessionModelOverride(C, A.sessionId, "codex:gpt-b");
+    setSessionModelOverride(C, A.sessionId, "codex:gpt-b", "command");
     await noWrite("select 없는 프로필(raw 보존)", { action: "select", profile: "nope" }, A);
     check("거절된 select 는 raw 를 남긴다", getSessionModelOverride(C, A.sessionId) === "codex:gpt-b");
   }
@@ -180,7 +180,7 @@ try {
     const S = { channel: C, sessionId: "dashboard:mp-st" };
     await call({ action: "select", profile: "mid" }, S);
     await expect("대화 프로필", S, "대화 프로필 mid", "codex:gpt-b → codex:gpt-user-only");
-    setSessionModelOverride(C, S.sessionId, "codex:gpt-c");
+    setSessionModelOverride(C, S.sessionId, "codex:gpt-c", "command");
     await expect("직접 지정(raw)", S, "직접 지정(raw)", "codex:gpt-c");
     const keep = process.env.OPENAI_API_KEY;
     process.env.OPENAI_API_KEY = "sk-regression-not-a-key"; // 빌트인 풀이 비지 않게(openai 인증만 있는 것으로)
@@ -199,7 +199,7 @@ try {
     const sessRoute = await loadPluginModule<{ handleSetSessionProfile: (c: unknown) => Promise<void> }>("../../../plugins/http-bridge/routes-settings.ts");
     for (const input of ["", "default", "high", " mid ", "nope"]) {
       const X = "dashboard:mp-dx"; const Y = { channel: C, sessionId: "dashboard:mp-dy" };
-      for (const id of [X, Y.sessionId]) { setSessionModelProfile(C, id, "low"); setSessionModelOverride(C, id, "codex:gpt-c"); }
+      for (const id of [X, Y.sessionId]) { setSessionModelProfile(C, id, "low", "command"); setSessionModelOverride(C, id, "codex:gpt-c", "command"); }
       await sessRoute.handleSetSessionProfile(ctx({ threadKey: X, profile: input }));
       const dashCode = code;
       const tr = await call({ action: "select", profile: input }, Y);
@@ -514,8 +514,8 @@ try {
     check("★프로젝트의 무효 항목은 채택되지 않는다 — show 출처 홈", shv.ok && shv.text.includes("홈 설정") && !shv.text.includes("프로젝트"), shv.text.slice(0, 120));
     writeProj(null);
     const R = { channel: C, sessionId: "dashboard:mp-corrupt" };
-    setSessionModelProfile(C, R.sessionId, "mid");
-    setSessionModelOverride(C, R.sessionId, "codex:gpt-b");
+    setSessionModelProfile(C, R.sessionId, "mid", "command");
+    setSessionModelOverride(C, R.sessionId, "codex:gpt-b", "command");
     writeFileSync(HOME_SETTINGS, "{ \"models\": ");
     await noWrite("★깨진 홈 settings.json 에서 select(default) — 대화 선택·raw 도 그대로", { action: "select", profile: "default" }, R);
     check("깨진 홈: 대화 프로필·raw 보존", getSessionModelProfile(C, R.sessionId) === "mid" && getSessionModelOverride(C, R.sessionId) === "codex:gpt-b");
@@ -527,7 +527,7 @@ try {
     writeHome({ models: { default: "constructor", profiles: { high: { pool: ["codex:gpt-a"] } } } });
     const s = msel.sessionModelState(A.channel, "dashboard:mp-ctor");
     check("★저장된 models.default=constructor → 기본 이름은 high(댕글링으로 읽힘)", s.base.profile === "high" && settings.getDefaultProfileName() === "high", { base: s.base, name: settings.getDefaultProfileName() });
-    setSessionModelOverride(C, "dashboard:mp-ctor", "codex:gpt-a");
+    setSessionModelOverride(C, "dashboard:mp-ctor", "codex:gpt-a", "command");
     const r = await call({ action: "select", profile: "constructor" }, { channel: C, sessionId: "dashboard:mp-ctor" });
     check("★select(constructor) 거절 · raw 보존", !r.ok && getSessionModelOverride(C, "dashboard:mp-ctor") === "codex:gpt-a", r.text.slice(0, 160));
     writeHome({ models: {} });
@@ -621,8 +621,8 @@ try {
     const rowsOf = (id: string): string => JSON.stringify([getSessionModelProfile(C, id), getSessionModelOverride(C, id)]);
     const S = { channel: C, sessionId: "dashboard:mp-use" };
     const O = "dashboard:mp-other";
-    setSessionModelProfile(C, O, "low");
-    setSessionModelOverride(C, O, "codex:gpt-c");
+    setSessionModelProfile(C, O, "low", "command");
+    setSessionModelOverride(C, O, "codex:gpt-c", "command");
     const otherBefore = rowsOf(O);
 
     // 사용 ① select — 설정 파일 불변 · 이 대화의 프로필 이름만
@@ -635,7 +635,7 @@ try {
     const st2 = msel.sessionModelState(S.channel, S.sessionId);
     check("★사용(use_model): 설정 파일 바이트 불변 · 직접 지정 codex:gpt-new · 프로필 선택 mid 유지 · 적용 출처 raw · 다른 대화 불변", r2.ok && setBytes() === sb && rowsOf(S.sessionId) === JSON.stringify(["mid", "codex:gpt-new"]) && st2.source === "raw" && rt.specLabel(st2.pool[0]!) === "codex:gpt-new" && rowsOf(O) === otherBefore && r2.text.startsWith("[이 대화 사용]"), { text: r2.text.slice(0, 200), rows: rowsOf(S.sessionId) });
     // `/model codex:gpt-new` 이 하는 그대로(`parseModelSpecList` → 공유 저장 함수)를 다른 대화에 — 같은 저장값이어야 한다.
-    msel.applySessionModelOverride(C, "dashboard:mp-slash", rt.parseModelSpecList("codex:gpt-new"));
+    msel.applySessionModelOverride(C, "dashboard:mp-slash", rt.parseModelSpecList("codex:gpt-new"), "command");
     check("use_model 저장값 = `/model` 경로(같은 공유 함수)의 저장값", getSessionModelOverride(C, S.sessionId) === getSessionModelOverride(C, "dashboard:mp-slash") && getSessionModelOverride(C, S.sessionId) === "codex:gpt-new", [getSessionModelOverride(C, S.sessionId), getSessionModelOverride(C, "dashboard:mp-slash")]);
     await noWrite("use_model 같은 값(바꿀 것 없음 — 성공)", { action: "use_model", to: "codex:gpt-new" }, S, true);
     // 대상 조회 — 직접 지정으로 도는 대화
@@ -643,7 +643,7 @@ try {
     check("대상 조회(직접 지정 중): mid 사용(직접 지정 해제 표시) · use_model 후보 · 프로필 교체는 이 대화에 영향 없음", o1.text.includes("`select profile=mid` · 직접 지정 해제") && o1.text.includes("`use_model to=codex:gpt-b`") && o1.text.includes("직접 지정으로 돌아"), o1.text);
     // `/model reset`(직접 지정만 해제 — 같은 저장 함수) 뒤 저장된 프로필 참조가 그대로 돌아온다
     const { clearSessionModelOverride } = await import("../../store/sessions.js");
-    clearSessionModelOverride(C, S.sessionId);
+    clearSessionModelOverride(C, S.sessionId, "command");
     const st3 = msel.sessionModelState(S.channel, S.sessionId);
     check("★직접 지정 해제 뒤 프로필 참조 mid 가 다시 적용(use_model 이 프로필 선택값을 지우지 않았다)", st3.source === "profile" && st3.appliedProfile === "mid", st3.source);
     // use_model 거절 — 전부 무변경
@@ -657,14 +657,14 @@ try {
     cat.__setCatalogForTest(CATALOG as never);
 
     // 설정 편집 — 모든 대화의 선택 표 불변
-    setSessionModelOverride(C, S.sessionId, "codex:gpt-b");
+    setSessionModelOverride(C, S.sessionId, "codex:gpt-b", "command");
     let sd = selDump();
     const e1 = await call({ action: "set_default", profile: "low" }, S);
     check("★설정(set_default): 모든 대화의 선택 표 불변 · 머리 [설정 편집] · 소급 미보장 안내", e1.ok && selDump() === sd && e1.text.startsWith("[설정 편집]") && e1.text.includes("어느 대화의 선택값도") && e1.text.includes("소급 적용을 보장하지 않습니다"), e1.text.slice(0, 200));
     sd = selDump();
     const e2 = await call({ action: "replace_model", profile: "high", from: "gpt-a", to: "gpt-new2" }, S);
     check("★설정(replace_model): 모든 대화의 선택 표 불변 · 머리 [설정 편집]", e2.ok && selDump() === sd && e2.text.startsWith("[설정 편집]") && e2.text.includes("어느 대화의 선택값도"), e2.text.slice(0, 200));
-    clearSessionModelOverride(C, S.sessionId);
+    clearSessionModelOverride(C, S.sessionId, "command");
 
     // 대상 조회 매트릭스 — 전부 무변경, 그리고 낸 인자를 그대로 실행하면 같은 판정
     writeHome(BASE); // default=high, high 첫 = gpt-a
@@ -680,7 +680,7 @@ try {
     check("대상 조회가 낸 select 인자 그대로 실행 → mid 사용 · 설정 불변", sel1.ok && getSessionModelProfile(C, I.sessionId) === "mid", sel1.text.slice(0, 120));
     const use1 = await call({ action: "use_model", ...grab(q1.text, /`(use_model [^`]+)`/) }, I);
     check("대상 조회가 낸 use_model 인자 그대로 실행 → 직접 지정 codex:gpt-b", use1.ok && getSessionModelOverride(C, I.sessionId) === "codex:gpt-b", use1.text.slice(0, 120));
-    msel.applySessionModelProfile(C, I.sessionId, ""); // 상속 · 직접 지정 해제
+    msel.applySessionModelProfile(C, I.sessionId, "", "command"); // 상속 · 직접 지정 해제
     const q2 = await noWrite("status+to(이미 첫 후보)", { to: "codex:gpt-a" }, I, true);
     check("대상 조회(이미 첫 후보): 교체 해당 없음 · high 선택 후보 없음(이미 사용 중)", q2.text.includes("이미 high 의 첫 후보") && !q2.text.includes("`select profile=high`"), q2.text);
     const q3 = await noWrite("status+to(카탈로그 밖)", { to: "codex:gpt-zzz" }, I, true);
@@ -734,7 +734,7 @@ try {
       const replies: string[] = [];
       const M = "dashboard:mp-slash-entry";
       const m = { channel: "http-bridge", channelUserId: "u", channelAddress: M, threadKey: M, text: "/model", reply: async (x: string) => { replies.push(x); } } as never;
-      setSessionModelProfile(C, M, "mid");
+      setSessionModelProfile(C, M, "mid", "command");
       await handleModelRawCommand(m, "codex:gpt-b, bogus, codex:zz-model", C);
       const { translate } = await import("../../core/i18n.js");
       const r0 = replies.at(-1) ?? "";
@@ -806,11 +806,11 @@ try {
       check("★route: use_model 뒤 다음 턴 첫 요청 model = 직접 지정 모델 · 설정 파일 불변", mu === "gpt-new2" && getSessionModelOverride(C, "dashboard:mp-e2e-use") === "codex:gpt-new2" && JSON.stringify([sha(HOME_SETTINGS), sha(PROJ_SETTINGS)]) === sb, { mu, out: toolOutputs.at(-1)?.slice(0, 160) });
       // 거부된 직접 지정의 정리는 «턴 시작 때 읽은 그 값» 만 — 폴백 모델이 이 턴에 새로 지정한 값은 남는다(설계 R1-2).
       const d4 = dash("dashboard:mp-e2e-fb");
-      setSessionModelOverride(C, "dashboard:mp-e2e-fb", "openai:gpt-unavailable");
+      setSessionModelOverride(C, "dashboard:mp-e2e-fb", "openai:gpt-unavailable", "command");
       await turn(d4.msg, d4.opts, { action: "use_model", to: "gpt-new2" });
       const fbModel = String(bodies[0]?.model ?? "");
       check("★폴백 턴(직접 지정 openai 자격 없음 → 기본 풀)에서 use_model 로 새로 지정한 값은 라우터 정리가 지우지 않는다", getSessionModelOverride(C, "dashboard:mp-e2e-fb") === "codex:gpt-new2", { stored: getSessionModelOverride(C, "dashboard:mp-e2e-fb"), fbModel, out: toolOutputs.at(-1)?.slice(0, 160) });
-      setSessionModelOverride(C, "dashboard:mp-e2e-fb", "openai:gpt-unavailable");
+      setSessionModelOverride(C, "dashboard:mp-e2e-fb", "openai:gpt-unavailable", "command");
       await turn(d4.msg, d4.opts, null);
       check("기존 동작 보존: 폴백 턴에서 아무도 안 바꿨으면 거부된 직접 지정을 정리", getSessionModelOverride(C, "dashboard:mp-e2e-fb") === null, getSessionModelOverride(C, "dashboard:mp-e2e-fb"));
     }

@@ -163,11 +163,12 @@ export const check: RegressionCheck = {
       ),
     );
 
-    // 오타는 **등록 시점에** 잡는다 — 이름 하드코딩이 아니라 레지스트리 대조로.
+    // 오타는 **등록 시점에** 잡는다 — 이름 하드코딩이 아니라 레지스트리 대조로. 검증은 등록·수정이 같이 부르는 함수 하나(2026-12-21 P3).
     const createGate = await sourceHas("../../../plugins/scheduler/src/mcp.ts", [
       /const known = listOutboundChannels\(\);/,
-      /!known\.includes\(args\.dest_channel\)/,
+      /known\.length === 0 \|\| known\.includes\(channel\)\) return null;/,
       /isError: true,/,
+      /const badChannel = rejectUnknownChannel\(args\.dest_channel\);/,
     ]);
     out.push(
       assert(

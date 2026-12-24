@@ -122,9 +122,9 @@ registered data routes from plugin: hello (greeting)
 | `provider` | 매니페스트에 `provider:{id,entry}` + 그 entry 가 모듈을 냄 | **대시보드 모듈 카드**를 낼 때 |
 
 > ★**`provider` 는 «LLM provider» 가 아닙니다.** 이름이 그렇게 읽히지만, 이 kind 가 내는
-> 것은 대시보드 «모듈» 화면 카드(요약·표·액션·이벤트)입니다. **새 모델 공급자를 붙이는
-> 자리가 아닙니다** — 그건 지금 코어의 provider 레지스트리와 어댑터 구현이고, 플러그인
-> 계약으로 열려 있지 않습니다.
+> 것은 대시보드 «모듈» 화면 카드(요약·표·액션·이벤트)입니다. **새 모델을 붙이는 자리가
+> 아닙니다.** 다른 에이전트 프로그램으로 비서를 돌리려면 실행기(§4-1)를 내고, OpenAI 호환
+> 서버라면 플러그인 없이 [설정만으로](setup.ko.md#openai-호환-provider-붙이기) 붙습니다.
 >
 > 쓰는 법: 매니페스트에 `"kind": ["provider"]` 와 `"provider": { "id": "plugin.<이름>",
 > "entry": "./src/provider.ts" }` 를 적고, 그 entry 에서 셋 중 하나를 냅니다 —
@@ -139,6 +139,7 @@ registered data routes from plugin: hello (greeting)
   타이머·구독이 있어도 던지지 않게 쓰세요
 - `getMcpServer()` — 모델이 쓸 도구(§3)
 - `getDataRoutes()` — 위젯이 쓸 값(§6)
+- `getExecutor(host)` — 비서를 돌릴 실행기(§4-1)
 
 ---
 
@@ -187,7 +188,8 @@ export default class Hello {
   "ui": ["chat-widget"],
   "outbound": true,
   "llm": true,
-  "auth": ["claude-subscription"]
+  "auth": ["claude-subscription"],
+  "executor": true
 }
 ```
 
@@ -198,6 +200,7 @@ export default class Hello {
 | `outbound` | `host.say()` 로 **스스로** 말할 수 있음 |
 | `llm` | `host.ask()` 로 모델을 부를 수 있음 — **그 모델은 도구를 안 씁니다** |
 | `auth` | `host.registerAuthProvider()` 로 **구독 인증을 이 설치에서 허용**할 수 있음 — 적은 id 만 |
+| `executor` | `getExecutor()` 로 **비서의 턴을 다른 프로그램으로 돌릴** 수 있음 — 대화 내용이 그 프로그램으로 갑니다(§4-1) |
 
 여기 없는 키를 적으면 로그에 경고가 남고 그 키만 무시됩니다(플러그인은 그대로 뜹니다).
 
@@ -206,6 +209,46 @@ export default class Hello {
 
 그리고 §0 을 다시 떠올려 주세요: 이건 **보안 경계가 아닙니다.** 선언의 값은 사람이 설치할
 때 무엇을 요구하는지 **보인다**는 데 있습니다.
+
+---
+
+### 4-1. 실행기 — 다른 에이전트 프로그램으로 비서를 돌리기
+
+`needs.executor` 를 선언하고 `getExecutor(host)` 를 내면, 그 플러그인은 `plugin:<플러그인 이름>` 이라는 어댑터가
+됩니다. 사용자가 `settings.json` 의 `models.providers` 에 그 어댑터를 적고 프로필에서 고를 때만 불립니다.
+
+```json
+{ "models": { "providers": { "my": { "adapter": "plugin:my-executor" } } } }
+```
+
+플러그인이 할 일은 «상대를 열고, 요청 하나를 보내고, 닫는 것» 입니다. 대화 이력·요약·도구·훅·폴백·취소는 코어가 합니다.
+
+```js
+getExecutor(host) {
+  return {
+    native: ["files", "search"],                             // 상대가 스스로 하는 일. 나머지 도구는 코어가 MCP 로 준다
+    limits: { promptBytes: 180_000, systemBytes: 160_000 },  // 넘으면 코어가 보내지 않는다
+    async open({ model, reasoning, cwd, system, tools, signal, io }) {
+      // 기동과 확인까지만. 사용자 요청은 아직 보내지 않는다
+      return { ok: true, session: { send, steer, close } };
+    },
+  };
+}
+```
+
+- **`open` 이 실패하면 다른 모델로 넘어가고, `send` 뒤에 실패하면 넘어가지 않습니다.** 이미 전달된 요청을 다시
+  실행하지 않기 위해서입니다. 그래서 설치·로그인·설정 확인은 전부 `open` 에서 하세요.
+- 상대가 도구를 쓰려 하면 `io.approve()` 로 물으세요. 답을 받기 전에 실행하게 두면 사용자의 훅과 권한을 건너뜁니다.
+- `close()` 는 자식 프로세스까지 끝내야 합니다. 여러 번 불릴 수 있습니다.
+- 상대가 우리 도구 호출을 오래 기다려 주지 않으면 `limits.toolCallMs` 에 그 시간보다 조금 짧게 적으세요. 더 걸리는 호출은
+  코어가 «아직 실행 중» 으로 돌려주고, 비서가 `await_tool_result` 로 결과를 이어서 받습니다.
+- 상대가 MCP 도구 목록을 모델에게 알려 주지 않으면 `tools.list`(이름·설명·인자)를 지침에 실으세요. 안 그러면 모델이 도구를
+  부르지 못합니다.
+- 실패의 `hint` 는 사용자에게 그대로 보입니다. 상대가 준 문장을 넣지 마세요 — 그건 `detail` 에 두면 로그에만 남습니다.
+- 받지 못한 사용량은 0 으로 채우지 말고 빼세요.
+
+계약 전문은 `src/core/llm-runtime/executor-registry.ts`, 실제 예는 번들 플러그인 `plugins/antigravity` 입니다.
+아직 바뀔 수 있는 계약입니다.
 
 ---
 
@@ -399,7 +442,8 @@ getCommandHandlers() {
 | `host.on(type, fn)` | 코어 이벤트 구독. `"worker."` 처럼 `.` 으로 끝나면 접두사 |
 | `host.say({channel, target, text})` | **스스로** 말합니다(`needs.outbound`) |
 | `host.ask({prompt, scope, profile})` | 모델에게 묻습니다(`needs.llm`) — 사용자의 프로필 하나를 지정할 수 있습니다 |
-| `host.registerAuthProvider(p)` | 구독 인증을 켭니다(`needs.auth`). 부팅 때 `startService(bus, host)` 에서 부르세요 |
+| `host.registerAuthProvider(p)` | 구독 인증을 켭니다(`needs.auth`). 부팅 때 `startService(bus, host)` 에서 부르세요. 성공하면 돌려주는 `release()` 를 `stop()` 에서 부르면 등록이 풀립니다. 설치·로그인·모델 등록처럼 여러 단계면 `p.setup` 을 채우세요 — 플러그인 화면이 버튼·진행률·코드 입력칸을 그립니다(계약: `src/core/llm-runtime/auth-registry.ts`) |
+| `host.connectModel({name, model, description})` · `connectedModel()` · `disconnectModel()` | 내 실행기를 모델 목록에 올리고, 확인하고, 내립니다(`needs.executor`). 사용자가 적어 둔 이름과 기본 모델은 바꾸지 않습니다 |
 
 ★**`say` 와 `ask` 는 실패를 값으로만 말합니다** — 로그에 안 남습니다. 반드시 받아서 보세요:
 
@@ -428,7 +472,7 @@ if (a.ok) host.log(a.text);                       // ★`a` 를 그대로 쓰면
 - 고를 수 없는 이름 — 오타, 지운 프로필, `provider:model` 문자열, 고를 수 있는 목록에 없는 등급 이름, 이 설치에서 돌 수 있는 모델이 없는 프로필 — 은
   **모델을 부르지 않고** `{ ok: false, reason: "profile" }` 로 돌아옵니다. 다른 모델로 조용히 넘어가지 않습니다.
 
-**돌아오는 것.** 성공이면 `{ ok: true, text, model?, usage? }` — `model` 은 실제로 답한 모델, `usage` 는
+**돌아오는 것.** 성공이면 `{ ok: true, text, model?, usage? }` — `model` 은 답에 쓰인 모델, `usage` 는
 백엔드가 알려 준 값 그대로입니다(알려 주지 않았으면 필드가 없습니다. 0 으로 채우지 않습니다). 실패면
 `{ ok: false, error, reason }` 이고 `reason` 은 `"llm-not-declared"`·`"profile"`·`"timeout"`·`"cancelled"`·`"model"`
 중 하나입니다. 분기는 `error` 문구가 아니라 `reason` 으로 하세요.
@@ -565,7 +609,7 @@ handler: async (args, host) => `안녕, ${args.text}`,
 
 - **핸들러가 던져도 데몬은 안 죽습니다** — 그 요청만 502 가 되고 로그에 남습니다. 다만
   `start()` 에서 던지면 그 플러그인만 로드에 실패합니다(다른 플러그인은 무사합니다).
-- ★**앱과 함께 오는 플러그인의 이름은 못 씁니다.** 지금 예약된 이름은 `claude-subscription-auth`·`cli-channel`·
+- ★**앱과 함께 오는 플러그인의 이름은 못 씁니다.** 지금 예약된 이름은 `antigravity`·`claude-subscription-auth`·`cli-channel`·
   `codex-subscription-auth`·`computer-use`·`dashboard`·`file-watch`·`http-bridge`·
   `running-work`·`scheduler`·`session-context`·`telegram-channel` 입니다. 폴더명이 아니라 **매니페스트의 `name`** 으로 봅니다(폴더는 아무렇게나
   둬도 됩니다). 그 이름으로 설치하면 *"같은 이름의 번들 플러그인이 있습니다"* 로 거부됩니다 —

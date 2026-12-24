@@ -130,7 +130,7 @@ export const check: RegressionCheck = {
   run: async (): Promise<Assertion[]> => {
     const en = JSON.parse(readFileSync(path.join(REPO, "locales/en.json"), "utf8")) as Record<string, string>;
     const ko = JSON.parse(readFileSync(path.join(REPO, "locales/ko.json"), "utf8")) as Record<string, string>;
-    const files = [...tsFiles(path.join(REPO, "src")), ...tsFiles(path.join(REPO, "plugins"))];
+    const files = [...tsFiles(path.join(REPO, "src")), ...tsFiles(path.join(REPO, "plugins")), ...tsFiles(path.join(REPO, "packages/dashboard"))];
     const calls: { key: string; params: string[] | undefined; where: string }[] = [];
     const mentioned = new Set<string>();
     for (const f of files) {

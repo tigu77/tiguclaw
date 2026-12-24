@@ -103,10 +103,25 @@
       // opts.download(아웃바운드=send_file 카드) 이면 칩에 ⬇받기 버튼 + (텍스트류) 인라인 프리뷰 +
       // caption 을 붙인다. 인바운드(유저 업로드)는 opts 없음 = 기존 그대로(무회귀). 이미지는 클릭 확대
       // (원본 새 탭). 텍스트/마크다운/코드는 서빙 파일을 best-effort fetch 해 앞부분 프리뷰(실패=무시).
-      const TEXT_PREVIEW_EXTS = ["md","txt","json","csv","js","ts","jsx","tsx","py","sh","bash","html","css","yml","yaml","xml","log","ini","toml","sql"];
-      const isTextLike = (mime, name) =>
-        /^text\//.test(mime) || mime === "application/json" ||
-        TEXT_PREVIEW_EXTS.includes((String(name).split(".").pop() || "").toLowerCase());
+      /**
+       * 첨부 카드에 파일 대상을 적는다(`file-actions.js` 가 읽는다) — **서버 주소(`rel`)가 정해진 카드만**. 파일 메뉴 ⋯ 도 이때 생긴다.
+       *  ⋯ 글자는 CSS 로 그린다 — 카드가 말풍선 안이라 글자로 넣으면 답글 인용·복사에 섞인다.
+       */
+      const markAttachmentFile = (chip, a) => {
+        if (typeof a.rel !== "string" || a.rel === "") return;
+        chip.dataset.fileRel = a.rel;
+        chip.dataset.fileName = String(a.name || a.filename || "file");
+        chip.dataset.fileMime = String(a.mime || a.mimeType || (a.kind === "image" ? "image/*" : ""));
+        chip.dataset.fileBytes = typeof a.bytes === "number" ? String(a.bytes) : "";
+        if (chip.querySelector(".att-more")) return;
+        const more = document.createElement("button");
+        more.type = "button";
+        more.className = "att-more";
+        more.title = i18n("file.menu");
+        more.setAttribute("aria-label", i18n("file.menu"));
+        more.setAttribute("aria-haspopup", "menu");
+        chip.appendChild(more);
+      };
       const buildAttachmentsPreview = (attachments, opts) => {
         const download = !!(opts && opts.download);
         const wrap = document.createElement("div");
@@ -195,6 +210,7 @@
             dl.addEventListener("click", (e) => e.stopPropagation());
             chip.appendChild(dl);
           }
+          markAttachmentFile(chip, a);
           cell.appendChild(chip);
           // 캡션(send_file caption) — 있으면 칩 아래 설명.
           if (a.caption) {
@@ -244,6 +260,7 @@
           const img = chip.querySelector("img.att-thumb");
           if (img) img.src = url;
           chip.dataset.open = url + "?name=" + encodeURIComponent(String(m.name || m.filename || "file"));
+          markAttachmentFile(chip, m);
           n += 1;
         });
         return n;

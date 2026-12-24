@@ -407,7 +407,7 @@ const runModelProfile = async (
    * 빌트인 자동 조립 · 프로젝트 층의 같은 이름(홈 쓰기 무효) · 홈 부재면 거절 사유, 아니면 홈 원본 풀.
    */
   const homePoolOf = (name: string): { pool: readonly unknown[] } | { refusal: string } => {
-    if (resolvedNow().builtin) return { refusal: "지금은 빌트인 자동 조립으로 돕니다(설정 파일에 프로필 없음) — 풀을 쓰면 자동 조립이 꺼지므로 바꾸지 않습니다" };
+    if (resolvedNow().builtin || resolvedNow().profiles[name]?.auto === true) return { refusal: "빌트인 자동 조립입니다(설정 파일에 없는 프로필) — 풀을 쓰면 자동 조립이 꺼지므로 바꾸지 않습니다" };
     const layers = settings.loadSettingsLayersWithSource(cwd);
     // 프로젝트 층에 같은 이름이 있으면(홈과 다른 파일 · 유효성과 무관 — 보수적) 홈 쓰기는 효과가 없을 수 있다.
     if (hasProfileKey(settings.projectLayersOverHome(cwd), name, settings.profileEntries)) return { refusal: `프로젝트 설정에 같은 이름의 '${name}' 프로필이 있어 홈에 써도 효과가 없습니다` };
@@ -552,7 +552,7 @@ const runModelProfile = async (
     const spec = asRawSpec(t.key);
     if (spec === null) return { ok: false, text: `${rawRefusal(t.key)}. 아무것도 바꾸지 않았습니다.` };
     if (store.getSessionModelOverride(sel.channel, sel.sessionId) === t.key) return { ok: true, text: `이미 이 대화에 ${t.key} 가 직접 지정돼 있습니다 — 바꿀 것이 없습니다.` };
-    msel.applySessionModelOverride(sel.channel, sel.sessionId, [spec]);
+    msel.applySessionModelOverride(sel.channel, sel.sessionId, [spec], "tool");
     return { ok: true, text: `${USE_HEAD} 이 대화에 ${t.key} 를 직접 지정했습니다 — 다음 턴부터. 대화 프로필 선택값은 남지만 직접 지정이 우선합니다(해제: select). 공용 모델·프로필·기본 설정은 그대로입니다.\n${status(sel)}` };
   }
   // 대시보드 핸들러와 같은 이름 정규화(trim) — 누락(undefined)과 명시한 "" 는 구별한다(구현 R1-4).
@@ -563,7 +563,7 @@ const runModelProfile = async (
     const p = resolved.profiles[name];
     if (p === undefined) return { ok: false, text: `'${name}' 프로필이 없습니다. 있는 프로필: ${available()}` };
     // 출처 = 병합에서 **채택된** 층(무효 항목은 채택되지 않는다 · 홈과 같은 파일은 홈 — 구현 R1-1·R1-3).
-    const origin = resolved.builtin ? "빌트인 자동 조립" : settings.profileOrigin(name, cwd) === "project" ? "프로젝트 설정(홈보다 우선)" : "홈 설정";
+    const origin = resolved.builtin || resolved.profiles[name]?.auto === true ? "빌트인 자동 조립" : settings.profileOrigin(name, cwd) === "project" ? "프로젝트 설정(홈보다 우선)" : "홈 설정";
     return {
       ok: true,
       text: [
@@ -578,7 +578,7 @@ const runModelProfile = async (
     // 이 대화 사용 — 프로필 **이름**을 참조로 저장(첫 모델 고정·복사 아님). 설정 파일은 건드리지 않는다.
     if (sel === undefined) return { ok: false, text: noCoord };
     try {
-      msel.applySessionModelProfile(sel.channel, sel.sessionId, name);
+      msel.applySessionModelProfile(sel.channel, sel.sessionId, name, "tool");
     } catch (e) {
       if (e instanceof msel.UnknownSessionModelProfile) return { ok: false, text: `'${name}' 프로필이 없습니다 — 아무것도 바꾸지 않았습니다. 있는 프로필: ${available()}` };
       throw e;

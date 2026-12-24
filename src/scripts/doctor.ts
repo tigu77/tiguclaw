@@ -208,7 +208,14 @@ const main = async (): Promise<void> => {
   if (oauthToken.length > 0) {
     console.log(line("CLAUDE_CODE_OAUTH_TOKEN", "set ✅"));
   }
-  if (!hasRegionAAuth) {
+  // 외부 실행기는 플러그인이 등록한다 — 이 스크립트는 플러그인을 싣지 않아 판정할 수 없다(«인증 안 됨» 으로 세지 않는다).
+  const { isExecutorId } = await import("../core/llm-runtime/executor-registry.js");
+  const external = base.specs.filter((spec) => isExecutorId(spec.adapter));
+  if (external.length > 0) console.log(line("Executor plugins", `${external.map(specLabel).join(", ")} (checked by the daemon, not here)`));
+  const noAuth = !hasRegionAAuth && external.length === 0;
+  // 대시보드에서 연결하기로 한 설치 — 연결하러 갈 대시보드까지 막으면 안 된다.
+  const connectsLater = noAuth && (process.env.TIGUCLAW_PROVIDER ?? "").trim() === "later";
+  if (noAuth && !connectsLater) {
     fatal += 1;
     // ★구독 인증이 이 설치에 **없으면 권하지 않는다** (2026-09-01). 그 토큰을 채워도
     //  등록할 플러그인이 없어 아무 일도 안 난다 — 없는 길을 처방하는 셈이다.
@@ -460,6 +467,10 @@ const main = async (): Promise<void> => {
   console.log("[runtime]");
   if (hasRegionAAuth) {
     console.log(line("LLM credentials", "available ✅ (model response not tested)"));
+  } else if (!noAuth) {
+    console.log(line("LLM credentials", "the default pool uses an executor plugin — checked by the daemon"));
+  } else if (connectsLater) {
+    console.log(line("LLM credentials", "not connected yet — connect an account under Plugins in the dashboard"));
   } else {
     console.log(line("LLM credentials", "not available in the default pool ❌"));
   }
@@ -715,7 +726,9 @@ const main = async (): Promise<void> => {
 
   // 「다음 단계」 — 우선순위 사다리, 첫 번째 결손만
   let nextStep: string;
-  if (!hasRegionAAuth) {
+  if (connectsLater && health.up && issues.length === 0) {
+    nextStep = `Next step: open ${dashboardUrl(svc)}/?view=plugins and connect your account.`;
+  } else if (noAuth && !connectsLater) {
     nextStep =
       (subscriptionAuthAvailable("claude-subscription")
         ? "Next step: set ANTHROPIC_API_KEY (https://console.anthropic.com/) or CLAUDE_CODE_OAUTH_TOKEN (get one with `claude setup-token`) in .env."

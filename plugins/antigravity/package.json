@@ -1,0 +1,39 @@
+{
+  "name": "antigravity",
+  "version": "0.1.0",
+  "description": {
+    "ko": "내 Google Antigravity 구독의 Gemini 로 비서를 실행합니다(Antigravity CLI 사용).",
+    "en": "Runs the assistant on Gemini through your Google Antigravity subscription (uses the Antigravity CLI)."
+  },
+  "author": "tiguclaw",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/tigu77/tiguclaw",
+  "private": true,
+  "type": "module",
+  "tiguclaw": {
+    "schemaVersion": 1,
+    "kind": [
+      "service"
+    ],
+    "name": "antigravity",
+    "entry": "./src/index.ts",
+    "needs": {
+      "executor": true,
+      "auth": [
+        "gemini"
+      ],
+      "network": [
+        "antigravity-cli-auto-updater-974169037036.us-central1.run.app",
+        "storage.googleapis.com"
+      ]
+    },
+    "settings": [
+      {
+        "key": "agyPath",
+        "type": "string",
+        "default": "",
+        "labelKey": "settings.agyPath"
+      }
+    ]
+  }
+}

@@ -27,7 +27,8 @@ const HOME_DIR =
   process.env.TIGUCLAW_HOME?.trim() || path.join(os.homedir(), ".tiguclaw");
 const ENV_PATH = path.join(HOME_DIR, ".env");
 
-type Provider = "anthropic" | "claude-sub" | "openai" | "codex";
+/** `later` = 여기서 고르지 않고 대시보드의 플러그인 화면에서 연결한다(예: Gemini 구독). */
+type Provider = "anthropic" | "claude-sub" | "openai" | "codex" | "later";
 
 interface Answers {
   provider: Provider;
@@ -90,6 +91,7 @@ const askProvider = async (): Promise<Provider> => {
           aliases: ["codex"],
         }]
       : []),
+    { p: "later", desc: "later      — connect a subscription in the web dashboard after setup (Google Gemini and others)", aliases: ["later", "gemini"] },
   ];
   console.log("");
   console.log("[1/4] Choose an LLM provider — pick one you have.");
@@ -154,6 +156,11 @@ const collectProviderConfig = async (
       claudeOauthToken: "",
       openaiKey,
     };
+  }
+  if (provider === "later") {
+    console.log("");
+    console.log("  → Nothing to enter here. When setup is done, connect your account under Plugins in the web dashboard.");
+    return { anthropicKey: "", claudeOauthToken: "", openaiKey: "" };
   }
   // codex
   console.log("");

@@ -9,7 +9,7 @@
  *  ① 턴이 감시 폴더에 결과를 써도 발화는 2턴(원래 + 이어서 한 번)에서 멈춘다
  *  ② 실행 중에 감시를 지우면 대기분으로 턴을 더 돌리지 않는다
  *  ③ 이어 발화 도중 쌓인 것은 버리지 않고 보류했다가 다음 변경과 함께 처리한다(정당한 파일 유실 0)
- *  ④ 대기가 많으면 경로 50개 + «외 N건» 으로 넘긴다
+ *  ④ 대기가 많으면 경로 50개 + «외 N건» 으로 넘긴다 — 생성과 변경이 따로 온 파일도 한 번만 센다
  *
  * 등급: **동작**(진짜 fs·chokidar, LLM 은 가짜 runClaude).
  */
@@ -152,11 +152,14 @@ export const check: RegressionCheck = {
       for (let i = 0; i < 40 && bulkTexts.length === 0; i++) await sleep(50);
       for (let i = 0; i < 60; i++) writeFileSync(path.join(bulkDir, `f${String(i)}.pdf`), "x");
       await sleep(1200);
+      // 같은 파일이 생긴 뒤 또 바뀌면 이벤트는 둘이다 — 파일은 한 번만 넘긴다(2026-12-24 전체 회귀에서 60개가 80건이 됐다).
+      for (let i = 0; i < 20; i++) writeFileSync(path.join(bulkDir, `f${String(i)}.pdf`), "xy");
+      await sleep(1200);
       releaseBulk();
       for (let i = 0; i < 60 && bulkTexts.length < 2; i++) await sleep(50);
       const second = bulkTexts[1] ?? "";
       const lines = second.split("\n").filter((l) => l.includes(".pdf")).length;
-      out.push(assert("④ 대기 60건은 경로 50개 + «외 10건» 으로 넘긴다", lines === 50 && second.includes("외 10건"), { 경로줄: lines, 꼬리: second.slice(-30) }));
+      out.push(assert("④ 대기한 파일 60개는(20개는 생성과 변경 둘 다) 경로 50개 + «외 10건» 으로 넘긴다", lines === 50 && new Set(second.split("\n").filter((l) => l.includes(".pdf"))).size === 50 && second.includes("외 10건"), { 경로줄: lines, 꼬리: second.slice(-30) }));
     } finally {
       releaseBulk();
       unregisterWatcher(bulkId);

@@ -869,13 +869,6 @@
         return true;
       };
 
-      // 파일 확장자 → highlight.js 언어. diff 코드 하이라이팅 언어 판별(경로 기반).
-      const HL_EXT = { cs:"csharp", ts:"typescript", tsx:"typescript", js:"javascript", jsx:"javascript", mjs:"javascript", cjs:"javascript", py:"python", java:"java", go:"go", rs:"rust", cpp:"cpp", cc:"cpp", cxx:"cpp", hpp:"cpp", h:"cpp", c:"c", rb:"ruby", php:"php", sh:"bash", bash:"bash", zsh:"bash", json:"json", jsonc:"json", yaml:"yaml", yml:"yaml", toml:"ini", ini:"ini", sql:"sql", css:"css", scss:"scss", less:"less", html:"xml", htm:"xml", xml:"xml", vue:"xml", svelte:"xml", md:"markdown", kt:"kotlin", kts:"kotlin", swift:"swift", lua:"lua", dart:"dart", scala:"scala", pl:"perl", r:"r", ps1:"powershell" };
-      const hlLangFromPath = (p) => {
-        if (!p || typeof p !== "string") return null;
-        const ext = (p.split(/[\\/]/).pop() || "").split(".").pop().toLowerCase();
-        return HL_EXT[ext] || null;
-      };
       /**
        * 새 강조 자리(Read·첨부)의 판별 — 위 판별기 그대로, 단 **이름에 확장자가 있을 때만**. 점 없는 이름(`docs/go`)·숨김 이름(`.bashrc`)을 언어로 읽지 않는다(GPT R1).
        *  ★위 `hlLangFromPath` 는 고치지 않는다 — 기존 Edit/Write 카드·⤢ 파일 보기의 동작을 바꾸지 않으려고(GPT R2). 그 둘의 점 없는 이름 처리는 따로 정할 일이다.
@@ -967,6 +960,31 @@
         return known.length === 0 ? 0 : String(Math.max.apply(null, known)).length;
       };
 
+      /** 티구클로가 도는 컴퓨터의 앱으로 열기를 **요청**한다 — 거절·실패는 서버 사유를 토스트로. 접수됐으면 true(앱이 실제로 떴는지는 모른다). */
+      const openPathOnHost = (path) =>
+        fetch("/api/open-path", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path }),
+        })
+          .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+          .then(({ ok, d }) => {
+            if (ok) return true;
+            // 실패 사유를 그대로 보여준다 — "안 열렸다" 만으론 왜인지 모른다.
+            try {
+              if (typeof showToast === "function") {
+                showToast((d && d.error) || i18n("stream.open.failed"), "warn");
+              }
+            } catch { /* noop */ }
+            return false;
+          })
+          .catch(() => {
+            try {
+              if (typeof showToast === "function") showToast(i18n("stream.open.reqFailed"), "bad");
+            } catch { /* noop */ }
+            return false;
+          });
+
       /**
        * 경로 동작 한 벌 — 경로 글자(클릭 = **그 글자 그대로** 복사) · ↗ OS 기본 앱으로 열기 · ⤢ 지금 파일 보기.
        *  Write/Edit 카드(`buildDiffBlock`)와 Read 스텝(`buildFileRefActions`, 2026-11-05)이 **같은 함수**를 쓴다 — 복사 글자·안내·열기 요청이 갈리지 않게.
@@ -999,7 +1017,7 @@
         });
         head.appendChild(ps);
         // ★편집기로 열기 — 서버가 OS 기본앱으로 연다(`/api/open-path`). 안전은 서버가
-        //  진다: 등록 프로젝트 **루트 하위**만 + realpath 로 심링크 탈출 차단 +
+        //  진다: 등록 프로젝트·홈 `workspace/` **하위**만 + realpath 로 심링크 탈출 차단 +
         //  **실행권한 파일 거부**(macOS `open` 은 .app·스크립트를 실행한다). 프록시엔
         //  same-origin(CSRF) 가드가 걸려 있어 외부 페이지가 이 부작용을 못 쏜다.
         const ob = document.createElement("button");
@@ -1012,26 +1030,7 @@
         ob.title = i18n("stream.path.openApp");
         ob.addEventListener("click", (e) => {
           e.stopPropagation();
-          fetch("/api/open-path", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ path: opts.openPath }),
-          })
-            .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
-            .then(({ ok, d }) => {
-              if (ok) return;
-              // 실패 사유를 그대로 보여준다 — "안 열렸다" 만으론 왜인지 모른다.
-              try {
-                if (typeof showToast === "function") {
-                  showToast((d && d.error) || i18n("stream.open.failed"), "warn");
-                }
-              } catch { /* noop */ }
-            })
-            .catch(() => {
-              try {
-                if (typeof showToast === "function") showToast(i18n("stream.open.reqFailed"), "bad");
-              } catch { /* noop */ }
-            });
+          void openPathOnHost(opts.openPath);
         });
         head.appendChild(ob);
         // ⤢ «지금 파일에서 보기»(2026-10-21, file-view.js) — 지금 디스크의 파일.

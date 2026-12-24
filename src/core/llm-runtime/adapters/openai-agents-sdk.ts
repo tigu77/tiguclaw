@@ -131,7 +131,7 @@ import {
   isReplaySafeTool,
   markToolDispatch,
 } from "../replay-safety.js";
-import { markReplayBlocked, withPartialReport } from "../partial-failure.js";
+import { markReplayBlocked, withPartialReport, withReceivedUsage } from "../partial-failure.js";
 import { translate } from "../../i18n.js";
 import { isReadOnlyTool } from "./openai-codex-oauth.js";
 import {
@@ -231,10 +231,20 @@ export const extractRequestUsageEntries = (raw: unknown): RequestUsageEntry[] | 
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const entries: RequestUsageEntry[] = [];
   const tokenCount = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+  const hasFields = (v: unknown): boolean => v !== null && typeof v === "object" && Object.keys(v).length > 0;
   for (const value of raw) {
     if (value === null || typeof value !== "object") return undefined;
     const u = value as Record<string, unknown>;
     if (!tokenCount(u.inputTokens) || !tokenCount(u.outputTokens)) return undefined;
+    // ★보고 근거 없는 0·0 항목은 보고가 아니다 — Responses 모델은 응답에 usage 가 없어도 0·0 항목을 만든다(`toRequestUsageEntry` 의 `?? 0`).
+    //  그 자리값은 상세가 빈 객체이고, 공급자가 보고한 usage 의 상세(`input_tokens_details`·`output_tokens_details`)는 항목에 남는다
+    //  (SDK 0.21 객체 전개 · 0.24 `TokenDetails.parse` — 둘 다 키 보존). 그래서 0·0 이어도 상세 필드가 있으면 보고된 요청으로 둔다.
+    //  상세조차 없는 명시 0·0 은 기본 설정에선 자리값과 구별 불가라 미보고로 둔다 — `modelSettings.preserveRawUsage`(응답의 `rawUsage`)로
+    //  가를 수는 있으나 설정 변경과 응답↔요청 항목 대응이 새로 필요해(새 추적) 이번 범위 밖이라 채택하지 않았다.
+    //  빠진 요청은 보고된 항목이 하나라도 남으면 `requests` 와의 차이(`unreportedRequests`)로, 전부 빠지면 원장 없음(턴 비용 없음 → 미보고 턴)으로
+    //  «미확인» 에 남는다. (2026-12-22 usage5 · r5)
+    if (u.inputTokens === 0 && u.outputTokens === 0 && !(typeof u.totalTokens === "number" && u.totalTokens > 0) &&
+        !hasFields(u.inputTokensDetails) && !hasFields(u.outputTokensDetails)) continue;
     const details = u.inputTokensDetails as Record<string, unknown> | undefined;
     const cached = details?.cached_tokens ?? details?.cachedTokens;
     if (cached !== undefined && (!tokenCount(cached) || cached > u.inputTokens)) return undefined;
@@ -245,7 +255,7 @@ export const extractRequestUsageEntries = (raw: unknown): RequestUsageEntry[] | 
       ...(typeof u.endpoint === "string" ? { endpoint: u.endpoint } : {}),
     });
   }
-  return entries;
+  return entries.length > 0 ? entries : undefined;
 };
 
 /**
@@ -1022,7 +1032,7 @@ export const runOpenAi = async (
           { type: "text", text: formatToolBlock(toolName, pre.blockReason) },
         ] as Awaited<ReturnType<MCPServer["callTool"]>>;
       }
-      // server.callTool 실행 시점에 도구 활동을 표시한다.
+      // ★실행 기준은 **실제 `server.callTool`** 이다 (2026-12-15, Codex 와 같은 판정 — SIWC 단계 A 판정 4 ②). SDK 는 이
       //  `callTool` 을 부르기 직전에만 신호를 보므로(`agents-core` `toolExecution.js` `throwIfAborted`), 승인 훅을 기다리는
       //  사이에 온 취소(/stop·턴 시한)는 훅이 허용해도 여기서 막는다. 이 검사와 `server.callTool` 사이에 await 가 없다.
       //  취소된 run 은 아래 `runOnce` 가 사유째 던진다(모델 재요청 0 — `openai-hook-wait-cancel` 실측).
@@ -1594,6 +1604,8 @@ export const runOpenAi = async (
   // 실패해도 응답 흐름 영향 0(개별 try/catch).
   // 마지막 시도의 분해 — 반환이 `timing` 으로 싣는다(도구 미지원 재시도면 그 앞 시도는 «턴 준비» 에 들어간다).
   let lastTimeline: ReturnType<typeof createRequestTimeline> | undefined;
+  // 마지막 시도의 실행 — 실패·취소로 끝나도 그때까지 완료된 요청의 사용량은 SDK 상태에 남는다(아래 바깥 catch 가 읽는다).
+  let lastRun: unknown;
   const runOnce = async (agentToRun: Agent = agent, closeServers = true) => {
     // 요청별 벽시계 분해(`_request-timing.ts`, 세 어댑터 공용) — 응답 시작·첫 진전·끝·도구 결과 시각만 넘긴다.
     const requestTimeline = createRequestTimeline(turnStartAt);
@@ -1613,6 +1625,7 @@ export const runOpenAi = async (
         // 전량을 재-append 한다(codex 의 inputArray 영속과 같은 결과).
         callModelInputFilter: turnInputFilter,
       });
+      lastRun = streamed;
       // 스트림 이벤트 소비 — heartbeat + llm.delta fan-out. raw text delta 면 증분 push,
       // 그 외 이벤트는 도착 사실만 heartbeat(활동 세분화는 별건). SDK 가 provider 무관
       // 정규화한 `raw_model_stream_event → output_text_delta` 가 증분 텍스트 소스.
@@ -1921,6 +1934,8 @@ export const runOpenAi = async (
     //  `/stop` 이면 턴 출구가 버린다(`reinjectUnlessStopped`) — 멈추라고 한 것은 되살리지 않는다.
     const n = steeringLedger.giveBack();
     if (n > 0) console.warn(`[steer] ${input.threadKey} 실패한 턴이 꺼낸 끼워넣기 ${n}건을 채널에 되돌림 — 다음 후보나 새 턴이 받는다`);
+    // 이 시도에서 이미 완료된 요청의 보고 사용량(SDK 요청 원장) — 시도 자체는 퍼사드·장부에서 계속 «미확인» 이다.
+    withReceivedUsage(e, input, extractUsage(lastRun)?.requestUsageEntries ?? []);
     throw e;
   }
 

@@ -72,7 +72,7 @@
       .map((x) => {
         const left = Math.max(0, Math.round((x.runAt - Date.now()) / 60000));
         return {
-          kind: "timer", id: String(x.id), icon: "⏱", label: x.label || ctx.t("unnamed"),
+          kind: "timer", id: String(x.id), no: "#" + x.id, icon: "⏱", label: x.label || ctx.t("unnamed"),
           when: left < 1 ? ctx.t("timer.now") : ctx.t("timer.in", { n: left }),
           owner: x.originThreadKey || "", order: x.runAt,
         };
@@ -165,8 +165,9 @@
       const rowEl = (r) => {
         const row = el("button", "rw-row");
         row.type = "button";
-        row.title = r.tip || r.label;
-        row.append(el("span", "rw-ic", r.icon), el("span", "rw-label", r.label));
+        row.title = r.no ? r.no + " " + r.label : r.tip || r.label;
+        // 예약 번호(비서가 부르는 그 번호)는 이름 앞에 — 좁으면 이름만 줄어든다. 줄 전체가 버튼이라 복사는 눌러서 간 패널 카드에서 한다.
+        row.append(el("span", "rw-ic", r.icon), ...(r.no ? [el("span", "rw-no", r.no)] : []), el("span", "rw-label", r.label));
         if (r.when) row.appendChild(el("span", "rw-since", r.when));
         row.appendChild(el("span", "rw-go", "›"));
         row.addEventListener("click", () => ctx.reveal({ kind: r.kind, id: r.id }));

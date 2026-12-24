@@ -14,8 +14,9 @@ import path from "node:path";
 import {
   codexProviderFromEnvBody,
   claudeSubProviderFromEnvBody,
+  connectsLaterFromEnvBody,
 } from "./core/onboard-provider.js";
-import { bridgeHealthUrl, canOpenBrowser, dashboardUrl as dashboardUrlOf, envKeyFromBody, installedEnvLookup, openInBrowser, waitForServiceReady } from "./core/onboard-ready.js";
+import { bridgeHealthUrl, canOpenBrowser, clearInstallIncomplete, dashboardUrl as dashboardUrlOf, envKeyFromBody, installedEnvLookup, openInBrowser, waitForServiceReady } from "./core/onboard-ready.js";
 import process from "node:process";
 
 // 설정(.env)은 런타임 홈에 있다(레포 무오염, 2026-07-09). 홈 = TIGUCLAW_HOME / 기본 ~/.tiguclaw.
@@ -181,9 +182,13 @@ const onboard = async (): Promise<number> => {
   const quote = (value: string): string => process.platform === "win32"
     ? "'" + value.replace(/'/g, "''") + "'"
     : "'" + value.replace(/'/g, "'\\''") + "'";
+  // Windows 는 npm.cmd — PowerShell 에서 `npm` 은 npm.ps1 이라 실행 정책이 잠긴 기계에서 막힌다(install.ps1 과 같은 이유).
   const localNpm = process.platform === "win32"
-    ? `Set-Location -LiteralPath ${quote(process.cwd())}; $env:PATH = ${quote(path.dirname(process.execPath))} + [IO.Path]::PathSeparator + $env:PATH; npm`
+    ? `Set-Location -LiteralPath ${quote(process.cwd())}; $env:PATH = ${quote(path.dirname(process.execPath))} + [IO.Path]::PathSeparator + $env:PATH; npm.cmd`
     : `cd ${quote(process.cwd())} && PATH=${quote(path.dirname(process.execPath))}:"$PATH" npm`;
+  // 전용 Node(<설치폴더>/.node)로 돌면 `npm link` 도 그 안에 걸린다 — 이 프로세스의 PATH 에서만 보이고 새 터미널엔 없으니 `tiguclaw …` 를 안내하지 않는다.
+  const fromPrivateNode = path.relative(path.join(process.cwd(), ".node"), process.execPath);
+  const privateNode = !fromPrivateNode.startsWith("..") && !path.isAbsolute(fromPrivateNode);
   let commandAvailable = false;
   if (existingTiguclaw !== null && !globalTiguclawIsOurs()) {
     // 다른 tiguclaw 가 이미 전역에 있음 — 덮어쓰지 않고 보존(예: 레거시 설치본).
@@ -196,10 +201,10 @@ const onboard = async (): Promise<number> => {
   } else {
     const linked = spawnSync(process.platform === "win32" ? "npm.cmd" : "npm", ["link"], { stdio: "inherit", shell: true });
     if ((linked.status ?? 1) === 0) {
-      commandAvailable = resolveCmd("tiguclaw") !== null && globalTiguclawIsOurs();
+      commandAvailable = !privateNode && resolveCmd("tiguclaw") !== null && globalTiguclawIsOurs();
       console.log(commandAvailable
         ? "   ✓ Command found on this shell's PATH: tiguclaw status | restart | logs | doctor"
-        : `   npm link succeeded, but this install's command is not on PATH. Use: ${localNpm} run daemon:status`);
+        : `   npm link succeeded, but this install's command is not on your terminal's PATH. Use: ${localNpm} run daemon:status`);
     } else {
       console.warn(
         `   ⚠ npm link failed (${linked.error?.message ?? linked.status ?? "unknown"}); see the error above. Check permissions, npm global prefix/PATH, or managed policy. Local command: ${localNpm} run daemon:status`,
@@ -223,12 +228,15 @@ const onboard = async (): Promise<number> => {
   console.log(`   daemon ${ready.daemon ? "✅" : "❌ not answering"} · dashboard ${!dashboardOn ? "(turned off)" : ready.dashboard ? "✅" : "❌ not answering"}`);
   const doctorRc = runNpm("doctor");
   if (!ready.daemon || !ready.dashboard || doctorRc !== 0) {
-    console.error(`\n⚠️  Setup is not finished — fix the problems above, then retry: ${localNpm} run onboard (your settings are kept).`);
+    // install.sh 가 부른 자리면 같은 설치 명령으로 — 직접 onboard 는 설치기의 중복 방지를 비껴간다(명령은 설치기가 바로 아래에 적는다).
+    const retry = process.env.TIGUCLAW_FROM_INSTALLER === "1" ? "run the same install command again" : `retry: ${localNpm} run onboard`;
+    console.error(`\n⚠️  Setup is not finished — fix the problems above, then ${retry} (your settings are kept).`);
     if (!ready.daemon || !ready.dashboard) {
       console.error(`   The service was registered but did not answer in time — check: ${localNpm} run daemon:status (or daemon:logs).`);
     }
     return 1;
   }
+  clearInstallIncomplete(process.cwd());
 
   console.log("   Installation/service readiness checked; a real model reply has not been tested.");
   if (!dashboardOn) {
@@ -236,12 +244,13 @@ const onboard = async (): Promise<number> => {
     console.log(manageLine);
     return 0;
   }
-  console.log("\n✅ Ready! Open the dashboard and say hello:");
-  console.log(`   ${dashboardUrl}`);
+  const later = connectsLaterFromEnvBody(envBody);
+  console.log(later ? "\n✅ Ready! Open the dashboard and connect your account under Plugins:" : "\n✅ Ready! Open the dashboard and say hello:");
+  console.log(`   ${dashboardUrl}${later ? "/?view=plugins" : ""}`);
   // AI 연결은 여기서 단언하지 않는다 — 인증이 있다는 것과 모델이 답한다는 것은 다르다. 첫 대화가 그 확인이다(답을 못 하면 그 자리에서 고칠 것을 말한다).
   console.log("   Your first message there is also the AI connection check — if it can't answer, the reply says what to fix.");
   if (canOpenBrowser(process.env, process.platform)) {
-    openInBrowser(`${dashboardUrl}/?view=chat`); // 도착점은 첫 대화 — 첫 방문은 저장된 화면이 없어 홈이 뜬다.
+    openInBrowser(`${dashboardUrl}/?view=${later ? "plugins" : "chat"}`); // 도착점은 첫 대화 — 첫 방문은 저장된 화면이 없어 홈이 뜬다.
     console.log("   (opening it in your browser…)");
   } else {
     console.log("   (no local browser here — open that address on this machine, or reach it through your own private network)");

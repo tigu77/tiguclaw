@@ -35,6 +35,6 @@ PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 if [ -f "$PLIST" ] && grep -q "$WT/dist/src/index.js" "$PLIST"; then
   env -u HTTP_BRIDGE_PORT TIGUCLAW_HOME="$HOME_DIR" TIGUCLAW_RUNTIME=built TIGUCLAW_SERVICE_LABEL="$LABEL" node bin/daemon.mjs restart
 else
-  launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+  # 여기서 먼저 등록을 지우지 않는다 — install 이 주인을 확인하고, 다른 설치나 소유 불명이면 그대로 둔 채 해제 명령을 안내하고 멈춘다.
   env -u HTTP_BRIDGE_PORT TIGUCLAW_HOME="$HOME_DIR" TIGUCLAW_RUNTIME=built TIGUCLAW_SERVICE_LABEL="$LABEL" node bin/daemon.mjs install
 fi

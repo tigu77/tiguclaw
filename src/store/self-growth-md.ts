@@ -39,9 +39,9 @@ const FILE_HEADER = `# SELF_GROWTH.md — 확정 지침 층
 
 이 파일은 사용자 반응에서 배운 규칙을 모은 운영 메모리입니다.
 
-- 확정 지침은 매 턴 프롬프트에 실립니다(사용자 확정분 먼저, 상한 있음). 쓰기는 \`confirm_feedback\` 도구로만.
+- 확정 지침은 매 턴 프롬프트에 실립니다(\`source: user\` 먼저, 상한 있음). 쓰기는 \`confirm_feedback\` 도구로만.
 - 각 지침은 안정 키(상황 slug)로 식별되며 같은 상황 재확정 시 덮어쓰기됩니다(중복 누적 없음).
-- 사용자 확정분은 \`source: user\` 로 표시됩니다. 예전 자동 지침(\`source: auto\`)이 남아 있으면 그대로 실리고, \`confirm_feedback\` 의 list·retire 로 보고 내릴 수 있습니다.
+- 사용자 반응에서 온 지침은 \`source: user\` 로 표시됩니다. 옆의 \`confirmed: true\` 는 사용자가 그 문장을 확인한 것, \`confirmed: false\` 는 비서가 반응을 해석해 적은 것, 표시가 없으면 확인 여부를 모르는 예전 항목입니다. 예전 자동 지침(\`source: auto\`)이 남아 있으면 그대로 실리고, \`confirm_feedback\` 의 list·retire 로 보고 내릴 수 있습니다.
 
 <!-- 이 아래 블록은 confirm_feedback 이 씁니다. 손으로 고치지 마세요 — 블록 밖 글은 다음 쓰기 때 사라지고, 머리 줄이 깨지면 쓰기가 멈춥니다. -->
 `;
@@ -60,8 +60,13 @@ export interface Directive {
   key: string;
   /** 사람·비서가 읽는 명령형 한 줄(+선택 다줄) 지침 본문. */
   text: string;
-  /** user = 사용자 확정(`confirm_feedback`), auto = 옛 자가성장 플러그인이 남긴 자동 지침(새로 쓰는 쪽 없음 — 읽고 보존). */
+  /** user = 사용자 반응에서 온 것(`confirm_feedback`), auto = 옛 자가성장 플러그인이 남긴 자동 지침(새로 쓰는 쪽 없음 — 읽고 보존). */
   source: DirectiveSource;
+  /**
+   * user 지침에만: true = 사용자가 **이 문장**을 확인함 · false = 비서가 반응을 해석해 적음 · 없음 = 미상(이 칸이 생기기 전 항목).
+   * 표시용이다 — 보호·만료·상한은 `source` 만 본다. 값은 `confirmedAfterWrite` 가 정한다.
+   */
+  confirmed?: boolean;
   /** 그룹/우선순위 표시용(선택). 예: "failure", "preference". */
   group?: string;
   /** 최초 확정 시각(ms). */
@@ -82,9 +87,11 @@ const renderBlock = (d: Directive): string => {
     group: d.group,
     createdAt: d.createdAt,
     updatedAt: d.updatedAt,
+    confirmed: d.confirmed, // 미상(undefined)이면 JSON 에서 빠진다 — 예전 블록은 다시 써도 바이트가 그대로다.
   });
   const heading = d.group !== undefined ? `### [${d.group}] ${d.key}` : `### ${d.key}`;
-  const tag = d.source === "user" ? " (source: user)" : "";
+  const confirmedNote = d.confirmed === undefined ? "" : `, confirmed: ${String(d.confirmed)}`;
+  const tag = d.source === "user" ? ` (source: user${confirmedNote})` : "";
   return [
     `${BLOCK_BEGIN} ${escapeKey(d.key)} ${meta} -->`,
     `${heading}${tag}`,
@@ -165,6 +172,8 @@ export const parseFile = (body: string): Directive[] => {
         group: typeof meta.group === "string" ? meta.group : undefined,
         createdAt: meta.createdAt,
         updatedAt: meta.updatedAt,
+        // 없거나 형식이 다르면 미상 — 소급해서 확인·해석으로 추정하지 않는다.
+        confirmed: meta.source === "user" && typeof meta.confirmed === "boolean" ? meta.confirmed : undefined,
       });
     }
   }
@@ -296,7 +305,24 @@ export interface UpsertDirectiveInput {
   text: string;
   source?: DirectiveSource;
   group?: string;
+  /** 사용자가 이 문장을 확인했다는 근거가 있을 때만 true. 생략·false 의 뜻은 `confirmedAfterWrite`. */
+  confirmed?: boolean;
 }
+
+/**
+ * 쓰고 난 뒤의 `confirmed` — 판정은 **여기 한 곳**이다(상한을 재는 `planFeedback` 도 이걸로 표시 길이를 안다).
+ *  - 확인 근거(true)가 있으면 확인.
+ *  - 없으면: **같은 문장**의 user 지침은 있던 상태 그대로(확인은 안 잃고, 미상은 미상으로), 그 밖(새 규칙·바뀐 문장·auto 승격)은 해석.
+ *    확인은 문장에 대한 것이라 문장이 바뀌면 이어받지 않는다.
+ */
+export const confirmedAfterWrite = (
+  prev: { source: string; text: string; confirmed?: boolean } | undefined,
+  next: { source: string; text: string; confirmed?: boolean },
+): boolean | undefined => {
+  if (next.source !== "user") return undefined;
+  if (next.confirmed === true) return true;
+  return prev?.source === "user" && prev.text.trim() === next.text.trim() ? prev.confirmed : false;
+};
 
 /**
  * 확정 지침 upsert — 같은 key 있으면 본문·source·group 덮어쓰기(append 아님) + updatedAt
@@ -316,6 +342,8 @@ export const upsertDirective = (
       const now = Date.now();
       const directives = await readDirectivesRaw(true);
       const idx = directives.findIndex((d) => d.key === input.key);
+      const source = input.source ?? "auto";
+      const confirmed = confirmedAfterWrite(directives[idx], { source, text: input.text, confirmed: input.confirmed });
       let result: Directive;
       if (idx >= 0) {
         const prev = directives[idx]!;
@@ -323,20 +351,22 @@ export const upsertDirective = (
         result = {
           key: input.key,
           text: input.text,
-          source: input.source ?? "auto",
+          source,
           group: input.group ?? prev.group,
           createdAt: prev.createdAt,
           updatedAt: now,
+          confirmed,
         };
         directives[idx] = result;
       } else {
         result = {
           key: input.key,
           text: input.text,
-          source: input.source ?? "auto",
+          source,
           group: input.group,
           createdAt: now,
           updatedAt: now,
+          confirmed,
         };
         directives.push(result);
       }

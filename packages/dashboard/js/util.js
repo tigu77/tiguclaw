@@ -421,6 +421,37 @@
       const currentLocale = () =>
         (window.__TIGU_I18N__ && window.__TIGU_I18N__.locale) || "ko";
 
+      // ── 반복 예약 표시 공용(2026-12-22) — 백그라운드 패널(`bg-timers.js`)과 인벤토리 «⏰ 스케줄»(`view-inventory.js`)이 **같은 함수**를 부른다.
+      /** 반복 예약의 시각 — 화면 언어의 표준 포맷, 시간대는 그 예약의 것. UTC 오프셋을 함께 보인다(DST 중복 구간의 01:30(−4)·01:15(−5) 처럼 벽시계만으로는 선후가 거꾸로 읽힌다).
+       *  저장된 시간대가 잘못됐거나 이 브라우저가 모르면 UTC 로 포맷한다 — 오프셋(GMT+0)이 실제 쓴 기준을 그대로 보인다(브라우저 시간대로 몰래 바꾸지 않는다). */
+      const scheduleAt = (t, tz) => {
+        const opts = { timeZoneName: "shortOffset" };
+        try { return new Date(t).toLocaleString(currentLocale(), { ...opts, timeZone: tz }); } catch { return new Date(t).toLocaleString(currentLocale(), { ...opts, timeZone: "UTC" }); }
+      };
+      /** 서버 `src/core/schedule-repeat.ts` 의 `repeatParams` 와 같은 규칙(회귀 `schedule-repeat-display` 가 두 결과를 대조한다). */
+      const repeatParams = (r, locale) => {
+        const p = {};
+        if (r.n !== undefined) p.n = r.n;
+        if (r.day !== undefined) p.day = r.day;
+        if (r.hour !== undefined && r.minute !== undefined)
+          p.time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", timeZone: "UTC" }).format(Date.UTC(2000, 0, 1, r.hour, r.minute));
+        else if (r.minute !== undefined) p.minute = String(r.minute).padStart(2, "0");
+        if (r.weekday !== undefined) p.weekday = new Intl.DateTimeFormat(locale, { weekday: "long", timeZone: "UTC" }).format(Date.UTC(2000, 0, 2 + r.weekday));
+        return p;
+      };
+      /**
+       * 예약 번호 «#214» — 비서와 한도 안내가 부르는 그 번호(`list_schedules` 의 id)를 **이름 앞에** 작고 흐리게 (2026-12-23 정태님
+       *  «대시보드 스케쥴에 아이디도 작게 표시되면 좋겠다» · «이름 앞에 보여주는게 낫겠어»). 백그라운드 패널·인벤토리가 같이 쓴다.
+       */
+      const reservationNoEl = (id) => {
+        const el = document.createElement("span");
+        el.className = "resv-no";
+        el.textContent = "#" + id;
+        return el;
+      };
+      /** 서버가 해석한 언어 중립 반복 구조(`repeat` = `scheduleRepeat` 결과)를 이 화면 언어의 문장으로. 없으면(지원 밖·reboot) "" — 호출부가 Cron 원문을 보인다. */
+      const scheduleRepeatText = (r) => (r && typeof r.key === "string" ? i18n(r.key, repeatParams(r, currentLocale())) : "");
+
       /**
        * 카탈로그 문구를 **DOM 으로** 조립한다 — `{자리표시자}` 에 문자열뿐 아니라 **엘리먼트**를
        * 넣을 수 있다. 반환은 DocumentFragment.
@@ -585,7 +616,7 @@
         typeof window.matchMedia === "function" &&
         window.matchMedia("(max-width: 900px)").matches;
 
-      // Enter 키 처리 방식은 입력 설정을 따른다.
+      // ── Enter 키 동작 = 판정 한 곳 (2026-12-15 정태님) ─────────────────────────
       //  설정 «Enter 키» 3모드: auto(기본 — 터치 주입력이면 줄바꿈, 아니면 전송) · send · newline.
       //  ★메인 입력(perf.js)·선택지 직접 입력(prompt-options.js)·안내문(computeChatPlaceholder)이
       //   **모두 `enterSends()` 하나**를 읽는다 — 안내문이 동작을 설명하므로 갈리면 화면이 거짓말을 한다.

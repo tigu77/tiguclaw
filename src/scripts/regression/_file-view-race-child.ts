@@ -46,6 +46,7 @@ const swapToOutside = (): void => {
 };
 const originalOpen = fsp.open;
 let mode: (typeof MODES)[number] = "none";
+let openHandles = 0; // 라우트가 연 대상 핸들 중 아직 안 닫은 수 — 연 뒤 거절해도 닫아야 한다
 let readBytes = 0; // 라우트가 실제로 읽은 양 — «상한+1 까지만» 을 응답 코드가 아니라 읽은 양으로 잰다
 fs.writeFileSync(target, "small");
 const targetNative = fs.realpathSync.native(target); // 라우트는 디스크의 진짜 이름으로 다시 잰다(Windows 8.3 이름 등)
@@ -54,6 +55,9 @@ const isTarget = (p: fs.PathLike | number): boolean => typeof p !== "number" && 
   if (!isTarget(p)) return (originalOpen as (...a: unknown[]) => Promise<fsp.FileHandle>)(p, ...rest);
   if (mode === "swapBefore") swapToOutside();
   const fh = await (originalOpen as (...a: unknown[]) => Promise<fsp.FileHandle>)(p, ...rest);
+  openHandles += 1;
+  const close = fh.close.bind(fh);
+  (fh as { close: unknown }).close = (() => { openHandles -= 1; return close(); }) as never;
   if (mode === "swapAfter") swapToOutside();
   if (mode === "replaceAfter") { fs.unlinkSync(target); fs.writeFileSync(target, "OTHER_FILE"); }
   if (mode === "growOnRead") {
@@ -107,10 +111,11 @@ let reopenFlags: unknown[] = []; // 대상 경로를 다시 연 플래그 — �
 }) as never;
 syncBuiltinESMExports();
 // plugins/ 를 문자 그대로 import 하지 않는다(build 경계 — `src-stays-inside-src`). 다른 회귀의 `loadPluginModule` 과 같은 방식.
-const { handleFileView } = (await import(new URL("../../../plugins/http-bridge/routes-files.ts", import.meta.url).href)) as {
+const { handleFileView, handleFileDownload } = (await import(new URL("../../../plugins/http-bridge/routes-files.ts", import.meta.url).href)) as {
   handleFileView: (c: unknown) => Promise<void>;
+  handleFileDownload: (c: unknown) => Promise<void>;
 };
-const out: Record<string, { status: number; bytes?: number; outside: boolean; other: boolean; readBytes?: number; reopens?: number; reopenNonBlocking?: boolean } | { skipped: string }> = {};
+const out: Record<string, { status: number; bytes?: number; outside: boolean; other: boolean; leftOpen?: number; download?: number; readBytes?: number; reopens?: number; reopenNonBlocking?: boolean } | { skipped: string }> = {};
 const NONBLOCK = fs.constants.O_NONBLOCK;
 try {
   for (const m of MODES) {
@@ -118,11 +123,21 @@ try {
     fs.writeFileSync(target, "small");
     mode = m;
     refused = undefined;
+    openHandles = 0;
     reopenFlags = [];
     const res = { status: 0, body: "", writeHead(s: number) { res.status = s; return res; }, setHeader() {}, end(b?: string) { res.body = b ?? ""; } };
     await handleFileView({ res, url: new URL("http://x/file-view?path=" + encodeURIComponent(target)) } as never);
     const d = JSON.parse(res.body || "{}") as { content?: string };
-    out[m] = refused !== undefined ? { skipped: refused } : { status: res.status, bytes: d.content?.length, outside: d.content === "SYNTHETIC_OUTSIDE", other: d.content === "OTHER_FILE", ...(m === "growOnRead" ? { readBytes } : {}),
+    // 같은 교체를 받기(`/file-download`)에도 — 거절돼야 하는 모드만(정상 받기는 `file-actions-server` 가 진짜 HTTP 로 본다).
+    let download: number | undefined;
+    if (refused === undefined && (m === "swapBefore" || m === "swapAfter" || m === "replaceAfter")) {
+      fs.rmSync(target, { force: true });
+      fs.writeFileSync(target, "small");
+      const dres = { status: 0, writeHead(s: number) { dres.status = s; return dres; }, setHeader() {}, end() {}, destroy() {} };
+      await handleFileDownload({ res: dres, url: new URL("http://x/file-download?path=" + encodeURIComponent(target)) } as never);
+      download = dres.status;
+    }
+    out[m] = refused !== undefined ? { skipped: refused } : { status: res.status, bytes: d.content?.length, outside: d.content === "SYNTHETIC_OUTSIDE", other: d.content === "OTHER_FILE", leftOpen: openHandles, download, ...(m === "growOnRead" ? { readBytes } : {}),
       ...(m === "none" ? { reopens: reopenFlags.length, reopenNonBlocking: reopenFlags.every((f) => typeof NONBLOCK !== "number" || (typeof f === "number" && (f & NONBLOCK) !== 0)) } : {}) };
   }
 } finally {

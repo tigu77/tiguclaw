@@ -21,6 +21,7 @@ import { enqueueThreadTurn } from "../../../src/core/worker-jobs.js";
 import { isUserCancelled } from "../../../src/core/steering.js";
 import { finishTriggerOutput } from "../../../src/core/entry/reply-command.js";
 import { translate } from "../../../src/core/i18n.js";
+import { isPastEnd } from "../../../src/core/schedule-timing.js";
 
 /**
  * 전달 실패 후 자동 재전송까지의 대기(2026-07-26). 채널 어댑터가 이미 transport 재시도를
@@ -71,6 +72,8 @@ export interface RunnerDeps {
   retryDelayMs?: number;
   /** cwd — 데몬 부팅 시 process.cwd() 박힘. */
   cwd: string;
+  /** 시계 주입 — 회귀 전용(수락 시각을 끝 이후로 만들 때). 미지정 = Date.now. ★시각을 읽는 곳은 수락부 한 곳이다. */
+  now?: () => number;
 }
 
 /** overlap skip 가드 — schedule id 별 in-flight 추적. 모듈 전역 (singleton 데몬). */
@@ -80,7 +83,20 @@ const SKIPPED_IN_QUEUE = Symbol("skipped-in-queue");
 /** 줄에서 기다리는 사이 처리 자리가 바뀌었다(`move_here`) — 이 줄에선 안 돌리고 새 자리에서 다시 한 번. */
 const MOVED_IN_QUEUE = Symbol("moved-in-queue");
 
-export const isInFlight = (id: number): boolean => inFlight.has(id);
+/**
+ * 전달 재전송 대기 — id 별 **개수**(2026-12-21, 설계 §4.2-3). 발송 실패마다 따로 걸리므로(반복 간격이 5분보다 짧으면 같은 id 에 여럿)
+ *  걸 때 +1, 그 타이머의 모든 끝(성공·취소·실패)에서 −1, 0 이면 뺀다. ★만료 판정에만 쓴다 — 겹침 판정(`inFlight`)에 섞으면
+ *  대기 중의 정상 다음 발화·지금 실행이 `already_running` 으로 막힌다.
+ */
+const retryPending = new Map<number, number>();
+const releaseRetry = (id: number): void => {
+  const n = (retryPending.get(id) ?? 0) - 1;
+  if (n > 0) retryPending.set(id, n);
+  else retryPending.delete(id);
+};
+
+/** 자동 만료가 건드리면 안 되는 id — 실행 중(받아들인 실행) ∪ 전달 재전송 대기(마지막 결과의 복구). */
+export const expiryBusyIds = (): number[] => [...new Set([...inFlight, ...retryPending.keys()])];
 
 /**
  * ★자동 재전송 1회 (2026-07-26) — "발화·생성은 됐는데 전달만 실패" 를 사람 개입 없이 되살린다.
@@ -111,6 +127,7 @@ const scheduleDispatchRetry = (
   deps: RunnerDeps,
 ): void => {
   // 재전송 대상 유효성은 최신 행으로, 알림 귀속은 발화 당시 대화로 판단한다.
+  retryPending.set(schedule.id, (retryPending.get(schedule.id) ?? 0) + 1);
   const timer = setTimeout(() => {
     void (async () => {
       try {
@@ -196,27 +213,71 @@ const scheduleDispatchRetry = (
             willRetry: false,
           },
         });
+      } finally {
+        releaseRetry(schedule.id);
       }
     })();
   }, deps.retryDelayMs ?? DISPATCH_RETRY_DELAY_MS);
   timer.unref?.();
 };
 
-export const runScheduleFiring = async (
+type FiringOpts = { lateFrom?: number; refired?: true };
+
+/**
+ * 실행을 **받아들일지** 동기로 정하고(첫 `await` 전), 받아들였으면 본문을 띄운다 (2026-12-21, 설계 §4.2-2).
+ *  - `"ended"` = 최신 행의 종료 시각이 지났다(늦게 깬 크론 콜백·보충·`!say`·지금 실행 모두 여기서 막힌다 — 끝은 «이 시각부터 받지 않는다»).
+ *    클로저의 옛 행이 아니라 **최신 행**을 본다 — 끝을 늘리거나 지운 뒤의 발화는 통과한다.
+ *  - `"busy"` = 같은 예약이 실행 중(합침 — 실패 아님, last_* 무변).
+ *  - `"started"` = `inFlight` 에 넣고 본문을 띄웠다.
+ *  `opts.refired`(옮겨져 다시 한 번)는 이미 받아들인 실행의 연속이라 끝을 보지 않는다.
+ *  `run_schedule` 은 이 결과를 그대로 답한다 — 판정과 응답 사이의 경계 오차로 «시작했다» 가 거짓이 되는 길이 없다.
+ */
+const acceptFiring = (
   schedule: ScheduleRow,
   bus: EventBus,
   deps: RunnerDeps,
-  /** `lateFrom` = 데몬이 꺼져 있어 놓친 원래 시각(보충 실행) — 맥락 줄이 «늦게 실행» 을 싣는다. `refired` = 옮겨져 다시 도는 한 번(두 번째 «옮겨짐» 이면 멈춘다). */
-  opts?: { lateFrom?: number; refired?: true },
-): Promise<void> => {
+  opts?: FiringOpts,
+): { outcome: "started" | "busy" | "ended"; done: Promise<void> } => {
+  if (opts?.refired !== true) {
+    const latest = getSchedule(schedule.id) ?? schedule;
+    if (isPastEnd(latest, (deps.now ?? Date.now)())) {
+      console.log(`[scheduler:${schedule.id}] '${latest.label}' 종료 시각(${new Date(latest.endAt!).toISOString()})이 지나 실행을 받지 않음`);
+      return { outcome: "ended", done: Promise.resolve() };
+    }
+  }
   if (inFlight.has(schedule.id)) {
     // contract §6 overlap = 합침. 앞 실행이 아직 줄에 있거나 도는 중이라 이번 시각은 그 실행이 맡는다 — 실패가 아니다(last_* 무변).
     console.log(
       `[scheduler:${schedule.id}] 합침 — 앞 실행이 아직 줄에 있거나 도는 중이라 이번 시각은 그 실행이 맡는다`,
     );
-    return;
+    return { outcome: "busy", done: Promise.resolve() };
   }
   inFlight.add(schedule.id);
+  return { outcome: "started", done: fireBody(schedule, bus, deps, opts) };
+};
+
+/** 실행 시작(동기 수락 결과만) — `run_schedule` 이 이 값을 그대로 응답한다. 본문은 뒤에서 돈다. */
+export const startScheduleFiring = (schedule: ScheduleRow, bus: EventBus, deps: RunnerDeps, opts?: FiringOpts): "started" | "busy" | "ended" =>
+  acceptFiring(schedule, bus, deps, opts).outcome;
+
+/** 수락 + 끝날 때까지 기다림 — 크론·보충·reboot·타이머 호출부와 이것을 `await` 하는 회귀의 기존 계약 그대로. */
+export const runScheduleFiring = async (
+  schedule: ScheduleRow,
+  bus: EventBus,
+  deps: RunnerDeps,
+  /** `lateFrom` = 데몬이 꺼져 있어 놓친 원래 시각(보충 실행) — 맥락 줄이 «늦게 실행» 을 싣는다. `refired` = 옮겨져 다시 도는 한 번(두 번째 «옮겨짐» 이면 멈춘다). */
+  opts?: FiringOpts,
+): Promise<void> => {
+  await acceptFiring(schedule, bus, deps, opts).done;
+};
+
+/** 받아들인 실행의 본문 — `inFlight` 는 수락부가 넣었고 여기 finally 가 뺀다. */
+const fireBody = async (
+  schedule: ScheduleRow,
+  bus: EventBus,
+  deps: RunnerDeps,
+  opts?: FiringOpts,
+): Promise<void> => {
   // ★한 번 타이머는 울린 뒤 지운다(성공·실패 모두 — 설계 §2.3). 예외: 처리 자리가 바뀌어 새 자리에서 다시 도는 경우.
   const once = isTimer(schedule);
   let refire = false;
@@ -347,6 +408,15 @@ export const runScheduleFiring = async (
           console.error(`${tag} ${error}`);
           record({ ok: false, error });
           bus.publish({ type: "scheduler.error", ts: Date.now(), payload: { scheduleId: schedule.id, phase: "origin", error, destChannel: fresh.destChannel, label: fresh.label, destTarget: fresh.destTarget, willRetry: false } });
+          // ★반복 예약은 **꺼 둔 채 남긴다**(2026-12-21 정태님 D2 — 실패한 타이머와 같은 규칙). 보관한 대화는 되살리기 전엔 계속 실패해
+          //  발화마다 실패 기록·통지가 반복됐다. 실패 기록은 위에서 남겼고, 대화를 되살린 뒤 켜면 다시 돈다. 타이머는 아래 finally 가 끈다.
+          if (!once) {
+            try {
+              updateSchedule(schedule.id, { enabled: false });
+              bus.publish({ type: "scheduler.toggle", ts: Date.now(), payload: { id: schedule.id, action: "disable" } });
+              console.warn(`${tag} 처리할 대화가 없어 꺼 둔 채 남긴다(대화를 되살린 뒤 켜면 다시 돈다)`);
+            } catch { /* 다음 발화에 다시 본다 */ }
+          }
           return;
         }
         if (out.skipped === "not-run") {

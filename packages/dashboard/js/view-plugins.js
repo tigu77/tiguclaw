@@ -206,6 +206,10 @@ function formatUsageLine(usage, now) {
         }
         if ((usageGen.get(provider) ?? 0) !== gen) return; // 도는 사이 자격이 바뀌었다 — 옛 답이다(새 조회가 그린다)
         usageState.set(provider, answer);
+        // 물어봐야 로그인을 아는 provider(여러 단계 연결)는 방금 알게 됐을 수 있다(인증됨 → 미인증도) — 목록을 다시 읽어 상태와 버튼을 맞춘다.
+        if (authState.providers.find((x) => x && x.provider === provider)?.setup) {
+          for (const p of new Set([...((await fetchAuthProviders()) ?? []), provider])) repaintAuthBox(p);
+        }
         // ★한도 블록만 다시 그린다 — 화면 전체를 다시 그리면 입력 중이던 설치 칸·로그인 칸이 지워진다(repaintAuthUsage).
         repaintAuthUsage(provider);
       };
@@ -395,7 +399,9 @@ function formatUsageLine(usage, now) {
                 ? i18n("plugins.need.llm")
                 : f.kind === "auth"
                   ? i18n("plugins.need.auth", { ids: f.value ?? "" })
-                  : String(f.kind);
+                  : f.kind === "executor"
+                    ? i18n("plugins.need.executor")
+                    : String(f.kind);
     return facts.map(line).join(" · ");
   };
 
@@ -601,25 +607,7 @@ function formatUsageLine(usage, now) {
           a.textContent = i18n("plugins.auth.openAgain");
           panel.appendChild(a);
         }
-        if (plan.command) {
-          const row = document.createElement("div");
-          row.className = "plugin-auth-cmd";
-          const code = document.createElement("code");
-          code.textContent = plan.command;
-          const copy = document.createElement("button");
-          copy.type = "button";
-          copy.className = "settings-toggle";
-          copy.textContent = i18n("common.copy");
-          copy.addEventListener("click", () => {
-            void navigator.clipboard.writeText(plan.command).then(
-              () => showToast(i18n("common.copied"), "good"),
-              () => showToast(i18n("common.copyFailed"), "bad"),
-            );
-          });
-          row.appendChild(code);
-          row.appendChild(copy);
-          panel.appendChild(row);
-        }
+        if (plan.command) panel.appendChild(buildCommandRow(plan.command));
         if (plan.pasteHint) {
           const form = document.createElement("div");
           form.className = "plugin-auth-paste";
@@ -735,7 +723,8 @@ function formatUsageLine(usage, now) {
         //  값을 «1분 뒤 다시 시도» 로 약속했고, claude 는 이 설치가 쓰지도 않는 OS 로그인
         //  계정의 키체인을 CLI 가 읽어 **토큰이 없는데 «63% 남음»** 을 띄웠다. 둘 다
         //  «모름» 이 정답인 자리에 그럴듯한 숫자·약속을 놓은 것이다.
-        const canAsk = info && info.hasUsage === true && info.authenticated === true;
+        //  물어봐야 로그인을 아는 provider 는 연결돼 있으면 묻는다(그 답으로 «인증됨» 도 정해진다).
+        const canAsk = info && info.hasUsage === true && (info.authenticated === true || (info.authenticated === null && info.setup?.connected === true));
         if (canAsk && !usageState.has(id)) void loadUsage(id, false);
         const cur = usageState.get(id);
         const loading = cur === "loading";
@@ -854,22 +843,197 @@ function formatUsageLine(usage, now) {
         }
         return { refresh, usage: usageEl };
       };
+      /** 터미널에서 실행할 한 줄 + 복사 버튼. */
+      const buildCommandRow = (command) => {
+        const row = document.createElement("div");
+        row.className = "plugin-auth-cmd";
+        const code = document.createElement("code");
+        code.textContent = command;
+        const copy = document.createElement("button");
+        copy.type = "button";
+        copy.className = "settings-toggle";
+        copy.textContent = i18n("common.copy");
+        copy.addEventListener("click", () => {
+          void navigator.clipboard.writeText(command).then(
+            () => showToast(i18n("common.copied"), "good"),
+            () => showToast(i18n("common.copyFailed"), "bad"),
+          );
+        });
+        row.appendChild(code);
+        row.appendChild(copy);
+        return row;
+      };
+
+      /**
+       * **여러 단계 연결**(`AuthSetup`, 2026-12-23) — 일은 서버가 이어서 하고 여기는 상태를 그리기만 한다. 화면을 떠났다 돌아와도 도는 중이면 이어 보인다.
+       * ★칸은 한 번만 짓고 글·보임만 바꾼다 — 1초마다 새로 지으면 붙여넣던 코드와 키보드 초점이 사라진다.
+       */
+      const SETUP_POLL_MS = 1_000;
+      const buildAuthSetup = (id) => {
+        const box = document.createElement("div");
+        box.className = "plugin-setup";
+        const el = (tag, cls, parent = box) => {
+          const e = document.createElement(tag);
+          if (cls) e.className = cls;
+          parent.appendChild(e);
+          return e;
+        };
+        const notes = el("div", "plugin-setup-notes");
+        const message = el("div", "plugin-setup-message");
+        message.setAttribute("role", "status");
+        const bar = el("progress", "plugin-setup-bar");
+        bar.max = 100;
+        const link = el("a", "settings-toggle on plugin-setup-open");
+        link.target = "_blank";
+        link.rel = "noreferrer noopener";
+        link.textContent = i18n("plugins.setup.openSignIn");
+        const form = el("form", "plugin-auth-paste");
+        const field = el("label", "plugin-setup-code", form);
+        const hint = el("span", "", field);
+        const input = el("input", "list-search-input", field);
+        input.type = "text";
+        input.autocomplete = "off";
+        input.spellcheck = false;
+        const send = el("button", "settings-toggle on", form);
+        send.type = "submit";
+        send.textContent = i18n("plugins.auth.finish");
+        const command = el("div", "plugin-setup-command");
+        const row = el("div", "plugin-setup-actions");
+        const button = (cls, body) => {
+          const b = el("button", "settings-toggle" + cls, row);
+          b.type = "button";
+          b.addEventListener("click", () => void post(body()));
+          return b;
+        };
+        // 이 화면에서 시작을 눌렀나 — 로그인 페이지는 **누른 화면에서 한 번만** 저절로 연다(새로고침·다른 화면에서 이어 볼 때는 버튼만).
+        let openOnce = false;
+        const start = button(" on", () => { openOnce = true; return { action: "start" }; });
+        const cancel = button("", () => ({ action: "cancel" }));
+        cancel.textContent = i18n("plugins.setup.cancel");
+        const off = button("", () => ({ action: "disconnect" }));
+
+        let last = null;
+        let timer = 0;
+        const label = (b, text) => { b.hidden = !text; if (text && b.textContent !== text) b.textContent = text; };
+        const paint = (s) => {
+          const noteSig = JSON.stringify(s.notes);
+          if (notes.dataset.sig !== noteSig) {
+            notes.dataset.sig = noteSig;
+            notes.textContent = "";
+            for (const n of s.notes) {
+              const line = el("div", "plugin-auth-line", notes);
+              line.textContent = n.text;
+              // 주소는 플러그인이 준다 — https 만 연다(`javascript:` 는 이 오리진에서의 실행이다).
+              if (typeof n.url === "string" && n.url.startsWith("https://")) {
+                line.textContent += " ";
+                const a = el("a", "plugin-auth-url", line);
+                a.href = n.url;
+                a.target = "_blank";
+                a.rel = "noreferrer noopener";
+                a.textContent = i18n("plugins.setup.more");
+                a.setAttribute("aria-label", i18n("plugins.setup.moreOf", { text: n.text }));
+              }
+            }
+          }
+          notes.hidden = s.notes.length === 0;
+          message.className = "plugin-setup-message" + (s.tone ? " " + s.tone : "");
+          if (message.textContent !== (s.message || "")) message.textContent = s.message || "";
+          bar.hidden = typeof s.percent !== "number";
+          if (!bar.hidden) { bar.value = s.percent; bar.setAttribute("aria-label", s.message || ""); }
+          link.hidden = !(typeof s.openUrl === "string" && s.openUrl.startsWith("https://"));
+          if (!link.hidden) link.href = s.openUrl; else link.removeAttribute("href");
+          form.hidden = !s.pasteHint;
+          if (s.pasteHint) { if (hint.textContent !== s.pasteHint) hint.textContent = s.pasteHint; }
+          else input.value = "";
+          command.hidden = !s.command;
+          if (command.dataset.sig !== (s.command || "")) {
+            command.dataset.sig = s.command || "";
+            command.textContent = "";
+            if (s.command) command.appendChild(buildCommandRow(s.command));
+          }
+          const focused = document.activeElement;
+          label(start, s.action);
+          cancel.hidden = !s.busy;
+          label(off, s.disconnectAction);
+          // 누른 버튼이 사라졌으면 초점을 다음 할 일로 — 문서 맨 앞으로 떨어지지 않게.
+          if (focused && box.contains(focused) && (focused.hidden || (form.hidden && form.contains(focused)))) [start, cancel, off].find((b) => !b.hidden)?.focus();
+          if (openOnce && !link.hidden && !form.hidden) {
+            openOnce = false;
+            // 링크를 대신 누른다 — `window.open` 은 이 화면의 주소를 저쪽에 알린다. 브라우저가 막으면 아무 일도 없고 버튼이 남는다.
+            link.click();
+            if (box.contains(document.activeElement)) input.focus(); // 돌아오면 바로 붙여넣게.
+          } else if (!s.busy) openOnce = false;
+        };
+        const apply = async (d) => {
+          if (!d || d.ok !== true || !d.state) throw new Error((d && d.error) || i18n("plugins.setup.failed"));
+          const before = last;
+          last = d.state;
+          paint(last);
+          clearTimeout(timer);
+          if (last.busy && box.isConnected) timer = setTimeout(() => void load(), SETUP_POLL_MS);
+          if (d.done) showToast(d.done.message, d.done.ok ? "good" : "bad");
+          if (before && (before.connected !== last.connected || (before.busy && !last.busy))) {
+            void fetchModelProfiles(); // 모델 목록에 생기거나 사라졌다.
+            const changed = (await fetchAuthProviders()) ?? [];
+            for (const p of new Set([...changed, id])) repaintAuthBox(p);
+          }
+        };
+        const load = async () => {
+          try {
+            const r = await fetch("/api/auth-setup?provider=" + encodeURIComponent(id), { cache: "no-store" });
+            await apply(await r.json());
+          } catch {
+            // 못 읽었다 — 도는 중이었으면 화면에 있는 동안 다시 읽는다. 처음부터 못 읽었으면 빈 칸 대신 그렇게 말한다.
+            if (last === null) message.textContent = i18n("plugins.setup.failed");
+            else if (last.busy && box.isConnected) timer = setTimeout(() => void load(), SETUP_POLL_MS * 3);
+          }
+        };
+        const post = async (body) => {
+          const buttons = [start, cancel, off, send];
+          for (const b of buttons) b.setAttribute("aria-disabled", "true");
+          try {
+            const r = await fetch("/api/auth-setup", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ provider: id, ...body }),
+            });
+            await apply(await r.json());
+          } catch (e) {
+            showToast(e.message, "bad");
+          }
+          for (const b of buttons) b.removeAttribute("aria-disabled");
+        };
+        form.addEventListener("submit", (e) => {
+          e.preventDefault();
+          const pasted = input.value;
+          input.value = ""; // 코드는 화면에도 남기지 않는다.
+          if (pasted.trim() !== "") void post({ action: "paste", pasted });
+        });
+        for (const e of [notes, bar, link, form, command, start, cancel, off]) e.hidden = true;
+        box.refresh = load;
+        void load();
+        return box;
+      };
+
       /** 인증 상태 칸의 글·모양 — 카드를 지을 때와 제자리에서 다시 그릴 때(`repaintAuthBox`)가 같이 쓴다. */
       const paintAuthState = (st, info) => {
-        const authed = info && info.authenticated === true;
+        const authed = info && info.authenticated === true && !(info.setup && !info.setup.connected);
         st.className = "plugin-auth-state" + (authed ? " on" : "");
         // ★«모른다» 를 «미인증» 으로 적지 않는다 — 서버가 판정을 안 주면(구현 없음·읽기
         //  실패) 그렇게 말한다. 지어낸 상태 하나가 이 화면의 신뢰를 통째로 깎는다.
         st.textContent = !info
           ? i18n("plugins.auth.unknown")
+          : info.setup && !info.setup.connected
+            ? i18n("plugins.setup.notConnected")
           : info.authenticated === null
             ? i18n("plugins.auth.unknown")
             : i18n(authed ? "plugins.auth.on" : "plugins.auth.off");
       };
-      /** 지금 화면에 있는 그 provider 의 인증 상태·한도만 다시 그린다 — 열어 둔 로그인 칸·입력칸은 그대로(감시 `watchAuthChange`). */
+      /** 지금 화면에 있는 그 provider 의 인증 상태·연결 단계·한도만 다시 그린다 — 열어 둔 로그인 칸·입력칸은 그대로(감시 `watchAuthChange`). */
       const repaintAuthBox = (id) => {
         const info = authState.providers.find((x) => x && x.provider === id) || null;
         for (const st of document.querySelectorAll(`.plugin-auth[data-provider="${CSS.escape(id)}"] .plugin-auth-state`)) paintAuthState(st, info);
+        for (const s of document.querySelectorAll(`.plugin-auth[data-provider="${CSS.escape(id)}"] .plugin-setup`)) void s.refresh();
         repaintAuthUsage(id);
       };
       /** 지금 화면에 있는 그 provider 의 한도 블록만 갈아 끼운다(없으면 할 일 없음 — 다음 렌더가 상태를 읽는다). */
@@ -1036,7 +1200,8 @@ function formatUsageLine(usage, now) {
           if (au.refresh) head.appendChild(au.refresh);
           if (au.usage) box.appendChild(au.usage);
 
-          if (info && info.login) {
+          if (info && info.setup) box.appendChild(buildAuthSetup(id));
+          else if (info && info.login) {
             const btn = document.createElement("button");
             btn.type = "button";
             btn.className = "settings-toggle plugin-auth-btn";

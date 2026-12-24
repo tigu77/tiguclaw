@@ -305,7 +305,7 @@ const jumpRun = async (): Promise<Assertion[]> => {
   const hist = src("packages/dashboard/js/history-render.js");
   const virt = src("packages/dashboard/js/virtualization.js");
   vm.runInContext(section(virt, "      const vtTsOf = (el) => {", "      // ★현재 렌더된 마지막"), ctx);
-  vm.runInContext(section(virt, "      const JUMP_PASSES = 14;", "      // 파일 확장자 → highlight.js"), ctx);
+  vm.runInContext(section(virt, "      const JUMP_PASSES = 14;", "      /**\n       * 새 강조 자리(Read·첨부)의 판별"), ctx);
   vm.runInContext(section(hist, "      const replyTargetPick = (rt) => (items, strongOnly) => {", "      /**\n       * 답글 표시 줄"), ctx);
   vm.runInContext(section(hist, "      const HISTORY_PAGE = 20;", null), ctx);
   vm.runInContext(src("packages/dashboard/js/prompt-options.js"), ctx);

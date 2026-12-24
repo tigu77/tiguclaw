@@ -29,7 +29,7 @@ export const deferred = <T>() => {
   return { promise, resolve };
 };
 
-export const bootUploadDash = async (opts: { health?: "fail"; chunkBytes?: number } = {}) => {
+export const bootUploadDash = async (opts: { health?: "fail"; chunkBytes?: number; route?: (r: Req) => Reply | undefined; viewer?: { sameComputer: boolean; platform: string } } = {}) => {
   const clock = makeClock();
   const requests: Req[] = [];
   const revoked: string[] = [];
@@ -51,6 +51,8 @@ export const bootUploadDash = async (opts: { health?: "fail"; chunkBytes?: numbe
   };
   const route = (r: Req): Reply => {
     const path = r.url.split("?")[0] ?? "";
+    const own = opts.route?.(r); // 검사가 세우는 자리 — 정하지 않은 주소는 아래 기본값
+    if (own !== undefined) return own;
     if (path === "/api/health") { const o = srv.onHealth?.(); if (o !== undefined) return o; }
     if (path === "/api/health") return opts.health === "fail" ? { status: 502, body: { error: "bridge unreachable" } } : { status: 200, body: { ok: true, limits: LIMITS } };
     if (path === "/api/uploads" && r.method === "POST") {
@@ -110,6 +112,7 @@ export const bootUploadDash = async (opts: { health?: "fail"; chunkBytes?: numbe
     clock,
     i18n: i18nForContext,
     upTo: "tabs.js",
+    viewer: opts.viewer,
     allIds: true,
     fetch,
     extra: { URL: FakeURL, AbortController, __mkFile: mkFile },
@@ -122,7 +125,7 @@ export const bootUploadDash = async (opts: { health?: "fail"; chunkBytes?: numbe
     ].join("\n"),
   });
   dash.run(dashSource("chat-send.js"), "chat-send.js");
-  dash.run('globalThis.__opens = []; window.open = (u) => { __opens.push(String(u)); return null; };');
+  dash.run('globalThis.__opens = []; globalThis.__blockTabs = false; window.open = (u) => { __opens.push(String(u)); return __blockTabs ? null : (globalThis.__tab = { opener: window }); };');
   await clock.advance(5);
   const doc = dash.document;
   const $ = (id: string): MElement => doc.getElementById(id) as MElement;

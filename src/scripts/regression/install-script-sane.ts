@@ -69,14 +69,16 @@ const run = async (): Promise<Assertion[]> => {
   // ── ② ★tty 는 **열어서** 판정한다 — 존재 확인이 아니다 ──────────────────
   {
     const code = codeOnly(sh);
-    const opensIt = /\{\s*:\s*<\s*\/dev\/tty;\s*\}\s*2>\/dev\/null/.test(code);
+    const opensIt = /\{\s*true\s*<\s*\/dev\/tty;\s*\}\s*2>\/dev\/null/.test(code);
     const existsOnly = /\[\s*-[re]\s+\/dev\/tty\s*\]/.test(code);
+    // 특수 내장 `:` 로 열면 실패할 때 dash 가 셸째 끝난다 — 실제 동작은 install-resume 이 dash 로 돌려 본다.
+    const specialBuiltin = /(^|[\s;{])(:|exec)\s*<\s*\/dev\/tty/m.test(code);
     out.push({
-      name: "★/dev/tty 를 열어보고 판정한다(존재 확인은 거짓 양성을 준다)",
-      ok: opensIt && !existsOnly,
+      name: "★/dev/tty 를 열어보고 판정한다(존재 확인은 거짓 양성을 준다 · 특수 내장 `:` 는 dash 를 끝낸다)",
+      ok: opensIt && !existsOnly && !specialBuiltin,
       got: opensIt
-        ? existsOnly
-          ? "🔴 존재 확인이 되살아났다"
+        ? existsOnly || specialBuiltin
+          ? `🔴 존재 확인=${existsOnly} · 특수 내장으로 열기=${specialBuiltin}`
           : "열기 검사 사용"
         : "🔴 열기 검사 없음 — 제어 터미널 없는 환경에서 조용히 죽는다",
     });
@@ -139,13 +141,16 @@ const run = async (): Promise<Assertion[]> => {
         };
         const ran = runIt(show(block, "$RETRY_CD && $NPM_SHOW run onboard"));
         const upd = runIt(show(updBlock, "$UPDATE_CMD"));
-        // 안내 네 자리(의존 설치 실패 · 네이티브 재빌드 · 마법사 멈춤 · 마지막 안내)가 전부 이 명령 모양을 쓴다.
-        const uses = (code.match(/\$RETRY_CD && \$NPM_SHOW (ci|rebuild|run onboard)/g) ?? []).length;
+        // 안내 네 자리 — 설치기가 다시 처리할 수 있는 셋(의존 설치 실패 · 네이티브 재빌드 · 마법사 멈춤)은 같은 설치 명령, 터미널이 없던
+        //  마지막 안내만 직접 onboard 다(2026-12-22 아스트라 교차 검토 — 직접 `npm ci` 는 표식에 안 남아 다른 설치와 겹친다).
+        const same = (code.match(/^\s*(say ")?\s*\$SAME_CMD"$/gm) ?? []).length;
+        const direct = (code.match(/\$RETRY_CD && \$NPM_SHOW (ci|rebuild|run onboard)/g) ?? []).join();
+        const fourSites = same === 3 && direct === "$RETRY_CD && $NPM_SHOW run onboard";
         out.push({
-          name: "★전용 Node 설치의 재시도·업데이트 명령이 node 없는 새 셸에서 그대로 돈다(공백·$·따옴표 경로 · 시스템 PATH 유지) · 안내 네 자리가 같은 명령 모양",
+          name: "★전용 Node 설치의 재시도·업데이트 명령이 node 없는 새 셸에서 그대로 돈다(공백·$·따옴표 경로 · 시스템 PATH 유지) · 안내 네 자리가 정해진 명령 모양",
           ok: block !== "" && updBlock !== "" && shqLine !== "" &&
-            ran === `npm-ran run onboard @${realpathSync(dir)}` && upd === `npx-ran tiguclaw update @${realpathSync(dir)}` && uses >= 4 && !/\$NODE_DIR\/bin\/npm/.test(code),
-          got: `실행=${ran.slice(0, 120)} · 업데이트=${upd.slice(0, 120)} · 안내 자리=${uses}`,
+            ran === `npm-ran run onboard @${realpathSync(dir)}` && upd === `npx-ran tiguclaw update @${realpathSync(dir)}` && fourSites && !/\$NODE_DIR\/bin\/npm/.test(code),
+          got: `실행=${ran.slice(0, 120)} · 업데이트=${upd.slice(0, 120)} · 같은 설치 명령=${same}(기대 3) · 직접 명령=${direct}`,
         });
       } finally {
         rmSync(iso, { recursive: true, force: true });

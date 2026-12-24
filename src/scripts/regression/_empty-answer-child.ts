@@ -1,5 +1,6 @@
 /**
- * `empty-answer-is-not-delivered` 의 자식 — **건넬 것이 없는 턴을 모델 경계부터 진입점 출구까지 실제 경로로 돌린다** (2026-12-18).
+ * `empty-answer-is-not-delivered` 의 자식 — **건넬 것이 없는 턴을 모델 경계부터 진입점 출구까지 실제 경로로 돌린다** (2026-12-18,
+ * `docs/decisions/2026-12-18-empty-answer-is-not-delivered.md`).
  *
  * 모델 경계만 가짜다(claude = 가짜 SDK `withFakeClaudeQuery` · openai = 회귀 모델 주입). 그 위는 실제 어댑터 → 실제 퍼사드(`turn_done`·저장) →
  *  실제 `route()` → **진입점 `src/index.ts` 의 try/catch 원문**(잘라내 그대로 실행 — `swallowed-failure-visible` 과 같은 관용구) →

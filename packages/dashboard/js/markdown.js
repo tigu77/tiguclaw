@@ -47,6 +47,22 @@
         td: { align: (v) => (/^(left|center|right)$/i.test(v.trim()) ? v.trim().toLowerCase() : null) },
         details: { open: () => "" },
       };
+      /**
+       * 링크 주소 → **이 컴퓨터의 절대 경로** 또는 null(2026-12-22 설계 §5.2). 순수 함수.
+       *  받는 것: `/…` · `C:\…`·`C:/…` · 호스트가 빈 `file:///…`. 상대 경로·`~` 는 기준 폴더를 몰라 안 받는다.
+       *  ★`//host`·`\\host` 는 거절 — Windows 에선 누르는 것만으로 다른 서버에 접속한다. 퍼센트 인코딩으로 감춘 것도 걸리게 **푼 뒤에** 본다.
+       *  끝의 위치 표시(`:12`·`:12:3`·`#L12`·`#L12C3` 와 그 범위 `:12-20`·`#L12-L20`·`#L12-20`)는 푼 이름에 섞이기 전에 뗀다. 퍼센트는 한 번만 푼다.
+       */
+      const localPathFromHref = (raw) => {
+        if (typeof raw !== "string") return null;
+        let p;
+        try { p = decodeURIComponent(raw.trim().replace(/(?::\d+){1,2}(?:-\d+(?::\d+)?)?$|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/, "")); } catch { return null; }
+        // 제어 문자·글 방향을 뒤집는 문자 — 보이는 이름과 여는 파일이 달라진다.
+        if (/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(p)) return null;
+        if (/^file:\/\/\//i.test(p)) p = p.slice(7).replace(/^\/(?=[A-Za-z]:[\\/])/, "");
+        if (/^[\\/]{2}/.test(p)) return null;
+        return p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p) ? p : null;
+      };
       // 미닫힌 코드펜스(``` 홀수) 봉합 — 답변에 ``` 하나만 있어도 깨진 HTML 방지(렌더용 복사본만).
       const sealFences = (src) => {
         const fences = (src.match(/^```/gm) || []).length;
@@ -81,6 +97,8 @@
                 const ok = policy[name](raw);
                 if (ok !== null && ok !== undefined) keep[name] = ok;
               }
+              // 웹 링크로 통과하지 못한 주소만 로컬 경로로 본다 — 주소(`href`)는 그대로 버린다(브라우저가 이동하지 않는다).
+              const filePath = tag === "a" && keep.href === undefined ? localPathFromHref(child.getAttribute("href")) : null;
               for (const attr of Array.from(child.attributes)) {
                 child.removeAttribute(attr.name);
               }
@@ -90,6 +108,12 @@
               if (tag === "a" && child.hasAttribute("href")) {
                 child.setAttribute("target", "_blank");
                 child.setAttribute("rel", "noopener noreferrer");
+              }
+              if (filePath !== null) {
+                // 누르기·메뉴는 문서의 위임 처리기가 받는다(file-actions.js). 모델이 쓴 같은 속성은 위에서 지워졌다.
+                child.setAttribute("data-file-path", filePath);
+                child.setAttribute("role", "button");
+                child.setAttribute("tabindex", "0");
               }
               if (tag === "input") {
                 // ★타입이 안 남았으면(=checkbox 가 아니었으면) 요소 자체를 버린다. 그리고

@@ -96,6 +96,14 @@ export const keepsFoldBudget = (errStr: string): boolean =>
   isRateLimited(errStr) || isAuthRejected(errStr) || isModelOverloaded(errStr);
 
 /**
+ * 요약 호출부가 «크기 탓이 아니다» 라고 **직접 표시한** 실패 — 외부 실행기의 고정 문장은 위 문구 판정에 안 걸린다(2026-12-23,
+ *  `adapters/plugin-executor.ts`). 내장 실행기는 표시하지 않으므로 종전 그대로다.
+ */
+export const markKeepFoldBudget = <E extends Error>(e: E): E => Object.assign(e, { keepFoldBudget: true });
+export const keepsFoldBudgetMark = (e: unknown): boolean =>
+  e instanceof Error && (e as Error & { keepFoldBudget?: unknown }).keepFoldBudget === true;
+
+/**
  * **자격 증명 부재** — 어댑터가 API 를 부르기 **전에** 던지는 사전 가드(키·토큰이 아예 없음).
  *
  * ★판정은 **이름**으로 한다 (2026-10-05). 종전엔 문구(`인증 없음`·`토큰 없음`)를 정규식으로 맞춰서,
@@ -106,6 +114,17 @@ export class ProviderUnavailableError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "ProviderUnavailableError";
+  }
+}
+
+/**
+ * **외부 실행기를 쓸 수 없다** — 꺼짐·미지원·로그인 필요(2026-12-23). 폴백 판정은 위와 같다. 이름을 가른 까닭은 하나다: 위의 화면 안내는 `.env` 의
+ *  API 키를 확인하라고 하는데 외부 실행기엔 키가 없다 — 이 오류는 문장 자체가 할 일을 말하므로 그대로 보인다.
+ */
+export class ExecutorUnavailableError extends ProviderUnavailableError {
+  constructor(message: string) {
+    super(message);
+    this.name = "ExecutorUnavailableError";
   }
 }
 

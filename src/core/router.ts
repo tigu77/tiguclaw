@@ -248,7 +248,7 @@ export const route = async (
   // 사용자가 다시 `/model` 로 지정하기 전까지는 env 풀(기본)로 동작.
   // ★턴 시작 때 읽은 그 값일 때만 지운다(2026-12-04) — 이 턴 안에서 비서가 `model_profile use_model` 로(또는 사용자가 `/model` 로) 새로 지정한 값은 남긴다.
   if (out.modelOverrideRejected !== undefined && overrideRaw !== null) {
-    const cleared = clearSessionModelOverride(sessionChannel, sessionId, overrideRaw);
+    const cleared = clearSessionModelOverride(sessionChannel, sessionId, "rejected", overrideRaw);
     console.warn(
       `route: model override '${out.modelOverrideRejected.requested}' rejected → ` +
         `${cleared ? "cleared" : "kept (changed during the turn)"} (fell back to '${out.modelOverrideRejected.fellBackTo}') ` +

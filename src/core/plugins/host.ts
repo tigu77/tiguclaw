@@ -28,10 +28,14 @@ import { deliverOutbound } from "../outbound.js";
 import {
   getAuthProvider,
   registerAuthProvider,
+  unregisterAuthProvider,
   type AuthLogin,
+  type AuthSetup,
   type UsageQueryOptions,
 } from "../llm-runtime/auth-registry.js";
 import { pluginFetch } from "../plugin-fetch.js";
+import { AUTO_PROFILE, loadModelProfiles } from "../settings.js";
+import { connectExecutorModel, disconnectExecutorModel, executorModel, type ExecutorModel } from "./executor-model.js";
 import type { RegionASdkOutput } from "../llm-runtime/types.js";
 import { resolveOwnerThreadKey } from "../worker-jobs.js";
 import { isHumanSessionKey } from "../../store/sessions.js";
@@ -78,6 +82,11 @@ export interface PluginNeeds {
    *  `.env` 에 있어도 안 쓴다 — 설치가 곧 «이 구독을 쓰겠다» 는 귀속 가능한 행위다.
    */
   readonly auth?: readonly string[];
+  /**
+   * **대화 실행기를 낸다**(`getExecutor`) — 사용자의 구독으로 비서 턴을 통째로 돌리는 능력이라 설치 화면에 보여야 한다.
+   * 집행: 선언 없이 `getExecutor` 를 내면 등록하지 않는다.
+   */
+  readonly executor?: boolean;
   // ★`tools` 키는 **뺐다** (2026-08-29, 적대 검토 A). 넣었다가 실측으로 되돌린 것이다:
   //  코어의 `toolPolicy` 는 `{mode:"allow", names}` 를 만들 수는 있는데 **그 `names` 를
   //  읽는 코드가 레포에 0곳**이고(세 어댑터 전부 `mode === "none"` 한 줄만 본다),
@@ -102,6 +111,8 @@ export const KNOWN_NEED_KEYS: ReadonlySet<string> = new Set([
   "auth",
   "outbound",
   "llm",
+  // ★집행한다 — `getExecutor` 를 내도 이 선언이 없으면 배선이 등록을 거부한다(`wire.ts`, 2026-12-23).
+  "executor",
 ]);
 
 export interface NeedsVerdict {
@@ -135,6 +146,7 @@ export const readNeeds = (raw: unknown): NeedsVerdict => {
     ui?: "chat-widget"[];
     outbound?: boolean;
     llm?: boolean;
+    executor?: boolean;
     auth?: string[];
   } = {};
   if (o.network !== undefined) {
@@ -155,7 +167,7 @@ export const readNeeds = (raw: unknown): NeedsVerdict => {
     if (!ok) problems.push("needs.auth 는 비어 있지 않은 provider id 문자열 배열이어야 합니다");
     else needs.auth = o.auth as string[];
   }
-  for (const k of ["outbound", "llm"] as const) {
+  for (const k of ["outbound", "llm", "executor"] as const) {
     if (o[k] === undefined) continue;
     if (typeof o[k] !== "boolean") problems.push(`needs.${k} 는 true/false 여야 합니다`);
     else needs[k] = o[k] as boolean;
@@ -174,7 +186,7 @@ export const readNeeds = (raw: unknown): NeedsVerdict => {
  */
 /** 선언 하나 — `kind` 는 i18n 키가 되고, `value` 는 그 안의 자리표시자에 들어간다. */
 export interface NeedFact {
-  readonly kind: "network" | "networkUnknown" | "ui" | "outbound" | "llm" | "auth";
+  readonly kind: "network" | "networkUnknown" | "ui" | "outbound" | "llm" | "auth" | "executor";
   readonly value?: string;
 }
 
@@ -209,6 +221,7 @@ export const needsFacts = (needs: PluginNeeds): NeedFact[] => {
   if (needs.auth !== undefined && needs.auth.length > 0) {
     facts.push({ kind: "auth", value: needs.auth.join(", ") });
   }
+  if (needs.executor === true) facts.push({ kind: "executor" });
   return facts;
 };
 
@@ -225,6 +238,7 @@ const KO: Record<NeedFact["kind"], (v: string) => string> = {
   ui: (v) => `화면 ${v}`,
   outbound: () => "스스로 말함",
   llm: () => "모델 호출(도구 없음)",
+  executor: () => "대화 실행기 제공(내 구독 사용)",
 };
 
 export const describeNeeds = (needs: PluginNeeds): string =>
@@ -341,8 +355,10 @@ export interface PluginHost {
   registerAuthProvider(p: {
     provider: string;
     getAccessToken(): Promise<string>;
-    isAuthenticated?(): boolean;
+    isAuthenticated?(): boolean | undefined;
     login?: AuthLogin;
+    /** 여러 단계를 이어서 하는 연결 — 뜻은 `auth-registry.ts` 의 같은 이름. */
+    setup?: AuthSetup;
     /**
      * **한도가 얼마나 남았나** (2026-09-07). 옵셔널 — 모르면 안 달면 된다.
      *
@@ -358,7 +374,18 @@ export interface PluginHost {
     getUsage?(force?: boolean, opts?: UsageQueryOptions): Promise<import("./provider-usage.js").ProviderUsage | undefined>;
     /** 지금 자격의 표지(비밀 아님 — 해시 앞부분·만료 시각) — 같은 자격이면 같고 바뀌면 다르다. 뜻은 `auth-registry.ts` 의 같은 이름(그것과 같아야 한다). */
     credentialTag?(): string;
-  }): { ok: boolean; error?: string };
+  }): { ok: true; /** 등록을 푼다 — 상태를 쥔 provider 는 `stop()` 에서 부른다(안 부르면 다시 켠 새 인스턴스의 등록이 거절된다). */ release(): void } | { ok: false; error: string };
+
+  /**
+   * **내 실행기를 모델 목록에 올린다** (`needs.executor`) — 홈 `settings.json` 에 공급자와 프로파일을 더한다. 자기 실행기만 된다.
+   * 이미 있으면 그대로 쓰고, 이름이 겹치면 다른 이름으로 더한다. 기본 모델은 바꾸지 않는다 — 쓸 수 있는 다른 모델이 없을 때만 기본이 된다.
+   * 설정 파일이 깨졌거나 모르는 모양이면 던지고 아무것도 쓰지 않는다. 규칙은 `executor-model.ts`.
+   */
+  connectModel(o: { name: string; model: string; description?: string }): ExecutorModel;
+  /** 지금 올라가 있는 내 실행기의 공급자·프로파일. 없으면 undefined. */
+  connectedModel(): ExecutorModel | undefined;
+  /** `connectModel` 이 더한 것만 지운다. `kept` = 사용자가 쓰고 있어 남긴 것이 있다. */
+  disconnectModel(): { removed: boolean; kept: boolean };
 
   /**
    * 인증 결과를 홈 `.env` 에 저장한다 (`needs.auth` 선언 필수).
@@ -587,8 +614,15 @@ export const createPluginHost = (
           `갖습니다(기본 빌드에선 코어가 먼저입니다).`,
       };
     }
-    return { ok: true };
+    return { ok: true, release: () => unregisterAuthProvider(p) };
   },
+
+  connectModel: (o) => {
+    if (needs.executor !== true) throw new Error(`plugin '${plugin}': connectModel() needs \`needs.executor: true\` in the manifest`);
+    return connectExecutorModel(plugin, o);
+  },
+  connectedModel: () => (needs.executor === true ? executorModel(plugin) : undefined),
+  disconnectModel: () => (needs.executor === true ? disconnectExecutorModel(plugin) : { removed: false, kept: false }),
 
   saveAuthEnv: async (vars) => {
     if (needs.auth === undefined || needs.auth.length === 0) {
@@ -707,7 +741,10 @@ export const createPluginHost = (
     //   여기서 먼저 거절해야 조용한 대체가 없다.
     let opts: { chain: ReturnType<typeof resolveSessionProfilePool>[] } | undefined;
     if (profile !== undefined && (typeof profile !== "string" || profile.trim() !== "")) {
-      const name = typeof profile === "string" ? profile.trim() : "";
+      const asked = typeof profile === "string" ? profile.trim() : "";
+      // 빌트인 `default` 를 고르던 플러그인은 자동 조립이 `auto` 로 보일 때도 같은 것을 받는다.
+      const profiles = loadModelProfiles();
+      const name = asked === "default" && profiles.default === undefined && profiles[AUTO_PROFILE]?.auto === true ? AUTO_PROFILE : asked;
       const pool = name === "" ? [] : resolveSessionProfilePool(name);
       if (pool.length === 0) {
         return {

@@ -31,6 +31,7 @@
  *   `llm.delta` 스트리밍은 완전히 그대로(무변경·additive) — closeSegment 는 별개
  *   버퍼를 읽을 뿐 delta 파이프라인을 건드리지 않는다.
  */
+import type { ExecutorId } from "../executor-registry.js";
 import type { ChannelName } from "../../../channels/types.js";
 import { getEventBus } from "../../eventbus.js";
 import type { RegionADeltaPayload } from "../types.js";
@@ -46,7 +47,7 @@ export interface DeltaStreamConfig {
   enabled: boolean;
   channel: ChannelName;
   threadKey: string;
-  adapter: "claude" | "codex" | "openai";
+  adapter: "claude" | "codex" | "openai" | ExecutorId;
   /** 어댑터가 아는 시점의 사용 모델(있으면). 없으면 publish 시 생략. */
   model?: string;
   /** 보고 기본 생략 턴(`input.reportOmittable`)이면 `"internal"` — 델타마다 그대로 싣는다(`RegionADeltaPayload.audience`). */

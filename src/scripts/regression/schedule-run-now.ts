@@ -15,6 +15,7 @@ import * as inflight from "../../core/inflight-turns.js";
 import * as externalTurn from "../../core/external-turn.js";
 import * as workerJobs from "../../core/worker-jobs.js";
 import * as steering from "../../core/steering.js";
+import * as scheduleTiming from "../../core/schedule-timing.js";
 import { assert, assertIsolated, type Assertion, type RegressionCheck } from "./_framework.js";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -27,7 +28,7 @@ export const check: RegressionCheck = {
   async run(): Promise<Assertion[]> {
     assertIsolated();
     const id = 990001;
-    const row = { id, label: "회귀-지금실행", enabled: true, triggerType: "cron", cronExpr: "10 8 * * *", timezone: "Asia/Seoul", prompt: "회귀-지금실행 지시", destChannel: "telegram", destTarget: "fixture-dest", originThreadKey: null };
+    const row = { id, label: "회귀-지금실행", enabled: true, triggerType: "cron", cronExpr: "10 8 * * *", timezone: "Asia/Seoul", prompt: "회귀-지금실행 지시", destChannel: "telegram", destTarget: "fixture-dest", originThreadKey: null, endAt: null };
     let hooks: Hooks = {};
     const inputs: Array<{ text?: string; threadKey?: string; channel?: string; triggerRun?: { kind: string; id: number } }> = [];
     let finish: (() => void) | undefined;
@@ -49,7 +50,10 @@ export const check: RegressionCheck = {
         if (name === "croner") return { Cron: class { stop() {} } };
         if (name.endsWith("/eventbus.js")) return { safeUnsubscribe: (fn: (() => void) | undefined) => fn?.() };
         // 한 번 타이머(2026-10-20) — 이 검사의 행은 cron 이라 타이머가 아니고 지울 일도 없다.
-        if (name.endsWith("/schedules.js")) return { isTimer: (r: { triggerType?: string }) => r.triggerType === "once", deleteSchedule: () => false, markSchedulerAlive: () => {}, schedulerLastAlive: () => null, ...store };
+        // 종료 시각 정리(2026-12-21) — 이 검사의 행은 끝이 없어 내릴 것이 없다.
+        if (name.endsWith("/schedules.js")) return { isTimer: (r: { triggerType?: string }) => r.triggerType === "once", deleteSchedule: () => false, expireSchedules: () => [], markSchedulerAlive: () => {}, schedulerLastAlive: () => null, ...store };
+        // 종료 판정·켜기 판단(2026-12-21) — 실제 모듈(순수 함수).
+        if (name.endsWith("/schedule-timing.js")) return scheduleTiming;
         // 만든 대화에서 처리하는 갈래(2026-10-20)는 `schedule-timers` 가 본다 — 이 검사의 행은 전용 세션.
         if (name.endsWith("/trigger-in-session.js")) return { runTriggerInSession: async () => { throw new Error("전용 세션 갈래만"); } };
         if (name.endsWith("/claude.js")) return { runClaude: model };

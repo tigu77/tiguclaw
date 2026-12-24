@@ -117,7 +117,24 @@ export interface ContextMenuItemRaw {
   danger?: boolean;
   group?: string;
   icon?: string;
+  /** 이 확장자의 대상에서만 보인다(소문자·점 없음). 적지 않았으면 없음 = 모든 대상. */
+  ext?: string[];
 }
+
+/**
+ * `ext:` 값 → 확장자 목록. `pptx, ppt` · `[.PPTX, "ppt"]` 를 받는다. 쓸 수 있는 것이 하나도 없으면 null —
+ * 부르는 쪽이 **그 항목을 뺀다**(잘못 적은 조건이 «모든 파일» 로 넓어지지 않게, 2026-12-22 설계 §4.4).
+ */
+const parseExtList = (raw: string): string[] | null => {
+  let v = raw.replace(/(^|\s)#.*$/, "").trim(); // YAML 주석
+  if (v.startsWith("[") !== v.endsWith("]")) return null; // 여러 줄로 이어진 목록 — 한 줄만 읽으면 일부만 맞는다
+  if (v.startsWith("[")) v = v.slice(1, -1);
+  const exts = v
+    .split(",")
+    .map((t) => t.trim().replace(/^["']+|["']+$/g, "").trim().replace(/^\./, "").toLowerCase())
+    .filter((t) => /^[\p{L}\p{N}_+-]+$/u.test(t));
+  return exts.length > 0 ? [...new Set(exts)] : null;
+};
 
 /**
  * frontmatter `context-menu:` 중첩 리스트 정규식 파싱. yaml lib 0(계약 제약).
@@ -128,22 +145,40 @@ export interface ContextMenuItemRaw {
  *       danger: false
  *     - on: job
  *       label: "실패 로그 분석"
+ *       ext: log, txt          (선택 — 한 줄에 쉼표로)
  * 리스트 밖 최상위 라인(들여쓰기 0) 도달 시 종료. 항목 단위 개별 skip(파일 전체 drop
  * 아님) — `on`/`label` 둘 다 비어있지 않아야 유효. 파싱 실패는 빈 배열(never-throw).
+ * `ext` 를 적었는데 읽을 수 없으면 그 항목을 빼고 `onDrop` 으로 이유를 알린다.
  */
-const parseContextMenuBlock = (frontmatterBody: string): ContextMenuItemRaw[] => {
+const parseContextMenuBlock = (
+  frontmatterBody: string,
+  onDrop: (reason: string) => void,
+): ContextMenuItemRaw[] => {
   const items: ContextMenuItemRaw[] = [];
   try {
     let inList = false;
     let current: Record<string, string> | null = null;
+    let itemIndent = 0;
+    /** `key: value` 한 줄. 값이 빈 `ext:` 는 «적지 않음» 과 달라서 빈 글자로 남긴다. */
+    const readKey = (into: Record<string, string>, text: string): void => {
+      const kv = text.match(/^([\w-]+)\s*:\s*(.+?)\s*$/);
+      if (kv) into[kv[1]!] = stripQuotes(kv[2]!);
+      else if (/^ext\s*:\s*$/.test(text)) into.ext = "";
+    };
     const flush = (): void => {
       if (current === null) return;
       const on = (current.on ?? "").trim();
       const label = (current.label ?? "").trim();
       const c = current;
       current = null;
+      const ext = c.ext === undefined ? undefined : parseExtList(c.ext);
+      if (ext === null) {
+        onDrop(`«${label || on}» 항목의 ext 를 읽을 수 없음(${JSON.stringify(c.ext)}) — 한 줄에 쉼표로 적어야 합니다(예: ext: md, txt)`);
+        return;
+      }
       if (on === "" || label === "") return; // 필수 필드 결여 — 항목 skip.
       const item: ContextMenuItemRaw = { on, label };
+      if (ext !== undefined) item.ext = ext;
       if (c.danger !== undefined) {
         const d = c.danger.trim().toLowerCase();
         if (d === "true") item.danger = true;
@@ -167,21 +202,18 @@ const parseContextMenuBlock = (frontmatterBody: string): ContextMenuItemRaw[] =>
         inList = false;
         continue;
       }
-      const itemStart = rawLine.match(/^\s*-\s*(.*)$/);
+      const itemStart = rawLine.match(/^(\s*)-\s*(.*)$/);
       if (itemStart) {
+        // `ext:` 를 적은 항목보다 더 들어간 `- md` 는 여러 줄 목록이지 새 항목이 아니다 — 새 항목으로 보면 뒤의 on·label 이
+        //  조건 없는 항목이 된다. 값이 아니라 **들여쓰기**로 가른다(`ext: # 메모` 처럼 값 자리에 다른 것이 있어도 같다).
+        if (current !== null && current.ext !== undefined && itemStart[1]!.length > itemIndent) continue;
         flush();
         current = {};
-        const rest = itemStart[1];
-        if (rest) {
-          const kv = rest.match(/^([\w-]+)\s*:\s*(.+?)\s*$/);
-          if (kv) current[kv[1]!] = stripQuotes(kv[2]!);
-        }
+        itemIndent = itemStart[1]!.length;
+        readKey(current, itemStart[2]!);
         continue;
       }
-      if (current !== null) {
-        const kv = rawLine.match(/^\s+([\w-]+)\s*:\s*(.+?)\s*$/);
-        if (kv) current[kv[1]!] = stripQuotes(kv[2]!);
-      }
+      if (current !== null && /^\s/.test(rawLine)) readKey(current, rawLine.trimStart());
     }
     flush();
   } catch {
@@ -193,6 +225,7 @@ const parseContextMenuBlock = (frontmatterBody: string): ContextMenuItemRaw[] =>
 /** frontmatter `name`/`description`(+선택 `context-menu`) 정규식 추출. 외부 yaml lib 0. */
 const parseFrontmatter = (
   filePath: string,
+  onMenuDrop: (reason: string) => void,
 ): { name?: string; description?: string; contextMenu?: ContextMenuItemRaw[] } => {
   try {
     const raw = fs.readFileSync(filePath, "utf8");
@@ -205,7 +238,7 @@ const parseFrontmatter = (
       const key = kv[1] as "name" | "description";
       out[key] = stripQuotes(kv[2]!);
     }
-    const contextMenu = parseContextMenuBlock(m[1]!);
+    const contextMenu = parseContextMenuBlock(m[1]!, onMenuDrop);
     if (contextMenu.length > 0) out.contextMenu = contextMenu;
     return out;
   } catch {
@@ -572,16 +605,21 @@ export const isWhitelistedContextMenuAction = (
  * 전 스킬(4 source)을 discoverSkills 로 열거 → 각 SKILL.md frontmatter 의
  * `context-menu` 선언만 파싱해 반환. 항목 없는 스킬은 결과에서 제외. 한 스킬 실패가
  * 다른 스킬을 막지 않음(격리 try/catch), 전체 실패 시 빈 배열(never-throw).
+ *
+ * ★기준 폴더 = **홈**(대화 턴과 같다, 2026-12-22). 앱 폴더를 기준으로 하면 번들 `skills/` 가 가장 높은 순위의
+ *  «프로젝트 스킬» 로도 읽혀, 같은 이름의 홈 스킬에 적은 메뉴가 가려지고 메뉴와 실행이 다른 파일을 골랐다.
  */
 export const collectContextMenuContributions = async (
   cwd?: string,
 ): Promise<ContextMenuContribution[]> => {
   try {
-    const skills = await discoverSkills(cwd ?? appRoot());
+    const skills = await discoverSkills(cwd ?? getPaths().home);
     const out: ContextMenuContribution[] = [];
     for (const s of skills) {
       try {
-        const fm = parseFrontmatter(s.filePath);
+        const fm = parseFrontmatter(s.filePath, (reason) =>
+          console.warn(`[context-menu] 스킬 ${s.name} 의 메뉴 항목을 뺌 — ${reason}`),
+        );
         if (fm.contextMenu && fm.contextMenu.length > 0) {
           out.push({ skillName: s.name, items: fm.contextMenu });
         }

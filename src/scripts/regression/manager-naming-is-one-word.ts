@@ -21,11 +21,13 @@
  *  한다. 한쪽만 보면 다음 사람이 "일관성" 이라며 테이블을 개명한다.
  *
  * ★`docs/decisions/` 는 **대상이 아니다** — 그날의 기록이고, 고치면 이력을 고쳐 쓰는 것이다
- *  ([[project_hotpath_bound_preserve_record]]: 레코드는 안 지운다).
+ *  ([[project_hotpath_bound_preserve_record]]: 레코드는 안 지운다). 전달함의 날짜 박힌 원문·고정 소스 사본도 같다(아래).
  *
  * 등급: 소스 대조 — 지키려는 성질이 **글자** 자체다(동작이 아니라 어휘).
  */
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assert, type Assertion, type RegressionCheck } from "./_framework.js";
@@ -50,6 +52,36 @@ const ARCHIVE = path.join("docs", "decisions");
  */
 const HANDOFFS = path.join("docs", "handoffs");
 const DATED_RECORD = /^\d{4}-\d\d-\d\d-/;
+const underHandoffs = (p: string, repo: string): boolean =>
+  path.relative(repo, p).split(path.sep).slice(0, 2).join(path.sep) === HANDOFFS;
+/**
+ * 전달 묶음 안의 **고정 소스 사본**도 기록이다 — 옆의 `SOURCE-MANIFEST.json` 이 그 `source/` 의 파일을 SHA-256 으로
+ * 못박은 그날의 후보다(2026-12-12: 11-07 Windows 인계 묶음의 `assembly/source/` 3파일이 날짜 없는 이름이라 잡혔다).
+ * ★매니페스트가 **있다**는 것만으로는 빼지 않는다 — 거기 적힌 경로이고 바이트가 같은 파일만 기록이다. 새로 넣거나
+ *  고친 파일·매니페스트 없는 사본·묶음의 안내(`README.md`)·도구는 그대로 검사한다.
+ */
+type Pin = { root: string; sha: Map<string, string> };
+const pinOf = (dir: string, repo: string): Pin | undefined => {
+  const manifest = path.join(path.dirname(dir), "SOURCE-MANIFEST.json");
+  if (path.basename(dir) !== "source" || !underHandoffs(dir, repo) || !existsSync(manifest)) return undefined;
+  // ★못 읽는 매니페스트는 고정을 입증하지 못한다 — 빼지 말고 검사한다(던지면 현재 위반 목록까지 못 낸다).
+  let files: unknown;
+  try {
+    files = (JSON.parse(readFileSync(manifest, "utf8")) as { files?: unknown }).files;
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(files)) return undefined;
+  const sha = new Map<string, string>();
+  for (const f of files as Array<{ relative?: unknown; sha256?: unknown }>) {
+    if (typeof f?.relative === "string" && typeof f.sha256 === "string") sha.set(f.relative, f.sha256);
+  }
+  return { root: dir, sha };
+};
+const isPinned = (p: string, pin: Pin | undefined): boolean => {
+  const want = pin?.sha.get(path.relative(pin.root, p).split(path.sep).join("/"));
+  return want !== undefined && createHash("sha256").update(readFileSync(p)).digest("hex") === want;
+};
 
 /**
  * 찾는 옛 이름 — **런타임에 조립한다.**
@@ -60,18 +92,20 @@ const DATED_RECORD = /^\d{4}-\d\d-\d\d-/;
  */
 const OLD = ["\uc6cc", "\ucee4"].join("");
 
-const walk = (dir: string, out: string[] = []): string[] => {
+const walk = (dir: string, out: string[], repo: string, pin?: Pin): string[] => {
   for (const name of readdirSync(dir)) {
     if (name === "node_modules" || name === "dist") continue;
     const p = path.join(dir, name);
     if (statSync(p).isDirectory()) {
       if (p.endsWith(ARCHIVE)) continue; // 날짜 박힌 기록 — 위 ARCHIVE 주석 참조.
-      walk(p, out);
+      walk(p, out, repo, pin ?? pinOf(p, repo)); // 고정 소스 사본 — 위 Pin 주석 참조.
     }
-    else if (EXT.test(name) && !(DATED_RECORD.test(name) && path.relative(REPO, dir).split(path.sep).slice(0, 2).join(path.sep) === HANDOFFS)) out.push(p);
+    else if (EXT.test(name) && !(DATED_RECORD.test(name) && underHandoffs(dir, repo)) && !isPinned(p, pin)) out.push(p);
   }
   return out;
 };
+/** 검사 대상 파일 전부 — 실제 레포와 ①-b 픽스처가 **같은 진입점**을 쓴다. */
+const scan = (repo: string): string[] => ROOTS.flatMap((root) => walk(path.join(repo, root), [], repo));
 
 export const check: RegressionCheck = {
   name: "manager-naming-is-one-word",
@@ -83,13 +117,11 @@ export const check: RegressionCheck = {
     // ── ① 한국어에서 옛 이름이 사라졌다 ───────────────────────────────────────
     const offenders: string[] = [];
     let scanned = 0;
-    for (const root of ROOTS) {
-      for (const f of walk(path.join(REPO, root))) {
-        scanned += 1;
-        const src = readFileSync(f, "utf8");
-        const n = src.split(OLD).length - 1;
-        if (n > 0) offenders.push(`${path.relative(REPO, f)}(${String(n)})`);
-      }
+    for (const f of scan(REPO)) {
+      scanned += 1;
+      const src = readFileSync(f, "utf8");
+      const n = src.split(OLD).length - 1;
+      if (n > 0) offenders.push(`${path.relative(REPO, f)}(${String(n)})`);
     }
     out.push(
       assert(
@@ -100,6 +132,47 @@ export const check: RegressionCheck = {
           : `★${String(offenders.length)}개 파일: ${offenders.slice(0, 6).join(", ")}`,
       ),
     );
+
+    // ── ①-b 기록 제외가 현재 글까지 삼키지 않는다 ─────────────────────────────
+    // ★제외가 넓어지면 ①은 **조용히 초록**이 된다 — 그쪽 방향은 실제 레포만 봐서는 안 보인다.
+    const fx = mkdtempSync(path.join(tmpdir(), "naming-fx-"));
+    try {
+      const put = (rel: string, body = OLD): void => {
+        mkdirSync(path.dirname(path.join(fx, rel)), { recursive: true });
+        writeFileSync(path.join(fx, rel), body);
+      };
+      for (const root of ROOTS) mkdirSync(path.join(fx, root), { recursive: true });
+      const pack = "docs/handoffs/outgoing/2026-01-01-pack";
+      const sha = createHash("sha256").update(OLD).digest("hex");
+      // 맨 앞 `null` = 못 읽는 항목은 건너뛰고 뒤의 정상 항목은 그대로 고정한다.
+      const manifest = JSON.stringify({ files: [null, ...["a.md", "f.md", "c.ts"].map((relative) => ({ relative, sha256: sha }))] });
+      const pinned = `${pack}/assembly/source/a.md`;
+      const caught = [
+        `${pack}/assembly/README.md`, `${pack}/assembly/tools/d.md`, // 묶음의 안내·도구
+        `${pack}/assembly/source/e.md`, // 매니페스트에 없는 새 파일
+        `${pack}/assembly/source/f.md`, // 매니페스트에 있지만 바이트가 바뀐 파일(아래에서 덧붙임)
+        "docs/handoffs/outgoing/2026-01-01-loose/source/b.md", // 매니페스트 없는 사본
+        "docs/handoffs/README.md", "src/source/c.ts", "plugins/p/index.ts", // 전달함 안내·전달함 밖의 같은 모양·플러그인
+        "docs/handoffs/outgoing/2026-01-01-shape/source/a.md", "docs/handoffs/outgoing/2026-01-01-cut/source/a.md", // 못 읽는 매니페스트
+      ];
+      for (const f of [pinned, ...caught]) put(f);
+      put(`${pack}/assembly/source/f.md`, `${OLD}\n`);
+      put(`${pack}/assembly/SOURCE-MANIFEST.json`, manifest);
+      put("src/SOURCE-MANIFEST.json", manifest);
+      put("docs/handoffs/outgoing/2026-01-01-shape/SOURCE-MANIFEST.json", '{"files":{}}');
+      put("docs/handoffs/outgoing/2026-01-01-cut/SOURCE-MANIFEST.json", manifest.slice(0, 20));
+      const seen = scan(fx).map((f) => path.relative(fx, f).split(path.sep).join("/"));
+      const missed = caught.filter((f) => !seen.includes(f));
+      out.push(
+        assert(
+          "★보존 기록 제외는 «전달함 안 `source/` 에서 옆 매니페스트가 못박은 바이트 그대로인 파일» 만 — 새로 넣거나 고친 파일·매니페스트 없는 사본·묶음과 전달함 안내·제품 코드의 같은 위반은 여전히 잡는다",
+          !seen.includes(pinned) && missed.length === 0,
+          seen.includes(pinned) ? `★고정 사본을 검사함: ${pinned}` : missed.length === 0 ? `고정 사본 제외 · 나머지 ${String(caught.length)}곳 검사` : `★빠짐: ${missed.join(", ")}`,
+        ),
+      );
+    } finally {
+      rmSync(fx, { recursive: true, force: true });
+    }
 
     // ── ② 식별자는 `worker` 그대로 ──────────────────────────────────────────
     // ★반대편을 같이 지킨다. 이게 없으면 다음 사람이 "일관성" 이라며 테이블을 개명하고,

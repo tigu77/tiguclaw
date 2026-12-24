@@ -22,7 +22,7 @@
 import { providerAuthAvailable } from "./provider-availability.js";
 import { catalogDefaultModel } from "./model-catalog.js";
 import { PROVIDER_REGISTRY } from "./provider-registry.js";
-import { getDefaultProfileName, loadModelProfiles, readBuiltinProfileColors, setBuiltinProfileColor, setProfileColor, isBadgeColor, type ModelProfile } from "../settings.js";
+import { getDefaultProfileName, loadModelProfiles, readBuiltinProfileColors, setBuiltinProfileColor, setProfileColor, setAutoProfileSource, AUTO_PROFILE, isBadgeColor, type ModelProfile } from "../settings.js";
 
 /**
  * 빌트인 프로파일 이름 — **하나뿐이다** (2026-10-22 정태님: «처음 아무것도 셋팅하지 않은 유저를 위한 것뿐이지»).
@@ -101,6 +101,15 @@ export const builtinModelProfiles = (
   return out;
 };
 
+/** 빌트인에 사용자가 고른 배지 색을 얹은 것 — 색은 프로파일 밖 칸에 있다(`readBuiltinProfileColors` — 프로파일로 쓰면 자동 조립이 꺼진다). */
+const coloredBuiltins = (cwd?: string): Record<string, ModelProfile> => {
+  const colors = readBuiltinProfileColors(cwd);
+  const profiles = builtinModelProfiles(cwd);
+  for (const [name, p] of Object.entries(profiles)) if (colors[name] !== undefined) p.color = colors[name];
+  return profiles;
+};
+setAutoProfileSource((cwd) => coloredBuiltins(cwd)[BUILTIN_PROFILE]);
+
 /**
  * **지금 이 설치가 실제로 쓰는 프로파일** — 설정이 있으면 그것, 없으면 빌트인 조립.
  *
@@ -128,11 +137,7 @@ export const resolveModelProfiles = (
 } => {
   const user = loadModelProfiles(cwd);
   if (Object.keys(user).length > 0) return { profiles: user, builtin: false };
-  // 빌트인의 배지 색은 프로파일 밖 칸에 있다(`readBuiltinProfileColors` — 프로파일로 쓰면 자동 조립이 꺼진다).
-  const colors = readBuiltinProfileColors(cwd);
-  const profiles = builtinModelProfiles(cwd);
-  for (const [name, p] of Object.entries(profiles)) if (colors[name] !== undefined) p.color = colors[name];
-  return { profiles, builtin: true };
+  return { profiles: coloredBuiltins(cwd), builtin: true };
 };
 
 /**
@@ -158,7 +163,9 @@ export const effectiveDefaultProfileName = (cwd?: string): string =>
  */
 export const setResolvedProfileColor = (name: string, color: string | undefined): boolean => {
   if (color !== undefined && !isBadgeColor(color)) return false;
-  if (Object.keys(loadModelProfiles()).length > 0) return setProfileColor(name, color);
+  const profiles = loadModelProfiles();
+  if (name === AUTO_PROFILE && profiles[name]?.auto === true) return setBuiltinProfileColor(BUILTIN_PROFILE, color);
+  if (Object.keys(profiles).length > 0) return setProfileColor(name, color);
   if (name !== BUILTIN_PROFILE) return false;
   return setBuiltinProfileColor(name, color);
 };

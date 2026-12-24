@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { Usage } from "@openai/agents-core";
 import { extractUsage, extractRequestUsageEntries } from "../../core/llm-runtime/adapters/openai-agents-sdk.js";
 import { publishTurnDone } from "../../core/llm-runtime/index.js";
+import { turnSpend } from "../../core/llm-runtime/turn-spend.js";
 import { getEventBus, type EventBusEvent } from "../../core/eventbus.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -63,8 +64,42 @@ export const check: RegressionCheck = {
       const got = extractRequestUsageEntries(raw);
       assertions.push(assert("불완전·잘못된 요청 목록에서 일부만 정상인 목록을 만들지 않음", got === undefined, { raw, got }));
     }
-    const minimal = extractRequestUsageEntries([{ inputTokens: 0, outputTokens: 0, prompt: "should not persist" }]);
-    assertions.push(assert("보고된 토큰 0 보존·본문 필드 제외", minimal?.[0]?.inputTokens === 0 && minimal[0].cachedTokens === undefined && !JSON.stringify(minimal).includes("should not persist"), minimal));
+    const minimal = extractRequestUsageEntries([{ inputTokens: 0, outputTokens: 3, prompt: "should not persist" }]);
+    assertions.push(assert("보고된 입력 0 보존·본문 필드 제외", minimal?.[0]?.inputTokens === 0 && minimal[0].outputTokens === 3 && minimal[0].cachedTokens === undefined && !JSON.stringify(minimal).includes("should not persist"), minimal));
+    // ★모두 0 인 항목 = Responses 모델의 usage 부재 자리값(`toRequestUsageEntry` 의 `?? 0`)과 구별 불가 → 보고로 세지 않는다(2026-12-22 usage5).
+    //  섞이면 보고된 항목만 남고, 빠진 요청은 `requests` 와의 차이로 «미확인» 이 된다 · 턴 비용(`turnSpend`)도 자리값 0 을 보고로 쓰지 않는다.
+    const placeholderOnly = extractRequestUsageEntries([{ inputTokens: 0, outputTokens: 0, totalTokens: 0, endpoint: "responses.create" }]);
+    const mixed = extractUsage({ state: { usage: { requests: 2, inputTokens: 100, outputTokens: 10,
+      requestUsageEntries: [{ inputTokens: 100, outputTokens: 10, totalTokens: 110 }, { inputTokens: 0, outputTokens: 0, totalTokens: 0 }] } } });
+    const phUsage = extractUsage({ state: { usage: { requests: 1, inputTokens: 0, outputTokens: 0,
+      requestUsageEntries: [{ inputTokens: 0, outputTokens: 0, totalTokens: 0, endpoint: "responses.create" }] } }, rawResponses: [R(0, 0)] });
+    assertions.push(assert("★0·0 자리값 항목은 원장에 넣지 않는다 — 단독이면 목록 없음 · 섞이면 보고분만 남고 미확인 1 · 턴 비용 없음",
+      placeholderOnly === undefined && mixed?.requestUsageEntries?.length === 1 && mixed.unreportedRequests === 1 &&
+        phUsage !== undefined && phUsage.requestUsageEntries === undefined && turnSpend(phUsage) === undefined,
+      { placeholderOnly, mixed, phUsage, spend: turnSpend(phUsage) }));
+    // ★보고 근거가 있는 0·0 은 보고다(2026-12-22 usage5 r5) — Responses 모델은 공급자 상세를 요청 항목에 남기고(캐시 0 등), 사용량이
+    //  없으면 상세가 빈 객체다. 실제 SDK `Usage.add` 로 모은 run 상태 — 자리값(상세 `{}`) 대조군은 위와 같이 계속 미보고.
+    const zeroEntry = { inputTokens: 0, outputTokens: 0, totalTokens: 0, inputTokensDetails: { cached_tokens: 0 }, outputTokensDetails: {}, endpoint: "responses.create" };
+    const phEntry = { inputTokens: 0, outputTokens: 0, totalTokens: 0, inputTokensDetails: {}, outputTokensDetails: {}, endpoint: "responses.create" };
+    const oneReq = (e: typeof zeroEntry | typeof phEntry | { inputTokens: number; outputTokens: number; totalTokens: number; inputTokensDetails: { cached_tokens: number } }) =>
+      new Usage({ requests: 1, inputTokens: e.inputTokens, outputTokens: e.outputTokens, totalTokens: e.totalTokens, inputTokensDetails: e.inputTokensDetails, requestUsageEntries: [e] });
+    const agg = (...es: Parameters<typeof oneReq>[0][]) => { const s = new Usage(); for (const e of es) s.add(oneReq(e)); return extractUsage({ state: { usage: s } }); };
+    const zOnly = agg(zeroEntry);
+    const zMixed = agg({ inputTokens: 100, outputTokens: 10, totalTokens: 110, inputTokensDetails: { cached_tokens: 0 } }, zeroEntry);
+    const phDet = agg(phEntry);
+    const phDetMixed = agg({ inputTokens: 100, outputTokens: 10, totalTokens: 110, inputTokensDetails: { cached_tokens: 0 } }, phEntry);
+    const outDetOnly = extractRequestUsageEntries([{ inputTokens: 0, outputTokens: 0, totalTokens: 0, inputTokensDetails: {}, outputTokensDetails: { reasoning_tokens: 0 } }]);
+    assertions.push(assert("★명시 0·0(캐시 0 상세) 단독 — 원장 1 · 캐시 0 · 미확인 없음 · 턴 비용 {0,0,캐시 0,요청 1}",
+      zOnly?.requestUsageEntries?.length === 1 && zOnly.requestUsageEntries[0]?.cachedTokens === 0 && zOnly.unreportedRequests === undefined &&
+        JSON.stringify(turnSpend(zOnly)) === JSON.stringify({ input: 0, output: 0, cached: 0, requests: 1 }), { zOnly, spend: turnSpend(zOnly) }));
+    assertions.push(assert("★100·10 + 명시 0·0 — 원장 2 · 미확인 없음 · 턴 비용 {100,10,캐시 0,요청 2}",
+      zMixed?.requestUsageEntries?.length === 2 && zMixed.requestUsageEntries[1]?.cachedTokens === 0 && zMixed.unreportedRequests === undefined &&
+        JSON.stringify(turnSpend(zMixed)) === JSON.stringify({ input: 100, output: 10, cached: 0, requests: 2 }), { zMixed, spend: turnSpend(zMixed) }));
+    assertions.push(assert("출력 상세만 있는 0·0 도 보고 근거 — 보존(캐시는 미보고 그대로)",
+      outDetOnly?.length === 1 && outDetOnly[0]?.cachedTokens === undefined, outDetOnly));
+    assertions.push(assert("대조: 상세가 빈 0·0 자리값(SDK 실제 모양) — 단독이면 원장·턴 비용 없음 · 섞이면 원장 1 · 미확인 1",
+      phDet !== undefined && phDet.requestUsageEntries === undefined && turnSpend(phDet) === undefined &&
+        phDetMixed?.requestUsageEntries?.length === 1 && phDetMixed.unreportedRequests === 1, { phDet, phDetMixed }));
     const threadKey = `request-usage-${randomUUID()}`;
     const events: EventBusEvent[] = [];
     const unsub = getEventBus().subscribe(e => { if (e.payload.threadKey === threadKey) events.push(e); });

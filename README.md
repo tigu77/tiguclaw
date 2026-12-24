@@ -86,9 +86,10 @@ Download, install, and the setup wizard, in one go. Default location is `tigucla
 override with `TIGUCLAW_DIR`. **git** has to be there already on macOS/Linux; on Windows, if it's missing, the
 installer can set up an app-only Git with your consent (SHA-256 verified, system `PATH` untouched). If **Node 22+** isn't, the installer
 asks before fetching one into `<install dir>/.node` — for tiguclaw only: no admin rights, nothing
-added to your system `PATH`, and it goes away when you delete the folder. If something is already
-installed at the target path it stops and tells you rather than overwriting (on Windows, re-running over a
-stopped tiguclaw install resumes setup and keeps its settings). (It picks a current
+added to your system `PATH`, and it goes away when you delete the folder. If the install is
+interrupted, run the same command again — it picks up where it left off and keeps your settings (on Windows,
+tiguclaw has to be stopped first). On macOS/Linux, if the target path already holds a finished install or some
+other folder, it leaves it alone and tells you what to do next. (It picks a current
 **LTS**; prebuilt native binaries track LTS, so odd-numbered releases may require C++ build tools.)
 
 <details>

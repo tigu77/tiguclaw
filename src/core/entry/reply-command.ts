@@ -49,7 +49,7 @@ export const omitsTurnReport = (
 
 /**
  * **건넬 것이 없는 턴** — 모델이 보일 글도 도구 실행도 없이 끝냈고(`emptyAnswer`), 덧붙은 글(Stop 훅·런타임 안내)도 없어 실제로 나갈 글이 없다
- *  (2026-12-18). 채널 출구가 «전달됨» 대신 이걸 던지고, 진입점 catch 가
+ *  (2026-12-18, `docs/decisions/2026-12-18-empty-answer-is-not-delivered.md`). 채널 출구가 «전달됨» 대신 이걸 던지고, 진입점 catch 가
  *  기존 실패 안내 한 번(`turnFailed`)으로 알린다. 모델을 다시 부르지 않는다 — 런타임은 이미 반환했다.
  */
 export class EmptyAnswerError extends Error {

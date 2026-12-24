@@ -99,6 +99,7 @@ SQLite 20테이블 ← src/store/sessions.ts 단독 소유
 | 모든 `CREATE TABLE` (20테이블) | `src/store/sessions.ts` — 나머지 14개 store 파일은 CRUD 헬퍼뿐 |
 | 시스템/유저 프롬프트 조립 | `src/core/prompt-assembly.ts` |
 | 실패 분류 · 폴백 · 쿨다운 · 턴 관측 | `src/core/llm-runtime/index.ts` (facade **전속**) |
+| 외부 실행기(플러그인이 비서의 턴을 돌림) | 계약·등록 `src/core/llm-runtime/executor-registry.ts` · 연결부 `adapters/plugin-executor.ts` · MCP 다리 `adapters/_executor-bridge.ts` · 예 `plugins/antigravity` |
 | 3어댑터 공통 sysprompt 본문 | `src/core/llm-runtime/adapters/_shared-sysprompt.ts` |
 | SDK 서브에이전트 도구명 | `src/core/llm-runtime/subagent-tools.ts` → `SDK_SUBAGENT_TOOLS = ["Agent","Task"]` |
 | 능력명 디렉터리 탈출 방어 | `capabilities/_names.ts` → `isSafeCapabilityName` |

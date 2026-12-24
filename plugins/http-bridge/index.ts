@@ -92,7 +92,7 @@ import {
   handleSetDefaultProfile, handleSetProfileColor, handleSetSuggestion, handleSetLocale,
   handleCompaction, handleSetMemoryCap, handleGetMemoryCap, handleSetLimitResume, handleGetLimitResume, handleSetNotifyOwner, handleGetNotifyOwner,
   handleSetTheme, handleSetEgress, handleGetEgress, handleGetSuggestion,
-  handleSetSessionProfile, handleSetModuleEnabled, handleGetModelProfiles,
+  handleSetSessionProfile, handleGetSessionModel, handleSetModuleEnabled, handleGetModelProfiles,
   handleGetProviders,
 } from "./routes-settings.js";
 import { serveMcpOAuthCallback } from "./routes-mcp-oauth.js";
@@ -103,6 +103,7 @@ import {
   handleAuthUsage,
   handleAuthLoginBegin,
   handleAuthLoginFinish,
+  handleAuthSetup,
 } from "./routes-auth.js";
 import { handleHealth, handleLogStatus, handleLogClear, handleUpdateAvailability, handleUpdateChangelog, handleSelfUpdate, handleRestart, handleChangelog } from "./routes-ops.js";
 import { handleEvents, handleEndpointCalls, handleAllActivity } from "./routes-activity.js";
@@ -111,7 +112,7 @@ import { handleWorkerJobs, handleShells, handleShellOutput, handleCancelQueued, 
 import { handleGetSessionProjects, handlePostSessionProjects } from "./routes-session-projects.js";
 import { handleNextRequests } from "./routes-next.js";
 import { handleMessages, handleChatHistory, handleChatSearch } from "./routes-chat.js";
-import { handlePluginIcon, handleAttachmentServe, handleTranscribe, handleOpenPath, handleFileView, handleHomeDirectory, handleOpenHome } from "./routes-files.js";
+import { handlePluginIcon, handleAttachmentServe, handleTranscribe, handleOpenPath, handleFileView, handleFileTarget, handleFileDownload, handleFileLaunch, handleFileOpen, handleHomeDirectory, handleOpenHome } from "./routes-files.js";
 import { handleInventory, handleInventoryItem, handleContextMenuItems, handleCommands, handleMcpTools, handleHomeWidgets, handleHomeWidgetToggle, handleHomeWidgetOrder, handlePluginData, handlePlugins, handlePluginsAction } from "./routes-inventory.js";
 import type { RouteCtx } from "./route-ctx.js";
 import { startUploads, handleUploadCreate, handleUploadChunk, handleUploadRelease, type UploadInstance } from "./uploads.js";
@@ -435,6 +436,8 @@ class HttpBridge implements Channel, Observer {
               ? "read"
               : pathname === "/session-context" && method === "GET"
               ? "read"
+              : pathname === "/session-model" && method === "GET"
+              ? "read"
               : pathname === "/projects" && method === "GET"
                 ? "read"
               : pathname === "/session-projects" && method === "GET"
@@ -520,6 +523,8 @@ class HttpBridge implements Channel, Observer {
                 ? "admin" // 자격증명을 만든다 — /self-update·/restart 와 같은 등급.
               : pathname === "/auth-login-finish" && method === "POST"
                 ? "admin"
+              : pathname === "/auth-setup" && (method === "GET" || method === "POST")
+                ? "admin" // 상태에도 로그인 주소가 실린다.
               : pathname === "/set-module-enabled" && method === "POST"
                 ? "admin" // ★`/plugins/action` 의 켜기·끄기와 **같은 `setModuleDisabled`** 에 닿는다(2026-10-09 적대 검토 P2) —
                 //  write 였을 때는 write 토큰이 admin 문을 옆문으로 넘었다. 같은 일 = 같은 등급. 대시보드 프록시는 env 토큰(admin)이라 영향 없음.
@@ -534,7 +539,15 @@ class HttpBridge implements Channel, Observer {
                 : pathname === "/timers" && method === "GET"
                   ? "read"
                 : pathname === "/file-view" && method === "GET"
-                  ? "read" // «지금 파일에서 보기» — 등록 프로젝트 안 파일 읽기만(판정은 「↗ 열기」와 같은 함수 + 비밀 파일 거절)
+                  ? "read" // «지금 파일에서 보기» — 파일 읽기만(어떤 경로든 · 비밀 파일 거절 — `resolveFileTarget`)
+                : pathname === "/file-target" && method === "GET"
+                  ? "read" // 파일 메뉴의 보내기 직전 확인 — 진짜 경로·이름만(내용 없음). 판정은 /file-view 와 같은 함수
+                : pathname === "/file-download" && method === "GET"
+                  ? "read" // «다운로드» — 판정은 /file-view 와 같은 함수, 언제나 저장용(attachment)
+                : pathname === "/file-open" && method === "GET"
+                  ? "read" // 새 탭에서 바로 보기 — 판정은 /file-view 와 같은 함수, 실행될 수 없는 형식만
+                : pathname === "/file-launch" && method === "POST"
+                  ? "write" // 기본 앱으로 열기·폴더에서 보기 — /open-path 동형
                 : pathname === "/cancel-timer" && method === "POST"
                   ? "write" // 자기 타이머 멈추기 — /cancel-worker 동형
                 : pathname === "/kill-shell" && method === "POST"
@@ -831,7 +844,7 @@ class HttpBridge implements Channel, Observer {
     // (ADR _workspace/model-dropdown_architect_contract.md §3-b). write 게이트
     // (/set-default-profile 패턴 복제). ★전역 models.default 는 절대 안 건드림 — 세션 스코프.
     // body { threadKey, profile } — profile 은 실존 프로파일 이름(loadModelProfiles 검증) 또는
-    // "default"/"" (= 상속으로 되돌림 → clearSessionModelProfile). 미지 이름 → 400(constraint 2).
+    // "default"/"" (= 상속으로 되돌림). 미지 이름 → 400(constraint 2).
     // 저장 키 = (SESSION_STORAGE_CHANNEL, resolveSessionId(...)) — /messages·router 와 동일 정규화.
     // /session-projects — 이 세션에 연결한 프로젝트(조회 read · 연결·해제 write). 판단은 core/session-projects.
     if (pathname === "/session-projects" && method === "GET") {
@@ -840,6 +853,12 @@ class HttpBridge implements Channel, Observer {
     }
     if (pathname === "/session-projects" && method === "POST") {
       await handlePostSessionProjects(this.routeCtx(req, res, url));
+      return;
+    }
+
+    // /session-model?threadKey= — 이 대화에 지금 적용되는 모델 선택 + 고를 수 있는 목록(드롭다운이 읽는다). read 게이트.
+    if (pathname === "/session-model" && method === "GET") {
+      await handleGetSessionModel(this.routeCtx(req, res, url));
       return;
     }
 
@@ -875,6 +894,10 @@ class HttpBridge implements Channel, Observer {
     }
     if (pathname === "/auth-login-finish" && method === "POST") {
       await handleAuthLoginFinish(this.routeCtx(req, res, url));
+      return;
+    }
+    if (pathname === "/auth-setup" && (method === "GET" || method === "POST")) {
+      await handleAuthSetup(this.routeCtx(req, res, url));
       return;
     }
 
@@ -1110,6 +1133,26 @@ class HttpBridge implements Channel, Observer {
       await handleFileView(this.routeCtx(req, res, url));
       return;
     }
+    // /file-target — 파일 메뉴가 비서에게 보내기 직전에 묻는 확인(2026-12-22). 진짜 경로와 이름만.
+    if (pathname === "/file-target" && method === "GET") {
+      await handleFileTarget(this.routeCtx(req, res, url));
+      return;
+    }
+    // /file-download — 파일 메뉴의 «다운로드»(2026-12-23). 언제나 저장용으로만 내려보낸다.
+    if (pathname === "/file-download" && method === "GET") {
+      await handleFileDownload(this.routeCtx(req, res, url));
+      return;
+    }
+    // /file-open — 새 탭에서 바로 보는 PDF·이미지·영상·음악(2026-12-24).
+    if (pathname === "/file-open" && method === "GET") {
+      await handleFileOpen(this.routeCtx(req, res, url));
+      return;
+    }
+    // /file-launch — 기본 앱으로 열기·폴더에서 보기(2026-12-24).
+    if (pathname === "/file-launch" && method === "POST") {
+      await handleFileLaunch(this.routeCtx(req, res, url));
+      return;
+    }
     // /timers · /cancel-timer — 한 번 타이머(2026-10-20). 백그라운드 패널이 건 대화 쪽에 보여 주고 멈춘다(타이머만 — 정기 스케줄은 이 문으로 못 지운다).
     if (pathname === "/timers" && method === "GET") {
       await handleTimers(this.routeCtx(req, res, url));
@@ -1190,7 +1233,7 @@ class HttpBridge implements Channel, Observer {
     }
 
     // /open-path — 프로젝트 폴더를 데몬 호스트의 OS 파일 탐색기로 연다(대시보드 프로젝트 카드
-    // ⋯ 메뉴). ★보안: **등록된 프로젝트 경로만** 허용(임의 경로 열기·정찰 차단). execFile(배열
+    // ⋯ 메뉴). ★보안: **등록 프로젝트·홈 `workspace/` 하위만** 허용(임의 경로 열기·정찰 차단). execFile(배열
     // 인자, no shell)이라 셸 인젝션 0 — 경로는 검증된 등록값만 인자로 넘긴다.
     if (pathname === "/open-path" && method === "POST") {
       await handleOpenPath(this.routeCtx(req, res, url));
@@ -1298,6 +1341,12 @@ class HttpBridge implements Channel, Observer {
             },
           });
         };
+        /**
+         * 호출자에게 돌려줄 실패 사유 — 사용자에게 나가는 오류는 `redactSecrets` 를 지난다(채널 catch `src/index.ts` 와
+         * 같은 불변식). 엔드포인트만 예외 원문을 그대로 실어, 오류에 비밀 값이 섞이면 외부 호출자에게 그대로 갔다
+         * (CodeQL #28 검토, 2026-12-22). 사유 자체는 남긴다 — 호출 앱이 실패 이유를 알아야 한다.
+         */
+        const failureReason = (e: unknown): string => redactSecrets(e instanceof Error ? e.message : String(e));
 
         // ── 스트리밍 opt-in (2026-07-26) — body `"stream":true` 또는 `?stream=1`.
         //   미지정 = 종전 동기 JSON(회귀 0). 스트리밍이면 진행 델타를 흘려 (a)중간 계층
@@ -1367,7 +1416,7 @@ class HttpBridge implements Channel, Observer {
             send({ type: "result", result });
             publishEndpointDone(true, result);
           } catch (e) {
-            const reason = e instanceof Error ? e.message : String(e);
+            const reason = failureReason(e);
             send({ type: "error", error: reason });
             publishEndpointDone(false, reason);
           } finally {
@@ -1393,7 +1442,7 @@ class HttpBridge implements Channel, Observer {
           // 라이브 SSE 로 전문 전달(event-persist 는 SKIP → 절단/영속 비대 회피).
           publishEndpointDone(true, result);
         } catch (e) {
-          const reason = e instanceof Error ? e.message : String(e);
+          const reason = failureReason(e);
           publishEndpointDone(false, reason);
           if (reason === "timeout") {
             writeJson(res, 504, { error: "timeout" });

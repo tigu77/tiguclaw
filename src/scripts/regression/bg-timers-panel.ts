@@ -93,6 +93,8 @@ export const check: RegressionCheck = {
       { id: 1, label: "빌드 확인", prompt: "p1", runAt: now + 3 * 60_000, originThreadKey: "dashboard:default", enabled: true },
       { id: 3, label: "다른 대화", prompt: "p3", runAt: now + 10 * 60_000, originThreadKey: "dashboard:other", enabled: true },
     ];
+    // 반복 예약(2026-12-21 종료 시각) — 기본은 비어 종전 검사에 영향이 없다.
+    let schedules: Array<Record<string, unknown>> = [];
     let hold: Deferred | null = null;
     let listCalls = 0;
     const cancels: unknown[] = [];
@@ -107,7 +109,7 @@ export const check: RegressionCheck = {
           listCalls += 1;
           const snap = timers;
           if (hold !== null) await hold.promise;
-          return jsonResponse({ timers: snap });
+          return jsonResponse({ timers: snap, schedules });
         }
         if (url === "/api/cancel-timer") {
           const body = JSON.parse(String(init?.body ?? "{}")) as { id: number };
@@ -245,6 +247,26 @@ export const check: RegressionCheck = {
         JSON.stringify({ afterRace, soonText, calls: listCalls - callsBefore, end: rows(), hidden: box?.hidden }),
       ),
     );
+    // ④' 기간 반복 예약 — 마지막 실행 뒤(켜짐·다음 실행 없음·끝 지남) 캐시가 다음 30초 점검에서 다시 받혀 «종료됨» 으로 (설계 §4.4·§8 사례 12)
+    const endsAt = now + clock.now() + 10_000;
+    schedules = [{ id: 21, label: "기간 예약", triggerType: "cron", cronExpr: "30 9 * * *", timezone: "Asia/Seoul", originThreadKey: "dashboard:default", enabled: true, nextRun: null, endsAt, ended: false }];
+    dash.run("window.resyncTimers()");
+    await clock.advance(500);
+    const schedText = () => [...(doc.getElementById("bg-schedules-list")?.querySelectorAll(".bg-schedule") ?? []), ...(doc.getElementById("bg-schedules-off-list")?.querySelectorAll(".bg-schedule") ?? [])].map((r) => r.textContent).join(" | ");
+    const cachedText = schedText();
+    // 서버에선 박동이 껐다 — 화면 캐시는 아직 «켜짐·다음 실행 없음»
+    schedules = [{ ...schedules[0]!, enabled: false, ended: true }];
+    const callsBeforeEnd = listCalls;
+    await clock.advance(31_000);
+    out.push(
+      assert(
+        "★사례12 패널: 켜진 채 `endsAt` 이 지난 반복 예약 캐시는 다음 30초 점검에서 **다시 받아** «종료됨» 으로 바뀐다(대기로 남지 않는다)",
+        !cachedText.includes("종료됨") && listCalls > callsBeforeEnd && schedText().includes("종료됨"),
+        JSON.stringify({ cachedText, calls: listCalls - callsBeforeEnd, after: schedText() }),
+      ),
+    );
+    schedules = [];
+
     // ⑤ 배선 — 다시 받는 계기가 실제로 걸려 있나(패널 열기·세션 이동·탭 복귀 = resyncBackground, 턴 끝 = sse)
     const act = readSourceSync("packages/dashboard/js/activity.js");
     const sse = readSourceSync("packages/dashboard/js/sse.js");

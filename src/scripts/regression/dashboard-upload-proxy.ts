@@ -7,16 +7,19 @@
  *  ③ 브라우저 단절 → 상류 요청이 끊긴다(브리지 쪽 요청이 완료 전에 닫힘)
  *  ④ 브리지가 본문 수신 전에 답하면(413) 그 답을 전달하고 `Connection: close`
  *  ⑤ `proxyRaw` 스트림화 — 첨부·플러그인 데이터·아이콘의 상태·Content-Type·Cache-Control(기본값 포함)·안전 헤더·바이트 그대로 + 본문이 끝나기 전에 앞부분이 도착
+ *  ⑧ 파일 열기(2026-12-24) — 구간 요청 전달 · 보고 있는 기기 판정(화면에 적는 값과 `/api/file-launch` 의 거절이 같다)
+ *  ⑥ «다운로드» · ⑦ 전체 크기(2026-12-23) — 상류가 준 길이만 옮긴다 · 압축을 풀어 보내면 안 옮긴다 · 덜 온 본문은 «다 받음» 이 아니다
  * 등급: **동작**. 진짜 대시보드 프로세스 + 가짜 브리지(임시 홈·빈 포트·합성 토큰). 라이브 데몬·실제 브리지에 닿지 않는다.
  */
 import { spawn } from "node:child_process";
+import { gzipSync } from "node:zlib";
 import { mkdtempSync } from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { assert, type Assertion, type RegressionCheck } from "./_framework.js";
+import { assert, loadPluginModule, type Assertion, type RegressionCheck } from "./_framework.js";
 import { stopFixtureProcess, removeFixtureHome } from "./_guard-fixture-process.js";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -30,7 +33,7 @@ const until = async (pred: () => boolean, ms = 3000): Promise<boolean> => {
 const TOKEN = "regression-upload-proxy";
 const KiB = 1024;
 
-type Seen = { method: string; url: string; auth?: string; ct?: string; cl?: string; got: number; complete: boolean; closedEarly: boolean; body: string };
+type Seen = { method: string; url: string; auth?: string; ct?: string; cl?: string; got: number; complete: boolean; closedEarly: boolean; body: string; range?: string };
 
 /** 원시 HTTP 요청 — 본문을 나눠 보내고, 도중에 끊을 수 있게. */
 const rawRequest = (port: number, opts: { method: string; path: string; headers?: Record<string, string> }) => {
@@ -77,6 +80,30 @@ export const check: RegressionCheck = {
         res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox", "Content-Disposition": "inline" });
         res.write("HEAD-");
         setTimeout(() => res.end("TAIL"), 500);
+        return;
+      }
+      if (u.startsWith("/file-open?")) {
+        s.range = req.headers.range;
+        res.writeHead(206, { "Content-Type": "video/mp4", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Accept-Ranges": "bytes", "Content-Range": "bytes 2-3/10", "Content-Length": "2" });
+        res.end("23");
+        return;
+      }
+      if (u === "/file-launch") {
+        req.on("end", () => { res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" }); res.end(JSON.stringify({ ok: true })); });
+        return;
+      }
+      if (u.startsWith("/file-download?")) {
+        if (u.includes("check=1")) { res.writeHead(403, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }); res.end(JSON.stringify({ error: "이유" })); return; }
+        res.writeHead(200, { "Content-Type": "application/octet-stream", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox", "Content-Disposition": "attachment; filename=\"a.pptx\"", "Content-Length": "10" });
+        res.write("HEAD-");
+        res.on("close", () => { if (!res.writableFinished) s.closedEarly = true; });
+        if (!u.includes("hold")) setTimeout(() => (u.includes("cut") ? res.destroy() : res.end("TAIL!")), 500);
+        return;
+      }
+      if (u.startsWith("/plugin-data/demo/gz")) {
+        const gz = gzipSync("압축을 푼 본문".repeat(50));
+        res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Content-Encoding": "gzip", "Content-Length": String(gz.length) });
+        res.end(gz);
         return;
       }
       if (u.startsWith("/plugin-data/")) {
@@ -216,6 +243,98 @@ export const check: RegressionCheck = {
           iconBytes.equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff])),
         { att: [att.status, att.headers.get("cache-control"), text, firstAt - t0, endAt - firstAt], pd: [pd.status, pd.headers.get("content-type"), pd.headers.get("cache-control"), pdText], icon: [icon.status, icon.headers.get("cache-control"), iconBytes.toString("hex")] },
       ));
+
+      // ⑥ `/api/file-download`(2026-12-23) — 첨부와 같은 파이프 · 거절과 이유 그대로 · 상류가 잘리면 «다 받음» 이 아니다 · 브라우저가 떠나면 상류도 끊긴다.
+      const dq = "path=" + encodeURIComponent("/a/제안 &#1.pptx");
+      const dl = await fetch(`${base}/api/file-download?${dq}`);
+      const dr = dl.body!.getReader();
+      const head = Buffer.from((await dr.read()).value ?? []).toString("utf8");
+      let rest = "";
+      for (;;) { const { done, value } = await dr.read(); if (done) break; rest += Buffer.from(value).toString("utf8"); }
+      const no = await fetch(`${base}/api/file-download?${dq}&check=1`);
+      const noBody = await no.text();
+      const cut = await fetch(`${base}/api/file-download?path=cut`).then((r) => r.text()).then(() => "done", () => "error");
+      const leave = new AbortController();
+      const held = await fetch(`${base}/api/file-download?path=hold`, { signal: leave.signal });
+      await held.body!.getReader().read();
+      leave.abort();
+      const left = await until(() => seen.find((s) => s.url === "/file-download?path=hold")?.closedEarly === true, 3000);
+      const dSeen = seen.find((s) => s.url === `/file-download?${dq}`);
+      out.push(assert(
+        "★★⑥ 다운로드 — 쿼리·토큰을 넘기고 저장용 헤더·`no-store` 그대로, 앞부분이 먼저 도착(파이프) · 거절은 상태·이유 그대로(캐시 안 함) · 상류가 잘리면 오류 · 브라우저가 떠나면 상류도 닫힌다",
+        dl.status === 200 && dl.headers.get("content-disposition") === 'attachment; filename="a.pptx"' && dl.headers.get("x-content-type-options") === "nosniff" && dl.headers.get("content-security-policy") === "sandbox" &&
+          dl.headers.get("cache-control") === "no-store" && head === "HEAD-" && rest === "TAIL!" && dSeen?.auth === `Bearer ${TOKEN}` &&
+          no.status === 403 && noBody === JSON.stringify({ error: "이유" }) && no.headers.get("cache-control") === "no-store" && cut === "error" && left,
+        { status: dl.status, head, rest, seen: dSeen !== undefined, no: [no.status, no.headers.get("cache-control"), noBody], cut, left },
+      ));
+
+      // ⑦ 전체 크기 — 브라우저의 진행률. `node:http` 로 받아 전선 위의 헤더와 «완료» 판정(`complete`)을 그대로 본다.
+      const raw = (p: string): Promise<{ length?: string; got: number; complete: boolean }> => new Promise((resolve, reject) => {
+        http.get(`${base}${p}`, (r) => {
+          let got = 0;
+          r.on("data", (c: Buffer) => { got += c.length; });
+          r.on("error", () => { /* 잘린 본문 — close 에서 complete 로 가른다 */ });
+          r.on("close", () => resolve({ ...(r.headers["content-length"] !== undefined ? { length: r.headers["content-length"] } : {}), got, complete: r.complete }));
+        }).on("error", reject);
+      });
+      const size = { full: await raw(`/api/file-download?${dq}`), cut: await raw("/api/file-download?path=cut"), none: await raw("/api/attachments/http-bridge/x/a.png"), gz: await raw("/api/plugin-data/demo/gz") };
+      const plain = Buffer.byteLength("압축을 푼 본문".repeat(50));
+      out.push(assert(
+        "★★⑦ 전체 크기 — 상류의 `Content-Length` 가 브라우저까지 간다 · 덜 오고 끊기면 «완료» 가 아니다 · 상류가 안 준 길이는 지어내지 않는다 · 압축을 푼 응답엔 (압축된) 길이를 옮기지 않고 본문이 온전하다",
+        size.full.length === "10" && size.full.got === 10 && size.full.complete && size.cut.length === "10" && size.cut.got === 5 && !size.cut.complete &&
+          size.none.length === undefined && size.none.got === 9 && size.none.complete && size.gz.length === undefined && size.gz.got === plain && size.gz.complete,
+        size,
+      ));
+
+      // ⑧ 파일 열기 — 구간 요청 · 보고 있는 기기.
+      const part = await fetch(`${base}/api/file-open?path=%2Fa.mp4`, { headers: { Range: "bytes=2-3" } });
+      const partText = await part.text();
+      out.push(assert("★⑧ 새 탭의 영상·음악 — `Range` 를 넘기고 206·`Content-Range`·`Accept-Ranges` 를 그대로 옮긴다",
+        part.status === 206 && partText === "23" && part.headers.get("content-range") === "bytes 2-3/10" && part.headers.get("accept-ranges") === "bytes" && seen.find((s) => s.url.startsWith("/file-open"))?.range === "bytes=2-3",
+        [part.status, partText, part.headers.get("content-range")]));
+      const ask = async (headers: Record<string, string>): Promise<unknown[]> => {
+        const got: unknown[] = [];
+        for (const p of ["/", "/file.html?path=%2Fa.md"]) {
+          const r = rawRequest(port, { method: "GET", path: p, headers });
+          r.req.end();
+          await until(() => r.resp.done || r.resp.error !== undefined);
+          const m = /<script id="tigu-viewer">window\.__TIGU_VIEWER__ = (\{[^<]*\});<\/script>/.exec(r.resp.body);
+          got.push(m === null ? "없음" : (JSON.parse(m[1]!) as { sameComputer: boolean; platform: string }).platform === process.platform && (JSON.parse(m[1]!) as { sameComputer: boolean }).sameComputer);
+        }
+        const n = seen.length;
+        const l = rawRequest(port, { method: "POST", path: "/api/file-launch", headers: { ...headers, "Content-Type": "application/json" } });
+        l.req.end(JSON.stringify({ path: "/a.pptx" }));
+        await until(() => l.resp.done || l.resp.error !== undefined);
+        got.push(l.resp.status, seen.length - n, l.resp.status === 200 || (JSON.parse(l.resp.body) as { error?: string }).error !== undefined);
+        return got;
+      };
+      const here = await ask({ Host: `127.0.0.1:${port}` });
+      const relayed = await ask({ Host: `127.0.0.1:${port}`, "X-Forwarded-For": "100.64.0.9" });
+      out.push(assert("★★⑧ 같은 컴퓨터면 두 화면(대시보드·파일 새 탭)에 그렇게 적고 `/api/file-launch` 를 넘긴다 · 중계 머리말이 있으면 다른 기기로 적고 **403, 브리지 호출 0**",
+        JSON.stringify(here) === JSON.stringify([true, true, 200, 1, true]) && JSON.stringify(relayed) === JSON.stringify([false, false, 403, 0, true]), { here, relayed }));
+      const setup = async (headers: Record<string, string>, body: unknown): Promise<unknown> => {
+        const n = seen.length;
+        const r = rawRequest(port, { method: "POST", path: "/api/auth-setup", headers: { ...headers, "Content-Type": "application/json" } });
+        r.req.end(JSON.stringify(body));
+        await until(() => r.resp.done || r.resp.error !== undefined);
+        const got = seen.slice(n).find((s) => s.url === "/auth-setup");
+        return got === undefined ? "없음" : JSON.parse(String(got.body));
+      };
+      const asked = [
+        await setup({ Host: `127.0.0.1:${port}` }, { provider: "p", action: "start", sameComputer: false }),
+        await setup({ Host: `127.0.0.1:${port}`, "X-Forwarded-For": "100.64.0.9" }, { provider: "p", action: "start", sameComputer: true }),
+      ];
+      out.push(assert("★⑧ 플러그인 로그인도 같은 판정을 쓴다 — 화면이 보낸 값이 아니라 서버가 본 기기를 브리지에 싣는다",
+        JSON.stringify(asked) === JSON.stringify([{ provider: "p", action: "start", sameComputer: true }, { provider: "p", action: "start", sameComputer: false }]), asked));
+      const { isSameComputer } = await loadPluginModule<{ isSameComputer: (c: { remoteAddress: string | undefined; localAddress: string | undefined; host: string | undefined; headerNames: string[] }) => boolean }>("../../../packages/dashboard/same-computer.ts");
+      const at = (remoteAddress: string | undefined, localAddress: string | undefined, host: string | undefined, ...headerNames: string[]): boolean => isSameComputer({ remoteAddress, localAddress, host, headerNames: ["host", "accept", ...headerNames] });
+      const yes = [at("127.0.0.1", "127.0.0.1", "localhost:17010"), at("::1", "::1", "[::1]:17010"), at("::ffff:127.0.0.1", "::ffff:127.0.0.1", "127.0.0.1:17010"), at("192.168.0.5", "192.168.0.5", "192.168.0.5:17010")];
+      const noes = [
+        at("127.0.0.1", "127.0.0.1", "box.tail.ts.net"), at("127.0.0.1", "127.0.0.1", "192.168.0.5:17010"), at("192.168.0.9", "192.168.0.5", "192.168.0.5:17010"), at("192.168.0.9", "192.168.0.5", "localhost:17010"),
+        at("192.168.0.5", "192.168.0.5", "localhost:17010"), at(undefined, undefined, undefined), at("127.0.0.1", "127.0.0.1", undefined),
+        ...["x-forwarded-for", "X-Forwarded-Host", "forwarded", "via", "x-real-ip", "tailscale-user-login", "cf-connecting-ip"].map((h) => at("127.0.0.1", "127.0.0.1", "localhost:17010", h)),
+      ];
+      out.push(assert("★⑧ 판정 표 — 루프백 주소·자기 LAN 주소는 같은 컴퓨터 · 이름으로 온 루프백·남의 주소·모르는 접속·중계 머리말은 다른 기기", yes.every(Boolean) && noes.every((v) => !v), { yes, noes }));
     } finally {
       const stopped = await stopFixtureProcess(child);
       const bridgeClosed = new Promise<void>((r) => bridge.close(() => r()));

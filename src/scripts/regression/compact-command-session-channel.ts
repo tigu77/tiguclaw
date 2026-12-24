@@ -32,6 +32,12 @@ export const check: RegressionCheck = {
     process.env.OPENAI_CODEX_OAUTH_TOKEN = "regression-fake-token";
     process.env.OPENAI_CODEX_OAUTH_EXPIRES = String(Date.now() + 3_600_000);
     setSummarizerPort(async () => { summarized += 1; return "요약본 ".repeat(20); });
+    // 외부 실행기의 상대 대화도 같은 세션 키로 버린다 — 안 버리면 줄이라고 한 뒤에도 긴 대화를 그대로 잇는다(2026-12-24).
+    const { __resumeForTest, takeConversation } = await import("../../core/llm-runtime/adapters/_executor-resume.js");
+    const dropped = (): unknown => takeConversation(sid, TK, {} as never, {} as never);
+    __resumeForTest.clear();
+    const keptBefore = dropped();
+    let droppedAfter: unknown;
     try {
       await handleCompact({
         msg: { channel: "telegram", threadKey: TK, text: "/compact", reply: async (t: string) => { replies.push(t); } } as never,
@@ -39,6 +45,7 @@ export const check: RegressionCheck = {
         trimmed: "/compact",
         sidChannel: sid,
       } as never);
+      droppedAfter = dropped();
       // `/stop` 으로 멈춘 /compact — 안내는 `/stop` 이 이미 했으니 «압축 실패» 를 덧붙이지 않는다(요약도 안 부른다).
       const stopped = new AbortController();
       stopped.abort(Object.assign(new Error("user cancelled turn (/stop)"), { name: "UserCancelledError" }));
@@ -57,6 +64,7 @@ export const check: RegressionCheck = {
       if (saved.exp === undefined) delete process.env.OPENAI_CODEX_OAUTH_EXPIRES; else process.env.OPENAI_CODEX_OAUTH_EXPIRES = saved.exp;
     }
     return [
+      assert("/compact 뒤의 다음 턴은 상대 대화를 새로 연다", (keptBefore as { why?: string }).why !== "/compact" && (droppedAfter as { why?: string }).why === "/compact", { keptBefore, droppedAfter }),
       assert("재현 조건: 세션 저장 채널이 인입 채널(telegram)과 다르다(같으면 공짜 초록)", sid !== "telegram", sid),
       assert("★텔레그램에서 친 /compact 가 세션의 기록을 찾아 접는다(«기록이 없습니다» 아님)",
         summarized > 0 && (getThreadSummary(TK)?.compactedThrough ?? 0) > 0 && replies.some((r) => r.includes("Compacted")), { summarized, replies }),

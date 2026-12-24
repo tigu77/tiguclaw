@@ -123,8 +123,8 @@ sandbox, "who wrote this" is the only thing a person can judge at install time.
 
 > ★**`provider` is not an "LLM provider".** The name reads that way, but this kind
 > contributes a dashboard *module* card (summary, tables, actions, events). It is **not the
-> place to plug in a new model provider** — that lives in the core provider registry and its
-> adapters, and it is not open as a plugin contract today.
+> place to plug in a new model.** To run the assistant on another agent program, provide an
+> executor (§4-1); an OpenAI-compatible server needs no plugin, [just settings](setup.en.md).
 >
 > How: put `"kind": ["provider"]` and `"provider": { "id": "plugin.<name>", "entry":
 > "./src/provider.ts" }` in the manifest, then export one of three from that entry —
@@ -139,6 +139,7 @@ Whatever the kind, these are called **if present** (duck typing):
   your start failed partway, so don't throw if some timers or subscriptions were never created
 - `getMcpServer()` — tools for the model (§3)
 - `getDataRoutes()` — values for widgets (§6)
+- `getExecutor(host)` — an executor that runs the assistant (§4-1)
 
 ---
 
@@ -187,7 +188,8 @@ turn: your own chat, a scheduled run, a subagent.
   "ui": ["chat-widget"],
   "outbound": true,
   "llm": true,
-  "auth": ["claude-subscription"]
+  "auth": ["claude-subscription"],
+  "executor": true
 }
 ```
 
@@ -198,6 +200,7 @@ turn: your own chat, a scheduled run, a subagent.
 | `outbound` | You may speak on your own via `host.say()` |
 | `llm` | You may call the model via `host.ask()` — **that model gets no tools** |
 | `auth` | You may **enable subscription auth on this install** via `host.registerAuthProvider()` — only the ids you list |
+| `executor` | You may **run the assistant's turns on another program** via `getExecutor()` — the conversation goes to that program (§4-1) |
 
 An unknown key is logged and ignored — the plugin still loads.
 
@@ -207,6 +210,51 @@ need no declaration.
 
 And remember §0: this is **not a security boundary**. The value of declaring is that the person
 installing can *see* what you're asking for.
+
+---
+
+### 4-1. Executors — run the assistant on another agent program
+
+Declare `needs.executor` and provide `getExecutor(host)`, and your plugin becomes an adapter named
+`plugin:<plugin name>`. It is called only when the user lists that adapter under `models.providers` in
+`settings.json` and picks it in a profile.
+
+```json
+{ "models": { "providers": { "my": { "adapter": "plugin:my-executor" } } } }
+```
+
+Your job is to open the other program, send one request, and close it. The core handles history,
+summaries, tools, hooks, fallback and cancellation.
+
+```js
+getExecutor(host) {
+  return {
+    native: ["files", "search"],                             // what the other side does itself; the core supplies the rest over MCP
+    limits: { promptBytes: 180_000, systemBytes: 160_000 },  // the core won't send more than this
+    async open({ model, reasoning, cwd, system, tools, signal, io }) {
+      // start and check only; don't send the user's request yet
+      return { ok: true, session: { send, steer, close } };
+    },
+  };
+}
+```
+
+- **If `open` fails, the core moves on to another model. If something fails after `send`, it doesn't** —
+  a request that has already been handed over must not run twice. So do every install, sign-in and
+  settings check in `open`.
+- When the other side wants to use a tool, ask `io.approve()`. Letting it run first skips the user's
+  hooks and permissions.
+- `close()` must end child processes too, and may be called more than once.
+- If the other side won't wait long for our tool calls, set `limits.toolCallMs` a little below its limit. For a call that
+  takes longer, the core answers «still running» and the assistant collects the result with `await_tool_result`.
+- If the other side doesn't tell its model which MCP tools exist, put `tools.list` (name, description, arguments) in the
+  instructions. Otherwise the model can't call them.
+- A failure's `hint` is shown to the user as is. Don't put the other side's text there; put it in
+  `detail`, which only goes to the log.
+- Leave out usage you didn't receive. Don't fill it with 0.
+
+The full contract is in `src/core/llm-runtime/executor-registry.ts`, and the bundled `plugins/antigravity`
+is a working example. This contract may still change.
 
 ---
 
@@ -411,7 +459,8 @@ Handed to `getDataRoutes` handlers and tool implementations.
 | `host.on(type, fn)` | Subscribe to core events. Trailing `.` means prefix (`"worker."`) |
 | `host.say({channel, target, text})` | Speak **on your own** (`needs.outbound`) |
 | `host.ask({prompt, scope, profile})` | Ask the model (`needs.llm`) — optionally with one of the user's profiles |
-| `host.registerAuthProvider(p)` | Turn on subscription auth (`needs.auth`). Call it from `startService(bus, host)` at boot |
+| `host.registerAuthProvider(p)` | Turn on subscription auth (`needs.auth`). Call it from `startService(bus, host)` at boot. On success it returns `release()`; call it in `stop()` to undo the registration. If connecting takes several steps (install, sign in, add a model), fill in `p.setup` and the Plugins screen draws the buttons, progress and code field (contract: `src/core/llm-runtime/auth-registry.ts`) |
+| `host.connectModel({name, model, description})` · `connectedModel()` · `disconnectModel()` | Add your executor to the model list, look it up, remove it (`needs.executor`). Names and the default model the user has set are left alone |
 
 ★**`say` and `ask` report failure only in their return value** — nothing is logged. Always
 check it:
@@ -445,8 +494,8 @@ the pool fails, the next candidate in the same pool is tried; it never moves on 
   name that isn't one of the selectable profiles, or a profile whose models can't run here — is refused **without calling any model**:
   `{ ok: false, reason: "profile" }`. It never silently falls back to another model.
 
-**What comes back.** On success: `{ ok: true, text, model?, usage? }` — `model` is the model that
-actually answered and `usage` is exactly what the backend reported (missing when it reported
+**What comes back.** On success: `{ ok: true, text, model?, usage? }` — `model` is the model used
+for the answer and `usage` is exactly what the backend reported (missing when it reported
 nothing; never filled with zeros). On failure: `{ ok: false, error, reason }`, where `reason` is
 one of `"llm-not-declared"`, `"profile"`, `"timeout"`, `"cancelled"`, `"model"`. Branch on
 `reason`, not on the wording of `error`.
@@ -589,7 +638,7 @@ Bundling and npm also mean you **don't have to publish your source**.
 
 - **A throwing handler won't kill the daemon** — that one request becomes a 502 and the reason
   is logged. But throwing from `start()` fails that plugin's load (others are unaffected).
-- ★**You can't use the name of a plugin that ships with the app.** Currently reserved: `claude-subscription-auth`,
+- ★**You can't use the name of a plugin that ships with the app.** Currently reserved: `antigravity`, `claude-subscription-auth`,
   `cli-channel`, `codex-subscription-auth`, `computer-use`, `dashboard`, `file-watch`,
   `http-bridge`, `running-work`, `scheduler`, `session-context`, `telegram-channel`. What counts is the **`name` in your manifest**, not the folder — name
   the folder whatever you like. Installing under a reserved name is refused with *"a bundled

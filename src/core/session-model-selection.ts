@@ -3,6 +3,7 @@ import { getSessionModelOverride, getSessionModelProfile, selectSessionModelProf
 import { effectiveDefaultProfileName, isSelectableProfile, resolveModelProfiles } from "./llm-runtime/builtin-profiles.js";
 import { describeBasePool, parseModelSpecList, resolveSessionProfilePool, specLabel } from "./llm-runtime/index.js";
 import type { ModelSpec } from "./llm-runtime/index.js";
+import type { SessionModelVia } from "../store/sessions.js";
 import { projectLayersOverHome, setDefaultProfile } from "./settings.js";
 
 export const listSessionModelProfiles = () => {
@@ -30,12 +31,12 @@ export const normalizeSessionModelProfile = (name: string): string | null =>
 
 export class UnknownSessionModelProfile extends Error {}
 
-export const applySessionModelProfile = (channel: string, sessionId: string, name: string): string | null => {
+export const applySessionModelProfile = (channel: string, sessionId: string, name: string, via: SessionModelVia): string | null => {
   const profile = normalizeSessionModelProfile(name);
   if (profile !== null && (!Object.hasOwn(resolveModelProfiles().profiles, profile) || !isSelectableProfile(profile))) {
     throw new UnknownSessionModelProfile(`존재하지 않는 프로파일: ${name}`);
   }
-  selectSessionModelProfile(channel, sessionId, profile);
+  selectSessionModelProfile(channel, sessionId, profile, via);
   return profile;
 };
 
@@ -43,9 +44,9 @@ export const applySessionModelProfile = (channel: string, sessionId: string, nam
  * **이 대화에 모델 직접 지정(raw) — `/model provider:model[,…]` 과 비서 도구(`model_profile use_model`)가 같이 쓰는 한 곳** (2026-12-04).
  * 정규화 라벨(`specLabel`) 콤마 목록으로 저장해 라우터 재파싱이 항상 성공한다. 대화 프로필 선택값은 건드리지 않는다(직접 지정이 우선).
  */
-export const applySessionModelOverride = (channel: string, sessionId: string, pool: readonly ModelSpec[]): string => {
+export const applySessionModelOverride = (channel: string, sessionId: string, pool: readonly ModelSpec[], via: SessionModelVia): string => {
   const canonical = pool.map(specLabel).join(",");
-  setSessionModelOverride(channel, sessionId, canonical);
+  setSessionModelOverride(channel, sessionId, canonical, via);
   return canonical;
 };
 

@@ -30,6 +30,7 @@
  * 충돌 0. claude·codex 양 어댑터가 본 모듈을 호출한다 (claude 는 SDK 격리 모드라
  * `.claude` 자동발견 0 → discoverSkills 로 전체 인덱스 직접 구성, codex 도 동일).
  */
+import type { ExecutorId } from "../executor-registry.js";
 import { coreMcpServer } from "./_core-server.js";
 import { activePluginDirs } from "../../plugins/active-dirs.js";
 import { promises as fs } from "node:fs";
@@ -617,7 +618,7 @@ export const createSkillInvokeMcpServer = (
   ctx?: {
     channel: ChannelName;
     threadKey: string;
-    adapter: "claude" | "codex" | "openai";
+    adapter: "claude" | "codex" | "openai" | ExecutorId;
     /**
      * 이 턴의 칸 — `find_skills` 가 **자기 칸 스킬만** 돌려주기 위해 쓴다.
      *

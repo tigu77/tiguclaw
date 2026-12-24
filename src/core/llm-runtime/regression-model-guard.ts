@@ -41,3 +41,17 @@ export const injectRegressionModel = (model: unknown): void => {
   injectedRegressionModel = model;
 };
 export const regressionModel = (): unknown => injectedRegressionModel;
+
+/**
+ * **회귀 전용 모의 외부 실행기** (2026-12-23) — 외부 실행기는 자식 프로세스를 띄우므로 가짜 `fetch` 로 막을 수 없다. 그래서 연결부는 `fetch` 표식과
+ *  무관하게 막고, 검사가 **그 실행기 객체를 직접 넣었을 때만** 연다(위 Model 주입과 같은 규칙 — 회귀 모드가 아니면 던진다).
+ */
+const injectedExecutors = new Set<object>();
+export const injectRegressionExecutor = (executor: object): void => {
+  if (!(regressionNoLiveModel || process.env.TIGUCLAW_REGRESSION_NO_LIVE_MODEL === "1")) {
+    throw new Error("injectRegressionExecutor: regression mode only");
+  }
+  injectedExecutors.add(executor);
+};
+export const isRegressionExecutor = (executor: object): boolean => injectedExecutors.has(executor);
+export const hasRegressionExecutor = (): boolean => injectedExecutors.size > 0;

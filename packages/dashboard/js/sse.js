@@ -157,6 +157,9 @@
         if (turns > 0 && tools > 0) return i18n("sys.history.trimmedWithTools", { turns, tools });
         if (turns > 0) return i18n("sys.history.trimmed", { turns });
         if (tools > 0) return i18n("sys.history.toolsOmitted", { tools });
+        // 외부 실행기 — 통째로 빠진 턴은 없고 긴 턴·요약의 가운데만 생략됐다.
+        const clipped = Number(p.clippedTurns || 0);
+        if (clipped > 0) return i18n("sys.history.clipped", { clipped });
         return "";
       };
       /**
@@ -285,7 +288,7 @@
         try { sessionStorage.setItem("scheduleNotices", JSON.stringify(seenScheduleNotices)); } catch { /* 메모리만 */ }
       };
       const scheduleNotice = (type, p) => {
-        const what = p.label ? `'${p.label}'` : i18n("sys.sched.fallbackLabel", { id: p.scheduleId ?? "?" });
+        const what = p.label ? `#${p.scheduleId ?? "?"} '${p.label}'` : i18n("sys.sched.fallbackLabel", { id: p.scheduleId ?? "?" });
         if (type === "scheduler.recovered") return { kind: "info", text: i18n("sys.sched.recovered", { what }) };
         const where = p.destChannel ? ` → ${p.destChannel}` : "";
         const why = p.error ? ` (${String(p.error).slice(0, 120)})` : "";
@@ -354,6 +357,12 @@
             if (typeof noteTurnStarted === "function") noteTurnStarted(tk);
           }
           return;
+        }
+        // 중지된 시도 — 잡 종료 이벤트가 그보다 먼저 합계를 실어 보냈고 끝난 잡은 진행 중 목록에 없으므로,
+        //  그 잡의 단건에서 «사용량 미확인» 이 붙은 합계를 다시 받는다.
+        if (ev.type === "llm.turn_cancelled") {
+          const tk = ev.payload && ev.payload.threadKey;
+          if (typeof window.refreshJobUsageOf === "function") window.refreshJobUsageOf(tk);
         }
         // 진행 표시 종료(모든 채널) — 턴 종료 신호는 렌더를 막지 않고(return 안 함) 표시만 해제.
         // channel.message.out 이 안 오는 에러 턴까지 확실히 끄기 위한 authoritative 종료.
@@ -600,7 +609,7 @@
             const source = openTabs.find(t => t.threadKey === tk)?.name || tk;
             const notice = scheduleNotice(ev.type, p);
             const card = document.createElement("button");
-            card.textContent = `[${source ? source + " · " : ""}#${p.scheduleId ?? "?"}] ${notice.text}`;
+            card.textContent = (source ? `[${source}] ` : "") + notice.text; // 번호는 문장의 이름 앞에 있다
             card.title = i18n("common.close");
             card.onclick = () => card.remove();
             scheduleAlerts.appendChild(card);

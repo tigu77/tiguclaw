@@ -13,6 +13,7 @@
 import { compactionSettings, setDashboardTitle, setLocale, setTheme } from "../../src/core/settings.js";
 import { listOutboundChannels } from "../../src/core/channel-outbound.js";
 import { resolveModelProfiles, setResolvedProfileColor } from "../../src/core/llm-runtime/builtin-profiles.js";
+import { specLabel } from "../../src/core/llm-runtime/index.js";
 import { writeJson } from "../../src/core/net/write-json.js";
 import { readSuggestionSettings } from "../../src/core/next-message-suggestion.js";
 import { collectInventory, isCoreModule, isSelfReferentialModule } from "../../src/core/plugins/inventory.js";
@@ -21,7 +22,7 @@ import { readEgressChannels, setEgressChannels, setModuleDisabled, setSuggestion
 import { MEMORY_INDEX_CAP_BYTES } from "../../src/core/prompt-assembly.js";
 import { resolveSessionId } from "../../src/core/threadkey.js";
 import { SESSION_STORAGE_CHANNEL } from "../../src/store/sessions.js";
-import { applyDefaultModelProfile, applySessionModelProfile, listSessionModelProfiles, UnknownSessionModelProfile } from "../../src/core/session-model-selection.js";
+import { applyDefaultModelProfile, applySessionModelProfile, listSessionModelProfiles, sessionModelState, UnknownSessionModelProfile } from "../../src/core/session-model-selection.js";
 import { readJsonBody, bodyErrorStatus, writeInternalError } from "./http-body.js";
 import type { RouteCtx } from "./route-ctx.js";
 import { translate } from "../../src/core/i18n.js";
@@ -324,6 +325,39 @@ export const handleGetSuggestion = async (ctx: RouteCtx): Promise<void> => {
   return;
 };
 
+/**
+ * `/session-model?threadKey=<대화>` — 그 대화에 **지금 적용되는 모델 선택**(해석은 라우터와 같은 `sessionModelState`)과 고를 수 있는 목록.
+ * 컴포저 드롭다운이 한 응답으로 그린다 — 목록과 선택을 따로 받으면 둘이 어긋난 순간에 «기본» 으로 잘못 보였다(2026-12-23).
+ * 대화 하나를 직접 읽으므로 최근 목록(`/sessions`) 밖의 대화도 맞다. 읽기 전용.
+ */
+export const handleGetSessionModel = async (ctx: RouteCtx): Promise<void> => {
+  const threadKey = (ctx.url.searchParams.get("threadKey") ?? "").trim();
+  if (threadKey === "") {
+    writeJson(ctx.res, 400, { error: "threadKey required" });
+    return;
+  }
+  try {
+    // 저장(`handleSetSessionProfile`)과 같은 키 정규화.
+    const selection = sessionModelState(SESSION_STORAGE_CHANNEL, resolveSessionId(ctx.channelName, threadKey, threadKey));
+    writeJson(ctx.res, 200, {
+      threadKey,
+      /** 직접 지정한 모델 — 실제로 쓰일 때만. */
+      direct: selection.source === "raw" ? selection.pool.map(specLabel) : null,
+      /** 저장된 대화 프로필 이름 — 없으면 상속(기본). */
+      profile: selection.profileName,
+      /** 저장된 프로필이 지금 쓰이지 못해 기본을 쓴다(설정에서 사라짐 등). */
+      profileUnavailable: selection.profileUnavailable,
+      profiles: listSessionModelProfiles().profiles.map((p) => ({
+        name: p.name,
+        isDefault: p.isDefault,
+        ...(p.description !== undefined ? { description: p.description } : {}),
+      })),
+    });
+  } catch (e) {
+    writeSettingsFailure(ctx, e);
+  }
+};
+
 export const handleSetSessionProfile = async (ctx: RouteCtx): Promise<void> => {
   const { req, res } = ctx;
   let dbody: Record<string, unknown>;
@@ -350,7 +384,7 @@ export const handleSetSessionProfile = async (ctx: RouteCtx): Promise<void> => {
   // /messages 와 동일 정규화 — sessionId = resolveSessionId(ctx.channelName, threadKey, threadKey).
   const sessionId = resolveSessionId(ctx.channelName, rawThreadKey, rawThreadKey);
   try {
-    const profile = applySessionModelProfile(SESSION_STORAGE_CHANNEL, sessionId, rawProfile);
+    const profile = applySessionModelProfile(SESSION_STORAGE_CHANNEL, sessionId, rawProfile, "dashboard");
     writeJson(res, 200, { ok: true, threadKey: rawThreadKey, profile });
   } catch (e) {
     if (e instanceof UnknownSessionModelProfile) {

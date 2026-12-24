@@ -9,6 +9,7 @@ import * as inflight from "../../core/inflight-turns.js";
 import * as externalTurn from "../../core/external-turn.js";
 import * as workerJobs from "../../core/worker-jobs.js";
 import * as steering from "../../core/steering.js";
+import * as scheduleTiming from "../../core/schedule-timing.js";
 import { assert, assertIsolated, type Assertion, type RegressionCheck } from "./_framework.js";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -65,6 +66,8 @@ export const check: RegressionCheck = {
         if (name.endsWith("/worker-jobs.js")) return workerJobs;
         // 사용자 중지 판정(2026-10-14) — 실제 모듈.
         if (name.endsWith("/steering.js")) return steering;
+            // 끝 시각 판정(2026-12-21) — 실제 모듈. 이 검사의 행은 끝이 없다.
+            if (name.endsWith("/schedule-timing.js")) return scheduleTiming;
             if (name.endsWith("/settings.js")) return { loadSchedulerRetryEnabled: () => false };
             if (name.endsWith("/threadkey.js")) return { DEFAULT_SESSION_ID: "dashboard:default" };
             // 만든 대화에서 처리하는 갈래(2026-10-20)는 `file-watch-runs-in-origin` 이 본다 — 이 검사는 전용 세션 중단 통지만.

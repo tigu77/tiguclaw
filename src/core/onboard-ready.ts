@@ -7,7 +7,7 @@
  * 리프 모듈이다 — CLI(`src/cli.ts`)를 import 하면 회귀가 판정을 실행할 수 없다(import 가 CLI 를 돈다, onboard-provider 와 같은 이유).
  */
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import util from "node:util";
 
@@ -159,6 +159,18 @@ export const waitForServiceReady = async (o: {
 };
 
 /**
+ * `install.sh` 가 남긴 «아직 안 끝난 설치» 표식을 지운다 — onboard 가 성공 판정한 뒤 한 번. 이 표식이 있으면 같은 설치 명령이 이어서 간다.
+ *  표식이 없거나 `.git` 이 파일(worktree)이어도 온보드를 실패시키지 않는다.
+ */
+export const clearInstallIncomplete = (repoDir: string): void => {
+  try {
+    rmSync(path.join(repoDir, ".git", "tiguclaw-install-incomplete"), { force: true });
+  } catch {
+    /* 못 지워도 설치는 끝났다 — 다음 설치 명령이 설정을 그대로 두고 onboard 를 한 번 더 부를 뿐이다 */
+  }
+};
+
+/**
  * 브라우저를 열어도 되는 자리인가 — SSH 로 들어온 세션이나 화면이 없는 리눅스에선 열지 않는다(열 화면이 없거나 원격 기계에서 연다).
  *  못 열어도 설치 실패가 아니다 — 주소를 보여주면 된다.
  */
@@ -205,6 +217,8 @@ export const initNextSteps = (o: { provider: string; telegram: boolean; dashboar
       ? "  ② Sign in to ChatGPT with `npm run codex-auth`. (required for codex)"
       : o.provider === "claude-sub"
         ? "  ② Sign in to your Claude subscription with `npm run claude-auth`. (required for a subscription)"
+        : o.provider === "later"
+        ? "  ② Connect your account under Plugins in the web dashboard once it is running (step ⑤)."
         : "  ② Your API key is already in .env — no sign-in step needed.";
   return [
     "── Next steps ─────────────────────────────────────",

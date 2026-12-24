@@ -36,6 +36,8 @@ export interface ProviderView {
   models: readonly string[];
   /** 이 설치가 이 provider 에 인증돼 있나. */
   authed: boolean;
+  /** 플러그인이 내는 외부 실행기 — `authed` 는 «등록됨» 뿐이다(로그인 여부는 실행기만 안다). */
+  external?: boolean;
 }
 
 /**
@@ -74,6 +76,8 @@ const modelCount = (n: number): string =>
 const fmtCount = (v: ProviderView): string =>
   v.models.length > 0
     ? modelCount(v.models.length)
+    : v.external === true
+    ? translate(v.authed ? "srv.providers.executorRegistered" : "srv.providers.executorOff")
     : v.authed
       ? translate("srv.providers.noModelList")
       : translate("srv.providers.notSignedIn");

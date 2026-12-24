@@ -28,7 +28,7 @@ export const check: RegressionCheck = {
     const { composeSwallowedFailure, presentFailure } = await import(
       "../../core/llm-runtime/swallowed-failure.js"
     );
-    const { withPartialReport, partialReportOf, markReplayBlocked, replayBlockOf, withFailureNotice, failureNoticeOf } = await import("../../core/llm-runtime/partial-failure.js");
+    const { withPartialReport, partialReportOf, markReplayBlocked, replayBlockOf, withFailureNotice, failureNoticeOf, withReceivedUsage } = await import("../../core/llm-runtime/partial-failure.js");
     const { classifyCooldown } = await import("../../core/llm-runtime/rate-limit.js");
     const extra: Assertion[] = [];
     const entry = await readFile(new URL("../../index.ts", import.meta.url), "utf8");
@@ -175,7 +175,13 @@ export const check: RegressionCheck = {
         sideEffectExecuted: true, toolHandlingStarted: true, nativeStreamAccepted: false, responseEmitted: false,
         executedToolNames: new Set(["Write"]), finalText: "[PARTIAL]", closeTextSegment: () => undefined, streamedInFlight: "",
         partialReportOf, composeSwallowedFailure, CodexBackendFailureError: class extends Error {}, failureNoticeOf, withFailureNotice,
-        translate: () => "", codexFailureAdvice: () => "", withPartialReport };
+        translate: () => "", codexFailureAdvice: () => "", withPartialReport,
+        // rethrow 는 이미 받은 요청별 사용량도 오류에 싣는다 — 실린 상태에서도 아래 보존이 성립해야 한다(실제 부착 함수 사용).
+        withReceivedUsage, requestUsageEntries: [{ inputTokens: 120, outputTokens: 7, cachedTokens: 100 }],
+        // 제품 `requestLedger` 는 비export — 같은 모양 사본.
+        requestLedger: (rs: { inputTokens: number; outputTokens: number; cachedTokens?: number; reasoningTokens?: number }[]) =>
+          rs.map(({ inputTokens, outputTokens, cachedTokens, reasoningTokens }) => ({ inputTokens, outputTokens,
+            ...(cachedTokens !== undefined ? { cachedTokens } : {}), ...(reasoningTokens !== undefined ? { reasoningTokens } : {}) })) };
       const rethrow = new Function(...Object.keys(deps), compile(adapterSource.slice(rethrowStart, rethrowEnd)) + "return rethrow;")(...Object.values(deps));
       let caught: unknown;
       try { rethrow(original); } catch (e) { caught = e; }

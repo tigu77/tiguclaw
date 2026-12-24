@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <!-- 파일 하나를 보는 새 탭 — `/file.html?path=|rel=&name=`(2026-12-24, 설계 docs/decisions/2026-12-22-dashboard-file-actions-design.md §14). 언어·테마·아이콘·보고 있는 기기는 index.html 과 같은 처리기가 채운다. CSP 도 같다. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'">
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title></title>
+    <link rel="icon" type="image/png" href="/icon.png" />
+    <link rel="stylesheet" href="/app.css" />
+    <link id="theme-preset" rel="stylesheet" href="/theme-preset.css" />
+    <link id="user-theme" rel="stylesheet" href="/theme.css" />
+    <script id="tigu-i18n">window.__TIGU_I18N__ = { locale: "ko", strings: {} };</script>
+    <script id="tigu-viewer">window.__TIGU_VIEWER__ = { sameComputer: false, platform: "" };</script>
+    <script src="/marked.min.js"></script>
+    <script src="/highlight.min.js"></script>
+  </head>
+  <body class="file-page">
+    <div id="toast" role="status" aria-live="polite"></div>
+    <script src="/js/util.js"></script>
+    <script src="/js/context-menu.js"></script>
+    <script src="/js/file-kinds.js"></script>
+    <script src="/js/file-view.js"></script>
+    <script src="/js/markdown.js"></script>
+    <script src="/js/file-actions.js"></script>
+    <script>
+      // 창(`openFileView`)을 화면 전체로 그린다 — 서식·정화·오류 안내·파일 메뉴가 대시보드의 창과 같은 함수다.
+      //  대화가 없는 화면이라 비서에게 보내는 항목은 없다(`origin` 빈 글자).
+      (() => {
+        const q = new URLSearchParams(location.search);
+        const at = q.has("rel") ? { rel: q.get("rel") } : { path: q.get("path") || "" };
+        const name = q.get("name") || fileBaseName(at.rel || at.path);
+        document.title = name;
+        void openFileView(null, { ...at, name, mime: "", bytes: 0, origin: "", opener: null }, true);
+      })();
+    </script>
+  </body>
+</html>

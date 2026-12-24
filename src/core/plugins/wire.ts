@@ -33,6 +33,7 @@ import {
 } from "./data-routes.js";
 import { createPluginHost, type PluginHost, type PluginTurn } from "./host.js";
 import type { EventBus } from "../eventbus.js";
+import { executorIdFor, executorProblem, registerExecutor, type Executor } from "../llm-runtime/executor-registry.js";
 import { appRoot } from "../paths.js";
 import { isBundledRoot, type LoadedPlugin } from "./loader.js";
 
@@ -144,6 +145,8 @@ interface PluginInstance {
   getDataRoutes?: () => PluginDataRoutes | undefined;
   /** 프로젝트 메뉴 처리기 `{ 이름: (input, host) => 답 }` — 커맨드 파일 `handler:` 가 부른다(2026-11-03 §2.8). 내면 배선된다. */
   getCommandHandlers?: () => unknown;
+  /** 대화 실행기(2026-12-23) — 매니페스트 `needs.executor: true` 가 있을 때만 `plugin:<이름>` 으로 등록한다. */
+  getExecutor?: (host?: PluginHost) => unknown;
   outbound?: ChannelOutbound;
   status?: "up" | "disabled";
 }
@@ -379,6 +382,32 @@ export const wirePlugin = async (
       }
     }
 
+    // ─── 대화 실행기 등록 (2026-12-23) ─────────────────────────────────────
+    // 도구·데이터 라우트와 같은 형. 끄기(`dispose`)와 데몬 종료(`serviceStops`)가 **같은 해제 함수**를 부른다 — 먼저 표에서 빼고 진행 중인 턴을 끊는다.
+    if (typeof inst.getExecutor === "function") {
+      try {
+        if (lp.manifest.needs?.executor !== true) throw new Error("getExecutor() needs `needs.executor: true` in the manifest");
+        const executor = inst.getExecutor(createPluginHost(lp.manifest.name, lp.manifest.needs, undefined, lp.manifest.settings ?? []));
+        const problem = executorProblem(executor);
+        if (problem !== undefined) throw new Error(problem);
+        const id = executorIdFor(lp.manifest.name);
+        const entry = { name: `${lp.manifest.name} (executor)`, stop: registerExecutor(id, executor as Executor) };
+        serviceStops.push(entry);
+        undo.push(async () => {
+          const i = serviceStops.indexOf(entry);
+          if (i >= 0) serviceStops.splice(i, 1);
+          await entry.stop();
+        });
+        result.wired.push("executor");
+        console.log(`registered executor ${id} (from ${relDir})`);
+      } catch (e) {
+        const reason = e instanceof Error ? e.message : String(e);
+        result.skipped.push({ capability: "executor", reason });
+        console.error(`[plugin-loader] executor registration ${lp.manifest.name} failed: ${reason}`);
+        publishPluginError(bus, lp.manifest.name, "load", reason);
+      }
+    }
+
     // ─── channel capability 등록 (start* 호출은 index.ts 의 channels.start loop) ──
     if (lp.capabilities.includes("channel")) {
       const channelName =
@@ -487,6 +516,7 @@ export const wirePlugin = async (
             (result.wired.includes("mcp") ||
               result.wired.includes("tools") ||
               result.wired.includes("data-routes") ||
+              result.wired.includes("executor") ||
               result.wired.includes("command-handlers"));
           if (!alreadyProvides) skip(capability, missingHook(capability, hook));
           continue;

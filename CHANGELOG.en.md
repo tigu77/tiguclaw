@@ -8,6 +8,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.94.0] - Unreleased candidate
+
+### Added
+
+- You can now run the assistant on Gemini through a Google Antigravity subscription. Press connect under Plugins → antigravity in the dashboard: it installs Google's Antigravity CLI (`agy`) and adds the model, and you only sign in to Google (from a phone or another computer, you paste the code Google shows you). Follow-up messages continue the same conversation instead of resending everything before them. We haven't yet tested it on real Windows or Linux machines, or completed a sign-in from another device by pasting the code. [Setup and what to know](docs/setup.en.md#gemini-google-antigravity-subscription)
+- In the setup wizard, choose `later` to connect an AI account from the dashboard afterwards.
+- Plugins can now connect another AI program as the assistant's executor. [Plugin docs](docs/plugins.en.md)
+- Dashboard attachment cards and file links in replies now have a file menu. Right-click or long-press to open it, or use ⋯ on attachment cards. It offers Preview, Open, Show in Finder (File Explorer on Windows), Download, and Copy path, whichever work for that file on your device.
+- You can add your own items to the file menu. Ask the assistant, for example "Add an item to the file menu that sums up Markdown files in three lines", or add a `context-menu` item at the top of a home skill's `SKILL.md` and refresh the dashboard. [Step-by-step example](docs/features.en.md#add-your-own-item-to-the-file-menu)
+- Recurring schedules can now have an end date or time. If you give only a date, the schedule runs through that day. Once it ends, it stays in the list, turned off.
+- The assistant's list of confirmed guidelines now shows whether you confirmed the wording or the assistant interpreted it. Editing a guideline does not carry the confirmation over. For guidelines saved earlier, this is shown as unknown.
+
+### Changed
+
+- Clicking an attachment card or a file link in a dashboard reply now opens the file. Formatted Markdown, text, PDFs, images, video, and audio open in a new tab. Documents such as PowerPoint are downloaded, except that a link in a reply opens its default app when you're on the computer running tiguclaw and the file is in a registered project or the `workspace` folder in your tiguclaw home. [What happens for each file type](docs/features.en.md#opening-files-and-the-file-menu)
+- In dashboard conversations, the assistant now writes files it mentions as links you can click. When the same reply also goes to Telegram, it shows the file name and path as text.
+- The dashboard now shows a small `#number` before each scheduled item's name, so you can find the one the assistant refers to.
+- Schedule lists now describe how often something repeats in plain words, such as «Daily at 09:00». The next run and end time are shown in the schedule's own time zone. Patterns that are hard to put into words still appear as the original Cron expression.
+- Automatic resume after usage limits is no longer capped at three times per conversation without a message from you.
+- If tiguclaw restarts during an automatic resume, that work is not resumed again, so it can't run twice.
+- Right-clicking a web link in a reply now shows the browser's own menu instead of the message menu.
+
+### Fixed
+
+- The model profile menu in the dashboard chat could show «Default» when a different profile was in use. It now shows the choice saved on the server, including a model set directly with `/model`. Until it can confirm that choice, it says it’s checking or couldn’t check.
+- When you download a file from the dashboard, the browser now receives its full size.
+- When several pieces of work in one conversation stopped at usage limits, they all waited for the latest reset. Each one now resumes when its own limit resets.
+- Timer times given without a time zone were read in the time zone of the computer running tiguclaw instead of the schedule's own.
+- Timers missed by more than 24 hours while tiguclaw was off were deleted without notice. You are now told that they did not run, and they stay in the list, turned off.
+- Recurring schedules tied to an archived conversation kept failing on every run. They are now turned off. Changing a schedule to a channel that doesn't exist is now rejected with an explanation.
+- When a job was stopped and some of its usage couldn't be confirmed, its total still looked complete. Usage confirmed before a job failed or was stopped is now added, and the rest is marked as unknown.
+- When a connection problem cut off a reply after a tool such as a file edit had run, the assistant might not know about that request in your next message. It now knows the request and which tools had already started.
+- Error responses from custom HTTP endpoints could include secret values such as API keys. Known secret values and token formats are now hidden.
+- On macOS and Linux, re-running the one-line installer after an interrupted install no longer stops with «already installed». It now finishes the remaining steps and keeps your settings and files. If it can’t tell whether a folder is safe to continue, it changes nothing and tells you what to do next. On systems such as Debian and Ubuntu, running it without a terminal no longer ends without showing the next step.
+- When the installer downloaded a private Node, the end of setup now shows commands you can paste into a new terminal instead of `tiguclaw` commands that don’t work there.
+- When Windows setup ends by showing `npm` commands instead of `tiguclaw` commands, they now use a form that isn't blocked when PowerShell restricts scripts. We haven't confirmed this on Windows itself.
+- On macOS, if another install has already registered a service under the same name, a new install now stops instead of overwriting it. It tells you how to keep both or replace the old one. It also stops if it can’t check whether one is already registered.
+- On macOS, valid screen captures are no longer rejected, and clicks, drags, and scrolls no longer stop before they run. If a capture fails, the assistant now says whether the problem was the display layout, the capture, the image size, or saving the file. Asking for a display that doesn’t exist now tells you how many there are.
+- When a file was created and then changed while a file watch was busy, it was listed twice, which could push other files off a long list. Each file is now listed once.
+
 ## [0.93.0] - 2026-12-21
 
 ### Added
@@ -1487,7 +1527,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries before 0.40.0 are available in Korean only — see [CHANGELOG.ko.md](CHANGELOG.ko.md).
 
-[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.93.0...HEAD
+[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.94.0...HEAD
+[0.94.0]: https://github.com/tigu77/tiguclaw/compare/v0.93.0...v0.94.0
 [0.93.0]: https://github.com/tigu77/tiguclaw/compare/v0.92.0...v0.93.0
 [0.92.0]: https://github.com/tigu77/tiguclaw/compare/v0.91.0...v0.92.0
 [0.91.0]: https://github.com/tigu77/tiguclaw/compare/v0.90.1...v0.91.0

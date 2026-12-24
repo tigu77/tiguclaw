@@ -35,6 +35,8 @@ import {
   type ScheduleRow,
 } from "../../../src/store/schedules.js";
 import type { PluginHost } from "../../../src/core/plugins/host.js";
+import { enableBlock, parseScheduleTime, scheduleTiming } from "../../../src/core/schedule-timing.js";
+import { moveLimitResumeWith } from "../../../src/core/limit-resume.js";
 
 const okJson = (
   obj: unknown,
@@ -50,9 +52,9 @@ type LifecycleHooks = {
   onScheduleUpdated?: (row: ScheduleRow) => void;
   /**
    * run_schedule — 지금 한 번 실행. 정해진 시각의 실행과 **같은 경로**(runScheduleFiring)를 탄다.
-   * `busy` = 그 스케줄이 이미 실행 중 · `unavailable` = 실행기가 아직 안 떴다.
+   * `busy` = 그 스케줄이 이미 실행 중 · `ended` = 종료 시각이 지나 실행 입구가 받지 않았다 · `unavailable` = 실행기가 아직 안 떴다.
    */
-  onScheduleRunNow?: (row: ScheduleRow) => "started" | "busy" | "unavailable";
+  onScheduleRunNow?: (row: ScheduleRow) => "started" | "busy" | "ended" | "unavailable";
 };
 
 let lifecycle: LifecycleHooks = {};
@@ -83,11 +85,64 @@ const TIMER_MAX_MS = 365 * 24 * 60 * 60 * 1000;
 /** 이 턴의 사람 대화(서버 판정 — 호스트 턴 좌표). 감시와 같은 기준. */
 type TurnSession = () => string | null;
 
+const isoOrNull = (ms: number | null): string | null => (ms === null ? null : new Date(ms).toISOString());
+
+/**
+ * 발송 채널 검증 — 등록·수정이 같은 함수를 부른다(2026-12-21 P3). 이름을 하드코딩하지 않고 레지스트리에서 뽑는다.
+ *  레지스트리가 비면 통과(종전). 거절이면 도구 응답(오류 문장)을 돌려준다.
+ */
+const rejectUnknownChannel = (channel: string): { content: Array<{ type: "text"; text: string }>; isError: true } | null => {
+  const known = listOutboundChannels();
+  if (known.length === 0 || known.includes(channel)) return null;
+  return {
+    content: [
+      {
+        type: "text" as const,
+        text:
+          `🔴 발송 채널 "${channel}" 은 지금 등록돼 있지 않습니다 — ` +
+          `등록하면 알림이 **아무 데도 안 갑니다**.\n` +
+          `사용 가능: ${known.join(", ")}`,
+      },
+    ],
+    isError: true,
+  };
+};
+
+/** 시각 입력 해석 실패 → 도구 응답. `field` = 인자 이름. */
+const timeInputError = (field: "ends_at" | "run_at", input: string, error: "invalid" | "date_only" | "gap" | "ambiguous" | "invalid_timezone") =>
+  okJson({
+    ok: false,
+    error: error === "invalid" ? `invalid_${field}` : `${field}_${error}`,
+    detail:
+      error === "date_only"
+        ? `${field} 에 날짜만 주셨습니다 — 시각까지 주세요(예: 2026-12-19T09:00, 오프셋을 붙이면 그 순간).`
+        : error === "gap" || error === "ambiguous"
+          ? `${field} ${input} 은 예약 시간대에서 ${error === "gap" ? "존재하지 않는(일광절약 전환으로 건너뛴)" : "두 번 있는(일광절약 전환으로 겹친)"} 시각입니다 — 오프셋을 붙여 주세요(예: -05:00).`
+          : error === "invalid_timezone"
+            ? `timezone 을 읽지 못해 ${field} 를 해석할 수 없습니다.`
+            : `${field} 를 시각으로 읽지 못했습니다(ISO 8601 날짜·시각): ${input}`,
+  });
+
+/** `ends_at` 입력 → 절대 시각. 해석 실패·이미 지남이면 그 도구 응답 — 등록·수정이 같이 부른다(«끝 전 실행» 검사는 호출부: 수정은 계획 변경 호출에서만 본다). */
+const resolveEndsAt = (input: string, tz: string, now: number): { ms: number } | { reply: ReturnType<typeof okJson> } => {
+  const parsed = parseScheduleTime(input, tz, "endOfDay");
+  if (!parsed.ok) return { reply: timeInputError("ends_at", input, parsed.error) };
+  if (parsed.ms <= now) return { reply: okJson({ ok: false, error: "ends_at_past", detail: `ends_at(${new Date(parsed.ms).toISOString()})이 이미 지났습니다.` }) };
+  return { ms: parsed.ms };
+};
+const noRunBeforeEnd = (endAt: number) =>
+  okJson({ ok: false, error: "no_run_before_end", detail: `ends_at(${new Date(endAt).toISOString()}) 전에 실행될 시각이 없습니다 — cron_expr·timezone·ends_at 을 확인하세요.` });
+
+const ENDS_AT_DESCRIBE =
+  "cron 전용 — 기간이 정해진 반복의 종료(이 시각부터는 실행하지 않음). 날짜만(YYYY-MM-DD)이면 그날 포함(예약 시간대의 다음 날 00:00), " +
+  "오프셋 없는 날짜·시각은 예약 timezone 기준, 오프셋 있는 ISO 시각은 그 순간. 끝난 예약은 지워지지 않고 꺼진 채 남는다(ended:true).";
+
 const addScheduleTool = (turnSession: TurnSession) => tool(
   "add_schedule",
   "새 schedule·타이머 등록. trigger_type 'cron' (default — cron 표현식 5/6 필드 또는 @daily/@hourly 매크로) · 'reboot' (데몬 부팅 때마다 발화, cron_expr 무시) · " +
     "**'once' = 한 번 울리는 타이머**(«10분 뒤 확인해 줘», «3시에 알려 줘») — `in_minutes`(1 이상) 또는 `run_at`(ISO 시각, 지금부터 1분 이상 뒤). 울리면 지워진다. " +
     "간격 반복 종류는 없다 — «5분마다 확인하다 끝나면 알려 줘» 는 once 타이머를 걸고, 울린 턴에서 아직이면 다음 once 를 다시 건다. 끝없이 도는 반복은 cron. " +
+    "기간이 정해진 반복(«12/18까지 매일» 등)은 cron 에 `ends_at` 을 준다 — 프롬프트에 «~ 후 삭제» 를 적지 않는다. " +
     "★스케줄·타이머는 **이 대화에서 처리된다**(울리면 이 대화에 차례가 들어와 맥락을 알고 판단한다). 사람의 대화가 아닌 자리에서 등록하면 전용 세션에서 돈다. " +
     "timezone (IANA, 기본 Asia/Seoul), prompt (발화 때 사용자 메시지처럼 들어갈 prompt — ★스케줄러가 이 turn 의 *답* 을 dest_channel 로 자동 전달한다. 그러니 사용자가 '이런 알림 보내줘 <문구>' 처럼 고정 문구 통지를 요청하면 prompt 를 정확히 이 틀로 써라: `다음 문구로만 짧게 정확히 답하라: '<문구>'`. 이러면 turn 이 그 문구만 답하고 스케줄러가 전달한다. '<채널>로 보내라' 같은 *능동 발송* 지시로 쓰지 마라 — 그러면 비서가 외부발송 확인 게이트에 걸려 확인 질문을 하거나 매니저로 우회하고, '전송 완료' 같은 완료 보고까지 함께 전달돼 알림이 지저분해진다), dest_channel (telegram/cli/http-bridge 등), dest_target (채널별 — telegram chatId 등).",
   {
@@ -95,7 +150,8 @@ const addScheduleTool = (turnSession: TurnSession) => tool(
     trigger_type: z.enum(["cron", "reboot", "once"]).optional(),
     cron_expr: z.string().max(120).optional(),
     in_minutes: z.number().int().min(1).max(TIMER_MAX_MS / 60000).optional().describe("once 전용 — 지금부터 몇 분 뒤(1 이상)."),
-    run_at: z.string().max(64).optional().describe("once 전용 — 울릴 시각(ISO 8601, 시간대 포함 권장). 지금부터 1분 이상 뒤."),
+    run_at: z.string().max(64).optional().describe("once 전용 — 울릴 시각(ISO 8601). 오프셋이 없으면 timezone 기준, 날짜만은 거절. 지금부터 1분 이상 뒤."),
+    ends_at: z.string().max(64).optional().describe(ENDS_AT_DESCRIBE),
     timezone: z.string().min(1).max(64).optional(),
     prompt: z.string().min(1).max(4096),
     dest_channel: z.string().min(1).max(64),
@@ -121,25 +177,16 @@ const addScheduleTool = (turnSession: TurnSession) => tool(
     //  `z.string().max(64)` 뿐이라 한 글자만 틀려도 영구 무발신이 됐고, 그마저
     //  `ok` 로 기록돼(발송 실패가 성공으로 보고됐다) 자가 점검도 못 잡았다.
     //  이름을 하드코딩하지 않고 **레지스트리에서 뽑아** 비교한다(드리프트 0).
-    const known = listOutboundChannels();
-    if (known.length > 0 && !known.includes(args.dest_channel)) {
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text:
-              `🔴 발송 채널 "${args.dest_channel}" 은 지금 등록돼 있지 않습니다 — ` +
-              `등록하면 알림이 **아무 데도 안 갑니다**.\n` +
-              `사용 가능: ${known.join(", ")}`,
-          },
-        ],
-        isError: true,
-      };
+    const badChannel = rejectUnknownChannel(args.dest_channel);
+    if (badChannel !== null) return badChannel;
+    if (args.ends_at !== undefined && triggerType !== "cron") {
+      return okJson({ ok: false, error: "ends_at_not_allowed", detail: "ends_at 은 반복 예약(cron)에만 줄 수 있습니다." });
     }
 
     let nextRunIso: string | null;
     let cronExpr: string;
     let runAt: number | null = null;
+    let endAt: number | null = null;
     const origin = turnSession();
     if (origin !== null && args.keep_runs !== undefined && args.keep_runs !== null) {
       return okJson({ ok: false, error: "keep_runs_with_origin", detail: "이 스케줄은 이 대화에서 처리됩니다 — 대화를 스케줄이 잘라 낼 수 없어 keep_runs 를 줄 수 없습니다(생략하세요)." });
@@ -150,9 +197,12 @@ const addScheduleTool = (turnSession: TurnSession) => tool(
       const now = Date.now();
       if (args.in_minutes !== undefined) runAt = now + args.in_minutes * 60000;
       else if (args.run_at !== undefined) {
-        const t = Date.parse(args.run_at);
-        if (!Number.isFinite(t)) return okJson({ ok: false, error: "invalid_run_at", detail: `run_at 을 시각으로 읽지 못했습니다: ${args.run_at}` });
-        runAt = t;
+        // ★오프셋 없는 시각은 **예약 시간대**로 읽는다(2026-12-21 P2) — 종전 `Date.parse` 는 데몬 호스트 시간, 날짜만은 UTC 자정이었다.
+        //  ISO 8601 만 받는다(도구 계약·`ends_at` 과 같은 규칙). `Date.parse` 폴백은 두지 않는다 — 엔진 해석은 2027-02-30 을 3/2 로 넘기고
+        //  오프셋 없는 비ISO 형식을 호스트 시간으로 읽어, 어떤 폴백도 위 두 규칙을 다시 우회한다(R1).
+        const parsed = parseScheduleTime(args.run_at, tz, "reject");
+        if (!parsed.ok) return timeInputError("run_at", args.run_at, parsed.error);
+        runAt = parsed.ms;
       } else return okJson({ ok: false, error: "missing_when", detail: "once 는 in_minutes 또는 run_at 이 필요합니다." });
       if (runAt - now < TIMER_MIN_MS) return okJson({ ok: false, error: "too_soon", detail: "타이머는 지금부터 1분 이상 뒤여야 합니다." });
       if (runAt - now > TIMER_MAX_MS) return okJson({ ok: false, error: "too_far", detail: "1년보다 먼 일은 cron 스케줄로 만드세요." });
@@ -183,6 +233,15 @@ const addScheduleTool = (turnSession: TurnSession) => tool(
       }
       cronExpr = exprArg;
       nextRunIso = validation.nextRun;
+      if (args.ends_at !== undefined) {
+        const now = Date.now();
+        const end = resolveEndsAt(args.ends_at, tz, now);
+        if ("reply" in end) return end.reply;
+        const next = scheduleTiming({ triggerType: "cron", cronExpr, timezone: tz, enabled: true, endAt: end.ms }, now).nextRun;
+        if (next === null) return noRunBeforeEnd(end.ms);
+        endAt = end.ms;
+        nextRunIso = isoOrNull(next);
+      }
     }
 
     const row = addSchedule({
@@ -197,6 +256,7 @@ const addScheduleTool = (turnSession: TurnSession) => tool(
       runAt,
       originThreadKey: origin,
       reportDefault: args.report_default,
+      endAt,
     });
     console.log(`[scheduler:${row.id}] '${row.label}' 등록 — ${triggerType}${runAt !== null ? ` ${new Date(runAt).toISOString()}` : ""} · 처리: ${origin ?? `전용 세션 scheduler:${row.id}`} · 결과 → ${row.destChannel}:${row.destTarget ?? "-"}`);
     // plugin lifecycle 에 추가 알림 — cron/reboot/once 분기는 plugin index.ts 에서.
@@ -212,6 +272,8 @@ const addScheduleTool = (turnSession: TurnSession) => tool(
       trigger_type: triggerType,
       next_run: nextRunIso,
       runs_in: origin !== null ? "this_conversation" : "own_session",
+      ends_at: isoOrNull(row.endAt),
+      ended: false,
     });
   },
 );
@@ -229,17 +291,15 @@ const PROMPT_PREVIEW_CHARS = 80;
 const LAST_ERROR_CHARS = 200;
 const clip = (s: string, n: number): string => (s.length <= n ? s : `${s.slice(0, n)}…`);
 
-const nextRunOf = (r: ScheduleRow): string | null => {
+const nextRunOf = (r: ScheduleRow, timing: ReturnType<typeof scheduleTiming>): string | null => {
   if (r.triggerType === "once" && r.runAt !== null) return new Date(r.runAt).toISOString();
-  if (r.enabled && r.triggerType === "cron") {
-    const v = validateCronExpr(r.cronExpr, r.timezone);
-    if (v.ok) return v.nextRun;
-  }
+  // 꺼진 cron 은 null(종전 표시 정책) — 계산은 표시 세 자리와 같은 `scheduleTiming`(끝 이후면 null).
+  if (r.enabled && r.triggerType === "cron") return isoOrNull(timing.nextRun);
   return null;
 };
 
-/** 한 건 상세 — 저장값 그대로(원문 포함). `id` 조회의 행 모양(종전 그대로). */
-const fullRow = (r: ScheduleRow) => ({
+/** 한 건 상세 — 저장값 그대로(원문 포함). `id` 조회의 행 모양(종전 그대로 + `ends_at`·`ended` 가산). */
+const fullRow = (r: ScheduleRow, timing = scheduleTiming(r, Date.now())) => ({
   id: r.id,
   label: r.label,
   trigger_type: r.triggerType,
@@ -254,9 +314,11 @@ const fullRow = (r: ScheduleRow) => ({
   last_error: r.lastError,
   keep_runs: r.keepRuns,
   report_default: r.reportDefault,
-  next_run: nextRunOf(r),
+  next_run: nextRunOf(r, timing),
   kind: isTimer(r) ? "timer" : "schedule",
   runs_in: r.originThreadKey ?? `own_session scheduler:${r.id}`,
+  ends_at: isoOrNull(timing.endsAt),
+  ended: timing.ended,
 });
 
 /** 목록 행 — 원문 대신 길이와 한 줄 미리보기. 원문은 `id` 상세로. */
@@ -312,7 +374,7 @@ const listSchedulesTool = tool(
     "응답에 total(지금 조건에 맞는 전체 수)·returned, 더 있으면 next_after_id(→ 다음 호출의 after_id), 끝이면 complete:true. " +
     "«다른 예약이 없음» 을 확인해야 할 때만 complete:true 까지 이어 읽으세요(읽는 내내 있던 예약은 정확히 한 번 나온다 · 도중에 바뀐 것은 반영 안 될 수 있다 — 페이지 사이 total 이 달라졌으면 다시 읽으세요). 특정 예약만 다루면 id 로 충분합니다. " +
     "only_enabled=true 면 활성만. id 와 only_enabled=true 를 함께 주면 둘 다 만족해야 한다(꺼진 건이면 items 가 빈 배열). 없는 id 면 ok:false, error:'not_found'. " +
-    "각 row 에 trigger_type ('cron'|'reboot'|'once') + next_run (ISO 또는 null) + kind ('schedule'|'timer') + runs_in 포함. reboot row 는 next_run=null (다음 daemon.boot 까지 대기 의미). once 타이머는 울리면 목록에서 사라진다.",
+    "각 row 에 trigger_type ('cron'|'reboot'|'once') + next_run (ISO 또는 null) + kind ('schedule'|'timer') + runs_in 포함. reboot row 는 next_run=null (다음 daemon.boot 까지 대기 의미). once 타이머는 울리면 목록에서 사라진다. cron 의 ends_at(종료 시각 ISO 또는 null)·ended(끝나서 꺼짐 — 지워지지 않고 남는다)도 싣는다.",
   {
     only_enabled: z.boolean().optional(),
     id: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional().describe("한 건만 볼 때의 schedule id."),
@@ -323,7 +385,7 @@ const listSchedulesTool = tool(
       const row = getSchedule(args.id);
       if (row === undefined) return okJson({ ok: false, error: "not_found", detail: `no schedule id=${args.id}` });
       const rows = args.only_enabled === true && !row.enabled ? [] : [row];
-      return okJson({ ok: true, items: rows.map(fullRow) });
+      return okJson({ ok: true, items: rows.map((r) => fullRow(r)) });
     }
     return okJson(scheduleListPage(listSchedules({ onlyEnabled: args.only_enabled === true }), args.after_id ?? 0, TOOL_OUTPUT_ENTRY_CAP));
   },
@@ -331,7 +393,7 @@ const listSchedulesTool = tool(
 
 const updateScheduleTool = (turnSession: TurnSession) => tool(
   "update_schedule",
-  "기존 schedule 수정 (부분 패치 — 준 필드만 바뀜). id 로 대상 지정. move_here=true: 이 스케줄을 **이 대화에서 처리**하도록 옮긴다(«스케줄을 이 대화로 옮겨 줘» — 기준은 이 수정을 부른 대화. 옮기면 keep_runs 는 지워진다). once 타이머의 시각·종류는 바꾸지 않는다(지우고 새로 건다). 바꿀 수 있는 것: label, trigger_type ('cron'|'reboot'), cron_expr, timezone, prompt, dest_channel, dest_target, enabled (true=활성/false=비활성 — 더 이상 필요하지 않은 타이머·스케줄은 delete_schedule 로 삭제하세요. 나중에 다시 사용할 예정이라 잠시 멈출 때만 enabled=false 를 사용하세요. 정상 완료된 일회성 타이머는 자동 삭제됩니다. 삭제 승인 규칙은 그대로 따릅니다), keep_runs (이력 정책, null 로 되돌리면 계속 이어감). cron_expr 이 바뀌거나 trigger_type 이 'cron' 인데 기존 cron_expr 이 비어있으면 유효성 검사 후 next_run 을 재계산해 응답. trigger_type='reboot' 로 전환하면 cron_expr 은 무시·초기화(다음 daemon.boot 발화). trigger_type='cron' 으로 전환하는데 저장된 cron_expr 이 없으면 cron_expr 을 반드시 함께 줘야 함. prompt 를 바꿀 때는 add_schedule 과 동일한 고정문구 규칙(`다음 문구로만 짧게 정확히 답하라: '<문구>'`)을 따른다. 존재하지 않는 id 면 ok:false, error:'not_found'.",
+  "기존 schedule 수정 (부분 패치 — 준 필드만 바뀜). id 로 대상 지정. move_here=true: 이 스케줄을 **이 대화에서 처리**하도록 옮긴다(«스케줄을 이 대화로 옮겨 줘» — 기준은 이 수정을 부른 대화. 옮기면 keep_runs 는 지워진다). once 타이머의 시각·종류는 바꾸지 않는다(지우고 새로 건다). 바꿀 수 있는 것: label, trigger_type ('cron'|'reboot'), cron_expr, timezone, prompt, dest_channel, dest_target, enabled (true=활성/false=비활성 — 더 이상 필요하지 않은 타이머·스케줄은 delete_schedule 로 삭제하세요. 나중에 다시 사용할 예정이라 잠시 멈출 때만 enabled=false 를 사용하세요. 정상 완료된 일회성 타이머는 자동 삭제됩니다. 삭제 승인 규칙은 그대로 따릅니다), keep_runs (이력 정책, null 로 되돌리면 계속 이어감). cron_expr 이 바뀌거나 trigger_type 이 'cron' 인데 기존 cron_expr 이 비어있으면 유효성 검사 후 next_run 을 재계산해 응답. trigger_type='reboot' 로 전환하면 cron_expr 은 무시·초기화(다음 daemon.boot 발화). trigger_type='cron' 으로 전환하는데 저장된 cron_expr 이 없으면 cron_expr 을 반드시 함께 줘야 함. prompt 를 바꿀 때는 add_schedule 과 동일한 고정문구 규칙(`다음 문구로만 짧게 정확히 답하라: '<문구>'`)을 따른다. ends_at (cron 전용 종료, null = 해제 — 끝난 예약은 같은 호출에서 ends_at 을 미래로 바꾸거나 지워야 켤 수 있다. cron→reboot 전환은 ends_at:null 을 함께). 존재하지 않는 id 면 ok:false, error:'not_found'.",
   {
     id: z.number().int().min(1),
     move_here: z.boolean().optional(),
@@ -343,6 +405,7 @@ const updateScheduleTool = (turnSession: TurnSession) => tool(
     dest_channel: z.string().min(1).max(64).optional(),
     dest_target: z.string().max(256).optional(),
     enabled: z.boolean().optional(),
+    ends_at: z.string().max(64).nullable().optional().describe(`${ENDS_AT_DESCRIBE} null = 종료 해제.`),
     report_default: z.enum(["deliver", "omit"]).optional().describe("보고 정책 — 생략 또는 deliver는 기존처럼 결과를 전달합니다. omit는 사용자가 선택한 확인용 실행에서만, 정상 확인 후 새 소식이 없으면 메시지·대체 안내 없이 기록만 남길 수 있게 합니다. 요청한 알람·최종 결과를 임의로 omit로 바꾸지 마세요. 중요한 변화·오류·승인/결정 요청은 report_to_user 또는 prompt_options로 전달합니다. 실행·사용량·이력·타이머 정산은 생략하지 않습니다."),
     keep_runs: z
       .number()
@@ -371,8 +434,38 @@ const updateScheduleTool = (turnSession: TurnSession) => tool(
     if (existing.triggerType === "once" && (args.trigger_type !== undefined || args.cron_expr !== undefined)) {
       return okJson({ ok: false, error: "timer_fixed", detail: "타이머의 시각·종류는 바꿀 수 없습니다 — delete_schedule 뒤 add_schedule 로 다시 거세요." });
     }
-    if (existing.triggerType === "once" && args.enabled === true && (existing.runAt ?? 0) <= Date.now()) {
-      return okJson({ ok: false, error: "timer_past", detail: "시각이 이미 지난 타이머는 켤 수 없습니다 — delete_schedule 뒤 add_schedule 로 새로 거세요." });
+    // 최종 상태(패치 합성)의 종료 시각 — 저장값은 절대 시각이라 timezone 만 바꿔도 끝 순간은 그대로다.
+    const effectiveTrigger = args.trigger_type ?? existing.triggerType;
+    const effectiveTz = args.timezone ?? existing.timezone;
+    const now = Date.now();
+    let effectiveEndAt = existing.endAt;
+    if (args.ends_at !== undefined && args.ends_at !== null) {
+      const end = resolveEndsAt(args.ends_at, effectiveTz, now);
+      if ("reply" in end) return end.reply;
+      effectiveEndAt = end.ms;
+    } else if (args.ends_at === null) effectiveEndAt = null;
+    if (effectiveEndAt !== null && effectiveTrigger !== "cron") {
+      return okJson({
+        ok: false,
+        error: "ends_at_not_allowed",
+        detail: effectiveTrigger === "reboot" && existing.triggerType === "cron"
+          ? "종료 시각이 있는 예약을 reboot 으로 바꾸려면 같은 호출에 ends_at: null 을 함께 주세요."
+          : "ends_at 은 반복 예약(cron)에만 줄 수 있습니다.",
+      });
+    }
+    // 켜기 판단은 한 함수 — 지난 타이머·끝난 반복 예약은 켜지 않는다(같은 호출에서 끝을 미래로 바꾸거나 지우면 켤 수 있다).
+    if (args.enabled === true) {
+      const block = enableBlock({ triggerType: effectiveTrigger, runAt: existing.runAt, endAt: effectiveEndAt }, now);
+      if (block === "timer_past") {
+        return okJson({ ok: false, error: "timer_past", detail: "시각이 이미 지난 타이머는 켤 수 없습니다 — delete_schedule 뒤 add_schedule 로 새로 거세요." });
+      }
+      if (block === "ended") {
+        return okJson({ ok: false, error: "ended", detail: "종료 시각이 지난 예약은 켤 수 없습니다 — 같은 호출에서 ends_at 을 미래로 바꾸거나 null 로 지우세요." });
+      }
+    }
+    if (args.dest_channel !== undefined) {
+      const badChannel = rejectUnknownChannel(args.dest_channel);
+      if (badChannel !== null) return badChannel;
     }
     let origin = existing.originThreadKey;
     if (args.move_here === true) {
@@ -383,9 +476,7 @@ const updateScheduleTool = (turnSession: TurnSession) => tool(
     if (origin !== null && args.keep_runs !== undefined && args.keep_runs !== null) {
       return okJson({ ok: false, error: "keep_runs_with_origin", detail: "대화에서 처리되는 스케줄엔 keep_runs 를 줄 수 없습니다." });
     }
-    // 유효한 최종 상태 기준으로 cron 검증 — 패치 후 실제 저장될 값을 미리 합성.
-    const effectiveTrigger = args.trigger_type ?? existing.triggerType;
-    const effectiveTz = args.timezone ?? existing.timezone;
+    // 유효한 최종 상태 기준으로 cron 검증 — 패치 후 실제 저장될 값을 미리 합성(effectiveTrigger·effectiveTz 는 위에서).
 
     const patch: Parameters<typeof updateSchedule>[1] = {};
     if (args.report_default !== undefined) patch.reportDefault = args.report_default;
@@ -398,6 +489,7 @@ const updateScheduleTool = (turnSession: TurnSession) => tool(
     if (args.keep_runs !== undefined) patch.keepRuns = args.keep_runs;
     if (args.trigger_type !== undefined) patch.triggerType = args.trigger_type;
     if (args.move_here === true) { patch.originThreadKey = origin; patch.keepRuns = null; }
+    if (args.ends_at !== undefined) patch.endAt = effectiveEndAt;
 
     let nextRunIso: string | null;
     if (effectiveTrigger === "once") {
@@ -428,10 +520,30 @@ const updateScheduleTool = (turnSession: TurnSession) => tool(
         });
       }
       if (args.cron_expr !== undefined) patch.cronExpr = args.cron_expr;
-      nextRunIso = validation.nextRun;
+      // 끝 있는 행의 다음 실행은 `scheduleTiming`(끝 이후면 null). 끄는 호출에도 계산한다(종전 표시 정책).
+      const timing = scheduleTiming({ triggerType: "cron", cronExpr: effectiveExpr, timezone: effectiveTz, enabled: true, endAt: effectiveEndAt }, now);
+      nextRunIso = effectiveEndAt === null ? validation.nextRun : isoOrNull(timing.nextRun);
+      // «끝 전에 실행이 한 번 이상 있는가» 는 **실행 계획을 바꾸는 호출**에서만 본다 — 지시·라벨·목적지·끄기는 마지막 실행 뒤·끝난 행에도 허용(설계 §4.1).
+      const plansChange = args.ends_at !== undefined || args.cron_expr !== undefined || args.timezone !== undefined || args.trigger_type !== undefined;
+      if (plansChange && effectiveEndAt !== null && timing.nextRun === null) {
+        return noRunBeforeEnd(effectiveEndAt);
+      }
     }
 
-    const updated = updateSchedule(args.id, patch);
+    // `move_here` — 한도 자동 재개 타이머면 그 재개 상태도 같은 트랜잭션으로 이 대화로(코어가 판정 · 일반 스케줄은 행만). 이 대화에 살아 있는
+    //  재개 타이머가 따로 있으면 옮기지 않는다(한 대화에 재개 타이머 하나 — 합치면 사용자가 아는 타이머 하나가 말없이 사라진다).
+    let updated: ReturnType<typeof updateSchedule>;
+    if (args.move_here === true && origin !== null) {
+      const r = moveLimitResumeWith(args.id, origin, () => updateSchedule(args.id, patch));
+      if ("conflict" in r) {
+        return okJson({
+          ok: false,
+          error: "limit_resume_conflict",
+          detail: `이 대화에는 이미 한도 자동 재개 타이머 #${r.conflict} 가 있어 옮기지 않았습니다(한 대화에 재개 타이머는 하나). 두 재개는 각자 자리에서 그대로 돕니다.`,
+        });
+      }
+      updated = r.moved;
+    } else updated = updateSchedule(args.id, patch);
     if (updated === undefined) {
       return okJson({ ok: false, error: "not_found" });
     }
@@ -448,6 +560,8 @@ const updateScheduleTool = (turnSession: TurnSession) => tool(
       trigger_type: updated.triggerType,
       enabled: updated.enabled,
       next_run: nextRunIso,
+      ends_at: isoOrNull(updated.endAt),
+      ended: scheduleTiming(updated, Date.now()).ended,
     });
   },
 );
@@ -519,13 +633,14 @@ const runScheduleTool = tool(
           : "꺼진 스케줄입니다 — update_schedule 로 켠 뒤 다시 부르세요.",
       });
     }
-    let outcome: "started" | "busy" | "unavailable" = "unavailable";
+    let outcome: "started" | "busy" | "ended" | "unavailable" = "unavailable";
     try {
       outcome = lifecycle.onScheduleRunNow?.(row) ?? "unavailable";
     } catch (e) {
       console.error("scheduler: onScheduleRunNow hook threw", e);
       return okJson({ ok: false, error: e instanceof Error ? e.message : String(e) });
     }
+    if (outcome === "ended") return okJson({ ok: false, error: "ended", note: "종료 시각이 지났습니다 — update_schedule 로 ends_at 을 바꾸거나 지운 뒤 다시 부르세요." });
     if (outcome === "busy") return okJson({ ok: false, error: "already_running", note: "이 스케줄이 지금 실행 중입니다 — 끝난 뒤 다시 부르세요." });
     if (outcome === "unavailable") return okJson({ ok: false, error: "runner_unavailable" });
     return okJson({

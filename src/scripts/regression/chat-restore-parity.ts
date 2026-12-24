@@ -174,7 +174,7 @@ export const check: RegressionCheck = {
     out.push(assert("B 전역만 단계별 1회, 원문 보관 오안내 없음", !lines().length && alerts.length === parts.length &&
       parts.every((word,i)=>alerts[i]?.includes(word) && alerts[i]?.includes("Origin A") && !alerts[i]?.includes("기록에 남아")), alerts));
     emit({ type: "scheduler.error", ts: Date.now(), payload: { scheduleId: 99, label: "solo", phase: "dispatch_retry" } });
-    out.push(assert("독립 실행은 전역만", !lines().length && notices()[6]?.includes("#99") && notices()[6]?.includes("solo"), notices()));
+    out.push(assert("독립 실행은 전역만", !lines().length && notices()[6]?.includes("#99 'solo'") && alerts.every((a) => a.split(`#${sched.id}`).length === 2 && a.includes(`#${sched.id} '`)), notices()));
     emit({ type: "scheduler.recovered", ts: Date.now(), payload: { scheduleId: 98, label: "recovered" } });
     await clock.advance(14_999);
     out.push(assert("만료 직전 타 대화·독립 실패·복구 카드 유지", notices().length === 8, notices()));

@@ -256,6 +256,108 @@ export const check: RegressionCheck = {
       }
     }
 
+    // ⑤ 부작용 뒤 실패한 턴은 **다음 요청의 이력**에 남는다(2026-12-22) — 안 남으면 «이어서 해줘» 를 받은 모델이
+    //  이미 시작된 도구를 모른 채 다시 실행한다. 그 밖의 실패·취소·내부 호출은 종전대로 아무것도 안 남긴다.
+    {
+      const { runRegionA, __setAdapterForTest } = await import("../../core/llm-runtime/index.js");
+      const { initStore, getSession, saveSession } = await import("../../store/sessions.js");
+      const { loadThreadHistory, CODEX_TURN_HISTORY_CHAR_CAP } = await import("../../store/memory.js");
+      const { withFailureNotice, withPartialReport } = await import("../../core/llm-runtime/partial-failure.js");
+      const { UserCancelledError } = await import("../../core/steering.js");
+      initStore();
+      const CH = "dashboard";
+      const rnd = Math.random().toString(36).slice(2, 8);
+      const overCap = "가".repeat(CODEX_TURN_HISTORY_CHAR_CAP + 1);
+      type Kind = "effect" | "effect-long-partial" | "effect-long-cause" | "ongoing" | "effect-other-reason" | "reason-only" | "before" | "internal" | "cancel" | "fallback-ok";
+      const turn = async (kind: Kind) => {
+        const threadKey = `regr:failed-turn:${kind}:${rnd}`;
+        const ac = new AbortController();
+        const boom = new Error(kind === "effect-long-cause" ? `연결이 끊겼다 ${overCap}` : "연결이 끊겼다");
+        if (kind === "effect-long-partial") withPartialReport(boom, `부분 답변 ${overCap}`);
+        if (kind === "effect-long-cause") withFailureNotice(boom, `실패 안내 ${overCap}`);
+        if (kind === "ongoing") {
+          saveSession({ channel: CH, threadKey, claudeSessionId: "live-sid", model: "live-model", systemPromptHash: "live-hash" });
+        }
+        const restore = __setAdapterForTest(async (_a, i) => {
+          if (kind === "fallback-ok" && i.model === "regr-second") return { text: "둘째 성공", sessionId: `regr-ok-${rnd}` };
+          if (kind !== "before" && kind !== "fallback-ok" && kind !== "reason-only") markToolDispatch(i.replay, "send_file", false);
+          if ((kind === "effect-other-reason" || kind === "reason-only") && i.replay !== undefined) i.replay.blockedReason = "다른 차단 사유";
+          if (kind === "cancel") ac.abort(new UserCancelledError());
+          throw boom;
+        });
+        let thrown: unknown;
+        try {
+          await runRegionA(
+            {
+              text: "원래 요청", threadKey, channel: "cli", sessionChannel: CH, abortSignal: ac.signal,
+              ...(kind === "internal" ? { internal: true } : {}),
+            } as never,
+            { chain: [[{ adapter: "claude" as const, model: "regr-first" }, { adapter: "claude" as const, model: "regr-second" }]] } as never,
+          );
+        } catch (e) {
+          thrown = e;
+        } finally {
+          restore();
+        }
+        return { rows: loadThreadHistory(CH, threadKey), same: thrown === boom, session: getSession(CH, threadKey) };
+      };
+      const recorded = (r: Awaited<ReturnType<typeof turn>>): boolean =>
+        r.same && r.rows.length === 2 && r.rows[0]?.role === "user" && r.rows[0].content === "원래 요청" &&
+        r.rows[1]?.role === "assistant" && r.rows[1].content.includes("연결이 끊겼다") &&
+        r.rows[1].content.split("'send_file' had already started running").length === 2;
+
+      const effect = await turn("effect");
+      const ongoing = await turn("ongoing");
+      const otherReason = await turn("effect-other-reason");
+      out.push(
+        assert(
+          "★★부작용 뒤 실패한 턴 — 원 요청과 «그 도구가 이미 시작됐다» 가 이력에 한 번 남고, 던진 오류는 그 객체 그대로다",
+          recorded(effect) && recorded(otherReason) && otherReason.rows[1]!.content.includes("다른 차단 사유"),
+          { effect: effect.rows, otherReason: otherReason.rows, same: effect.same },
+        ),
+        assert(
+          "★첫 턴이 실패한 대화에도 세션 행이 있다(Claude 는 행이 있어야 이력을 싣는다) · resume 대상은 아니다",
+          effect.session !== undefined && effect.session.systemPromptHash === null,
+          effect.session ?? "(행 없음)",
+        ),
+        assert(
+          "★이어 오던 대화의 resume sid·해시·모델은 그대로다",
+          recorded(ongoing) && ongoing.session?.claudeSessionId === "live-sid" &&
+            ongoing.session.systemPromptHash === "live-hash" && ongoing.session.model === "live-model",
+          { rows: ongoing.rows, session: ongoing.session ?? "(행 없음)" },
+        ),
+      );
+      // 이력 읽기(`loadThreadHistory(채널, 대화)` — Claude 어댑터의 `loadClaudeReplayHistory` 와 같은 인자)는 최신부터 세다 글자 상한을
+      //  넘는 행에서 멈춘다. 실패 행이 길면 그 행과 원 요청이 함께 사라진다.
+      const longPartial = await turn("effect-long-partial");
+      const longCause = await turn("effect-long-cause");
+      const brief = (r: Awaited<ReturnType<typeof turn>>) => r.rows.map((x) => ({ role: x.role, chars: x.content.length, head: x.content.slice(0, 60) }));
+      out.push(
+        assert(
+          "★★부분 답변이 이력 상한보다 길어도 원 요청과 «그 도구가 이미 시작됐다» 가 남고, 부분 답변 전문은 이력에 없다",
+          recorded(longPartial) && !longPartial.rows[1]!.content.includes("부분 답변"),
+          brief(longPartial),
+        ),
+        assert(
+          "★오류 원인·안내가 이력 상한보다 길어도 원 요청과 도구 시작 문장이 남는다",
+          recorded(longCause) && longCause.rows[1]!.content.includes("실패 안내"),
+          brief(longCause),
+        ),
+      );
+      for (const kind of ["before", "reason-only", "internal", "cancel"] as const) {
+        const r = await turn(kind);
+        out.push(assert(`추가 기록 0 — ${kind}`, r.rows.length === 0 && r.session === undefined, { rows: r.rows, session: r.session ?? null }));
+      }
+      const ok = await turn("fallback-ok");
+      out.push(
+        assert(
+          "폴백으로 성공한 턴은 종전대로 한 턴만 남는다",
+          ok.rows.length === 2 && ok.rows[0]?.content === "원래 요청" && ok.rows[1]?.content === "둘째 성공",
+          ok.rows,
+        ),
+      );
+    }
+
     return out;
   },
 };

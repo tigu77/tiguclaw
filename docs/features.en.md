@@ -8,7 +8,7 @@ Everything else lives here. Nothing was dropped.
 ## What it does
 
 - **Claude Code's tools, as they are** — read/write/edit files, run shell, web search, skills, sub-agents, hooks, slash commands, persistent memory.
-- **Many LLMs, one assistant** — `anthropic`, `openai`, `codex` (ChatGPT), and `google` (Gemini) ship built in, and **any OpenAI-compatible endpoint** (a local server like Ollama, OpenRouter, Groq, vLLM, your own) drops in with a few lines of config. Mix them with a single `provider:model` line. Switch freely and the abilities come along — shell, search, files, delegation all run on **the same tools whatever the model is**, so swapping models doesn't change the answer you get.
+- **Many LLMs, one assistant** — `anthropic`, `openai`, `codex` (ChatGPT), and `google` (Gemini) ship built in, and **any OpenAI-compatible endpoint** (a local server like Ollama, OpenRouter, Groq, vLLM, your own) drops in with a few lines of config. Gemini on a Google Antigravity subscription also works, [connected from the dashboard](setup.en.md#gemini-google-antigravity-subscription). Mix them with a single `provider:model` line. Switch freely and the abilities come along — shell, search, files, delegation all run on **the same tools whatever the model is**, so swapping models doesn't change the answer you get.
 - **Always on** — runs as a background service and restarts itself if it ever dies.
 - **Updates itself on request** — just ask it to update (or send `/update`). It pulls the latest, restarts, and pings you when it's back — no manual `git pull`. Your memory and sessions carry over, and if the new code won't install or build, it tries to roll back to the previous version — if the rollback doesn't complete, it tells you which step failed and how to recover. When there's something to pull, the **dashboard tells you** in the top right, so you never have to go looking — click it and the page refreshes itself once the daemon is back.
 - **Asks with buttons, not just text** — when it needs you to choose, it offers tappable options (Telegram and dashboard buttons, numbered in the CLI) — the same on every channel.
@@ -41,6 +41,7 @@ Where it diverges from similar tools.
 
 - **Works on a phone.** The dashboard has its own mobile layout rather than a shrunken desktop one — drawer navigation, master-detail panels, a chat input built for a phone keyboard. Check a long-running job or kick off a task from the couch, then finish it at your desk in the same conversation.
 - **Branch a conversation.** «Branch this conversation» on a session tab (or `/fork` on Telegram) starts a new conversation that inherits everything so far; «Branch up to here» on an assistant reply inherits everything up to that reply. The original stays untouched while you try another direction. When the branch settles something, «Send conclusion to …» (`/fork back` on Telegram) hands it back: the branch's assistant summarizes what was decided — including what its managers did — and sending again only carries what's new since the last time. Replies that are already in the summarized part of a long conversation can't be branched from yet.
+- **Click a file in the conversation to open it.** File links in replies and attachment cards open Markdown, text, PDFs, images, video, and audio in a new tab. Documents such as PowerPoint open in their default app when you're on the computer running tiguclaw, and download on any other device. Right-click or long-press for the file menu, which you can extend with skills. See [Opening files and the file menu](#opening-files-and-the-file-menu).
 - **Projects.** Point at a folder and say "register this as a project", or skip the folder entirely — "let's start a project for X" and it creates the working folder for you. Either way it writes the `PROJECT.md` (description, status) and registers it; an existing one is used as-is. After that, `#name` is enough to mean that project, and its own skills, sub-agents, and MCP tools come along. **Link** it to a conversation (`＋ Project` above the input, `/project` on Telegram, or just ask) and the whole conversation stays in that project's context without tags, with its commands one click away on the 📁 chip. Give a command a `run:` line and it becomes a button that runs right in that folder, without the assistant (deploy, build, test). The same menu can open the project's folder, and a command written once in your home or a plugin (`scope: projects`) shows up in every project's menu.
 - **Connect any MCP server, on the fly.** Ask it to add an MCP server and it wires up those external tools — globally or scoped to a single project — without touching the core. That covers servers that run on your machine and remote servers you reach by URL; for servers that need a browser sign-in (OAuth), sign in through the link the assistant gives you.
 - **Model tiers you actually control.** Name model profiles — `default`, `high`, `mid`, `low` — as cross-provider pools with automatic fallback. The main turn runs one tier while sub-agents and managers run another; edit them just by asking, or list them with `/models`.
@@ -87,6 +88,75 @@ Talk to it like a capable teammate — from Telegram, the CLI, or HTTP. A few ex
 **Reach it anywhere** — your phone (Telegram), your terminal (CLI), or your own apps (HTTP). Same assistant, same memory.
 
 > It has shell & file access to your machine, and **asks for your OK before anything destructive or irreversible** (see [`docs/security.en.md`](security.en.md)).
+
+## Opening files and the file menu
+
+This applies to file links and attachment cards in dashboard conversations.
+
+**Click a file to open it.**
+
+| File | On the computer running tiguclaw | On another device |
+|---|---|---|
+| Text, code, Markdown | New tab | New tab |
+| PDF, images, video, audio | New tab | New tab |
+| Documents such as PowerPoint or Excel | Default app | Download |
+| Archives, executables, unknown types | Download | Download |
+
+- Markdown shows formatted, and you can switch to the raw text. HTML and SVG are shown as text, never run. For text over 2MB, the new tab says why it can't be shown and offers a download button.
+- Only files inside a registered project folder or the `workspace` folder in your tiguclaw home (where the assistant works) open in the default app. Other documents, and documents you attached, download instead.
+- You count as being on the computer running tiguclaw when you connect through that computer's own address, such as `localhost`. If you go through a Tailscale name or a proxy, you're treated as another device even on the same computer. A remote connection through an SSH tunnel, on the other hand, can look like the same computer.
+
+**The menu depends on what you right-click.** On a phone, long-press file links and attachment cards, and tap ⋯ on a card for the message menu.
+
+| Where | Menu |
+|---|---|
+| Text in a card | Message menu |
+| File link or attachment card | File menu (⋯ on an attachment card opens it too) |
+| Web link | Your browser's own menu |
+
+The built-in file menu items are Preview (text files, in a dashboard window), Open, Show in Finder (Show in File Explorer on Windows), Download, and Copy path. You only see the ones that suit that file and device. For a file link in a reply, Open uses the default app on the computer running tiguclaw and a new tab on other devices. Executables, and files outside your registered projects and the `workspace` folder, aren't opened in an app; you'll see the reason instead. Show in Finder only shows where a file is and doesn't run it, so it works for files in other folders too. Neither works for secret files such as `.env`. An attachment card is the copy sent to the conversation, so Open always uses a new tab, and Show in Finder and Copy path aren't there.
+
+### Add your own item to the file menu
+
+**Just ask the assistant.**
+
+- Add: "Add an item to the file menu that sums up Markdown files in three lines"
+- Change: "Show 'Three-line summary' in the file menu for txt files too"
+- Remove: "Take 'Three-line summary' off the file menu"
+
+**Or write it yourself.** Save this as `skills/quick-summary/SKILL.md` in your tiguclaw home (`~/.tiguclaw` by default), then refresh the dashboard.
+
+```markdown
+---
+name: quick-summary
+description: Sum up one file in three lines.
+context-menu:
+  - on: file
+    label: "Three-line summary"
+    icon: "📝"
+    ext: md, txt
+---
+Read the one file named in the message and reply in the conversation with a three-line summary.
+Do not change the file.
+```
+
+"📝 Three-line summary" now appears at the bottom of the file menu for `.md` and `.txt` files. Clicking it sends the conversation a message asking to run this skill on that file, and the assistant follows the skill's instructions.
+
+| Field | Meaning |
+|---|---|
+| `on` | Which menu it goes in. Use `file` for the file menu. Required. |
+| `label` | The name shown in the menu. Required. |
+| `icon` | One emoji shown before the name. |
+| `ext` | The extensions it appears for, separated by commas on one line. Leave it out to show the item for every file. |
+| `danger` | Set to `true` to ask for confirmation before it runs. |
+
+**If your item doesn't show up**, check these first.
+
+- Did you refresh the dashboard? Adding, changing, and removing items all take effect after a refresh.
+- Is `ext` on one line, like `ext: md, txt`? An empty value or a multi-line list drops the item.
+- Is the skill under `skills/` in your home? Menu items in project-only skills aren't read.
+
+You can't remove or change the built-in items this way.
 
 ## How it's built
 

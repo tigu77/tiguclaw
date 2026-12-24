@@ -159,18 +159,21 @@ export const check: RegressionCheck = {
         !/localhost:\$\{port\}\/health/.test(doctor) && !/process\.env\.(HTTP_BRIDGE_PORT|DASHBOARD_PORT)/.test(doctor),
       // install.sh — onboard 가 돌다 멈췄으면 «설정만 남았다» 가 아니라 «고치고 다시»(레드팀 B F3)
       installSaysStopped: /RAN_ONBOARD=1/.test(readSourceSync("install.sh")) && /Setup stopped before finishing/.test(readSourceSync("install.sh")),
+      // install.sh 가 부른 onboard 의 재시도 안내는 직접 npm 이 아니라 같은 설치 명령이다(2026-12-22 — 직접 실행은 설치기의 중복 방지를 비껴간다)
+      installerRetryIsSameCommand: /^TIGUCLAW_FROM_INSTALLER=1; export TIGUCLAW_FROM_INSTALLER$/m.test(readSourceSync("install.sh")) &&
+        /process\.env\.TIGUCLAW_FROM_INSTALLER === "1" \? "run the same install command again" : `retry: \$\{localNpm\} run onboard`/.test(readSourceSync("src/cli.ts")),
       initSkipMentionsDashboard: /skip this to use the web dashboard/.test(init) && !/only use the CLI/.test(init),
     };
     // init 의 «다음 단계»(아스트라 «초보자 설치 검토» 3번) — onboard 가 부르면 자동 진행만 · 단독이면 provider·텔레그램·주소가 설정대로
     const viaOnboard = m.initNextSteps({ provider: "claude-sub", telegram: true, dashboardUrl: "http://127.0.0.1:18080", fromOnboard: true }).join("\n");
     const alone = (provider: string, telegram: boolean): string =>
       m.initNextSteps({ provider, telegram, dashboardUrl: "http://127.0.0.1:18080", fromOnboard: false }).join("\n");
-    const steps = { viaOnboard, sub: alone("claude-sub", false), codex: alone("codex", true), key: alone("anthropic", false) };
-    out.push(assert("④ init 다음 단계 — onboard 에서 불리면 수동 단계 없음 · 구독은 claude-auth · codex 는 codex-auth · API 키는 로그인 없음 · 텔레그램은 설정했을 때만 · 주소는 설정대로",
+    const steps = { viaOnboard, sub: alone("claude-sub", false), codex: alone("codex", true), key: alone("anthropic", false), later: alone("later", false) };
+    out.push(assert("④ init 다음 단계 — onboard 에서 불리면 수동 단계 없음 · 구독은 claude-auth · codex 는 codex-auth · API 키는 로그인 없음 · 나중에 연결은 플러그인 화면 · 텔레그램은 설정했을 때만 · 주소는 설정대로",
       !/daemon:install|doctor|Telegram/.test(viaOnboard) && /continues automatically/.test(viaOnboard) &&
         /claude-auth/.test(steps.sub) && !/codex-auth|skipping the OAuth/.test(steps.sub) && !/Telegram/.test(steps.sub) &&
         /codex-auth/.test(steps.codex) && /send your bot a message/.test(steps.codex) &&
-        /no sign-in step/.test(steps.key) && [steps.sub, steps.codex, steps.key].every((t) => t.includes("http://127.0.0.1:18080") && !t.includes("17010")),
+        /no sign-in step/.test(steps.key) && /under Plugins in the web dashboard/.test(steps.later) && !/no sign-in step|claude-auth|codex-auth/.test(steps.later) && [steps.sub, steps.codex, steps.key, steps.later].every((t) => t.includes("http://127.0.0.1:18080") && !t.includes("17010")),
       steps));
     const initWired = {
       initUsesSteps: /initNextSteps\(\{/.test(init) && /installedEnvLookup\(ENV_PATH, process\.cwd\(\)\)/.test(init) && /TIGUCLAW_FROM_ONBOARD === "1"/.test(init),

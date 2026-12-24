@@ -49,13 +49,16 @@ export interface AuthProvider {
    *  특정 인증 형태의 사용자가 조용히 빠진다(claude 구독 사용자에게 실제로 그랬다).
    *
    * 미구현(undefined)이면 호출자가 자기 기본 판정으로 강등한다 — 기존 provider 무회귀.
+   * 답이 `undefined` 면 **아직 모름**이다(로그인을 상대 프로그램이 갖고 있어 물어봐야 아는 provider) — 화면도 «모름» 으로 적는다.
    */
-  isAuthenticated?(): boolean;
+  isAuthenticated?(): boolean | undefined;
   /**
    * **인증하는 방법**(선언, 선택). 없으면 화면은 상태만 보여주고 버튼을 안 그린다 —
    * 모르는 것을 «여기서 됩니다» 라고 하지 않는다.
    */
   readonly login?: AuthLogin;
+  /** **여러 단계를 이어서 하는 연결**(설치·로그인·모델 등록 등, 선택). 있으면 화면은 `login` 대신 이것을 그린다. */
+  readonly setup?: AuthSetup;
   /**
    * **한도가 얼마나 남았나** — 옵셔널 (2026-09-07 정태님).
    *
@@ -121,6 +124,44 @@ export interface AuthLogin {
   finish?(pasted: string): Promise<{ ok: boolean; message: string }>;
 }
 
+/**
+ * **서버가 이어서 하는 연결** (2026-12-23, `docs/decisions/2026-12-23-gemini-connect-from-dashboard.md`).
+ *
+ * `AuthLogin.begin()` 은 계획을 한 번 돌려주고 끝나서 진행률·취소·시작 뒤의 실패·화면을 떠났다 돌아온 경우를 담지 못한다. 여기서는 일을
+ * provider 가 끝까지 하고, 화면은 `state()` 를 다시 읽어 그리기만 한다.
+ */
+export interface AuthSetup {
+  /** 지금 상태 — 부작용이 없다(네트워크·자식 프로세스 0). 문장은 부른 순간의 언어로 만든다. */
+  state(): AuthSetupState;
+  /** 시작하거나 도는 작업에 합류한다. `sameComputer` = 누른 화면이 데몬과 같은 컴퓨터에 있다(대시보드 서버가 판정한다) — 아니면 데몬 쪽 브라우저를 열지 않는다. */
+  start(o: { sameComputer: boolean }): void;
+  /** 사용자가 붙여넣은 코드. 로그·상태에 남기지 않는다. */
+  paste(text: string): void;
+  cancel(): void;
+  /** 이 설치의 연결만 푼다(상대 프로그램의 로그아웃·삭제가 아니다). 됐는지와 무엇을 했는지 한 문장을 돌려준다. */
+  disconnect(): { ok: boolean; message: string };
+}
+export interface AuthSetupState {
+  /** 모델 목록에 등록돼 있다 — 로그인이 살아 있다는 뜻은 아니다(그건 `isAuthenticated`). */
+  readonly connected: boolean;
+  readonly busy: boolean;
+  /** 버튼 이름들 — 없으면 그 버튼이 없다. */
+  readonly action?: string;
+  readonly disconnectAction?: string;
+  readonly message?: string;
+  readonly tone?: "good" | "bad";
+  /** 0~100. */
+  readonly percent?: number;
+  /** 화면에서 끝내지 못할 때 터미널에서 할 한 줄. */
+  readonly command?: string;
+  /** 지금 단계에서 읽을 작은 안내. */
+  readonly notes: readonly { readonly text: string; readonly url?: string }[];
+  /** 로그인 페이지 — 버튼으로 보인다. `pasteHint` 가 함께 있으면 누른 화면이 새 탭으로도 열어 보고, 없으면 데몬 쪽이 이미 브라우저를 열었다. */
+  readonly openUrl?: string;
+  /** 코드 칸의 이름(무엇을 붙여넣을지). 있으면 칸이 보인다. */
+  readonly pasteHint?: string;
+}
+
 /** provider-id 키 코어 레지스트리. */
 const registry = new Map<string, AuthProvider>();
 
@@ -155,6 +196,11 @@ export const registerAuthProvider = (p: AuthProvider): void => {
     return;
   }
   registry.set(p.provider, p);
+};
+
+/** 등록 해제 — **그 객체가 지금 등록된 것일 때만**. 상태를 쥔 provider(`setup`)는 플러그인이 꺼질 때 스스로 부른다. */
+export const unregisterAuthProvider = (p: AuthProvider): void => {
+  if (registry.get(p.provider) === p) registry.delete(p.provider);
 };
 
 /**

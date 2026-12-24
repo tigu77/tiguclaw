@@ -46,9 +46,29 @@
       let capabilitiesCache = []; // 평탄화 [{id, entry, group}] — 클릭 선택·디테일 조회용.
       let selectedCapabilityId = null;
 
+      /**
+       * 반복(cron) 스케줄의 설명 — 서버 스펙(`inv.schedule.cron`: `{cron}`=원문·`{next}`=ISO·`{state}({status})`)의 표시 자리만
+       * 백그라운드 패널과 같은 의미로 채운다(같은 util.js 함수): 반복 주기는 `repeat` 의 쉬운 말(없으면 Cron 원문) · «{tz} 기준» ·
+       * 종료 «{when}까지» · 다음 실행·끝 시각은 예약 시간대·화면 언어·UTC 오프셋(`scheduleAt`). 상태·last status·reboot 문장은 서버 스펙 그대로.
+       */
+      const scheduleDescription = (entry) => {
+        const d = entry.description;
+        const md = entry.metadata || {};
+        if (md.trigger_type !== "cron" || !d || typeof d !== "object" || !d.params) return resolveText(d);
+        const tz = md.timezone;
+        const parts = [scheduleRepeatText(entry.repeat) || md.cron_expr, i18n("bg.schedules.tz", { tz })];
+        if (typeof md.ends_at === "string") parts.push(i18n("bg.schedules.until", { when: scheduleAt(Date.parse(md.ends_at), tz) }));
+        const next = typeof md.next_run === "string" ? scheduleAt(Date.parse(md.next_run), tz) : d.params.next;
+        return resolveText({ key: d.key, params: { ...d.params, cron: parts.join(" · "), next } });
+      };
+
+      /** 스케줄 항목의 예약 번호(서버의 `source: "schedule:<번호>"`) — 그 밖의 항목은 null. */
+      const scheduleNoOf = (entry) => (entry.category === "schedule" ? String(entry.source).slice("schedule:".length) : null);
+
       const capabilityDescription = (entry) => {
         // 설명 — description(frontmatter/manifest). MCP 는 없으면 command/url.
         // 서버가 문장을 만들지 않으므로(스케줄 설명 등) 여기서 푼다 — util.js resolveText 주석.
+        if (entry.category === "schedule") return scheduleDescription(entry);
         let desc = resolveText(entry.description);
         if (!desc && entry.category === "mcp") {
           const md = entry.metadata || {};
@@ -71,10 +91,15 @@
         const dot = document.createElement("span");
         dot.className = "pi-status-dot" + (enabled ? " active" : "");
         dot.title = enabled ? i18n("common.enabled") : i18n("common.disabled");
+        const no = scheduleNoOf(entry);
+        if (no !== null) head.appendChild(reservationNoEl(no));
         head.appendChild(name); head.appendChild(kind); head.appendChild(dot);
         item.appendChild(head);
         const desc = capabilityDescription(entry);
-        item.dataset.searchText = [entry.name, group.label, CAP_LAYER_LABEL[entry.layer] || entry.layer, desc]
+        // 스케줄은 종전 문장(서버 스펙 그대로 — Cron 원문·ISO 다음 실행 포함)을 **종전 자리에** 두고 현지화한 설명을 뒤에 덧붙인다:
+        // 검색은 연속 부분문자열이라 종전 문자열이 끊기지 않아야 «그룹명 + Cron 원문» 같은 종전 검색어도 찾힌다. 그 밖의 항목은 종전 그대로(빈 값은 빠진다).
+        const searchExtra = entry.category === "schedule" ? resolveText(entry.description) : "";
+        item.dataset.searchText = [entry.name, group.label, CAP_LAYER_LABEL[entry.layer] || entry.layer, searchExtra, desc]
           .filter(Boolean).join(" ").toLowerCase();
         if (desc) {
           const summary = document.createElement("div");
@@ -121,7 +146,7 @@
           });
           appendCollapsibleGroup(list, "cap-collapse", group.key, group.label, sorted.length, (itemsWrap) => {
             for (const entry of sorted) {
-              const id = group.key + ":" + entry.name;
+              const id = group.key + ":" + (scheduleNoOf(entry) ?? entry.name); // 예약은 이름이 겹칠 수 있다 — 누른 번호의 상세가 열리게
               capabilitiesCache.push({ id, entry, group });
               itemsWrap.appendChild(renderCapabilityListItem(id, entry, group));
             }
@@ -185,6 +210,8 @@
         const head = document.createElement("div");
         head.className = "detail-head";
         head.innerHTML = '<div class="detail-accent ' + escHtml(status) + '"></div><div><div class="detail-name">' + escHtml(entry.name || "?") + '</div><div class="detail-summary" style="margin:4px 0 0">' + escHtml(desc || i18n("common.desc.none")) + '</div></div><span class="detail-kind">' + escHtml(group.label) + '</span><span class="detail-status ' + escHtml(status) + '">' + escHtml(enabled ? i18n("common.enabled") : i18n("common.disabled")) + '</span>';
+        const no = scheduleNoOf(entry);
+        if (no !== null) head.querySelector(".detail-name").prepend(reservationNoEl(no), " ");
         shell.appendChild(head);
         shell.appendChild(summaryGrid);
         // 메타(경로+metadata 원문) — 모듈 상세와 같은 kv 그리드로.

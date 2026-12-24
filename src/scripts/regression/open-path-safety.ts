@@ -2,7 +2,7 @@
  * 회귀: **파일 열기가 안전 경계 안에서만 일어난다** (2026-08-02).
  *
  * 편집 카드에서 파일을 열 수 있게 하면서 `/open-path` 의 화이트리스트를 "등록 프로젝트
- * **정확일치**" 에서 "**루트 하위**" 로 넓혔다. 넓힌 만큼 세 가지를 닫아야 한다 —
+ * **정확일치**" 에서 "**루트 하위**" 로 넓혔다(2026-12-24 홈 `workspace/` 하위도). 넓힌 만큼 세 가지를 닫아야 한다 —
  * 하나라도 빠지면 브라우저 클릭 하나가 임의 실행이 된다.
  *
  *   ①**CSRF** — 대시보드 프록시는 `/api/*` 에 **브리지 토큰을 서버 쪽에서 붙여** 보낸다.
@@ -43,7 +43,7 @@ export const check: RegressionCheck = {
     );
     // 가드가 **분기보다 앞**이어야 한다 — 뒤면 앞선 핸들러가 이미 부작용을 낸다.
     const guardAt = proxy.search(/if \(method !== "GET" && method !== "HEAD"\)/);
-    const firstRoute = proxy.search(/if \(\(pathname === "\/" \|\| pathname === "\/index\.html"\)/);
+    const firstRoute = proxy.search(/if \(\(pathname === "\/" \|\| pathname === "\/index\.html"/);
     out.push(
       assert(
         "★가드가 첫 라우트 분기보다 먼저 있다(뒤면 이미 늦었다)",
@@ -63,7 +63,9 @@ export const check: RegressionCheck = {
     // ★② 심링크 탈출 — realpath 후 재검사인가.
     const realpathed =
       /nodeFs\.realpathSync\(abs\)/.test(bridge) &&
-      /real === r \|\| real\.startsWith\(r \+ nodePath\.sep\)/.test(bridge);
+      /real === r \|\| real\.startsWith\(r \+ nodePath\.sep\)/.test(bridge) &&
+      // 등록 프로젝트와 홈 `workspace/` 가 **같은 비교**를 지난다(2026-12-24) — 허용·거절 동작은 `file-actions-server` 가 진짜 브리지로 잰다.
+      /const inProject = roots\.some\(under\);\s*if \(!inProject && !under\(workspaceRoot\(\)\)\)/.test(bridge);
     out.push(
       assert(
         "★realpath 로 푼 뒤 루트 하위인지 다시 본다(심링크 탈출 0)",
@@ -138,7 +140,9 @@ export const check: RegressionCheck = {
       //  `index.ts` 에 남고 본문은 `routes-files.ts` 로 갔다 — 정규식이 파일 경계를 넘어
       //  못 맞았다. 묻고 싶던 건 *"첨부 서빙이 심링크를 푸나"* 이지 *"조건 근처에 그 줄이
       //  있나"* 가 아니다.
-      ["realpath 로 푼다", /handleAttachmentServe = async[\s\S]{0,1200}?real = nodeFs\.realpathSync\(abs\)/],
+      // ★2026-12-22: 판정이 파일 대상 해석과 함께 쓰는 `resolveAttachment` 로 갔다 — 서빙이 그것을 **부르고**, 그것이 푼다.
+      ["realpath 로 푼다", /resolveAttachment = \([\s\S]{0,1400}?real = realpath\(abs\)/],
+      ["서빙이 그 판정을 쓴다", /handleAttachmentServe = async[\s\S]{0,900}?resolveAttachment\(rel, nodeFs\.realpathSync\)/],
       // **푼 값으로** 경계를 비교하고,
       ["푼 값으로 경계 비교", /real === realDir \|\| real\.startsWith\(realDir \+ path\.sep\)/],
       // **푼 경로로 읽는다**(원래 경로로 읽으면 위 검사가 무의미하다).
@@ -150,7 +154,7 @@ export const check: RegressionCheck = {
       assert(
         "★첨부 서빙이 심링크를 풀고 경계를 다시 검사한다(홈 밖 유출 차단)",
         missingAttach.length === 0,
-        missingAttach.length === 0 ? "realpath 배선 3개 확인" : `누락: ${missingAttach.join(", ")}`,
+        missingAttach.length === 0 ? "realpath 배선 4개 확인" : `누락: ${missingAttach.join(", ")}`,
       ),
     );
   }

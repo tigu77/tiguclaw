@@ -89,9 +89,9 @@ const run = async (): Promise<Assertion[]> => {
     const hintFirst = /window\.__dashBootView\s*=\s*viewHint\s*\|\|\s*localStorage\.getItem/.test(overview);
     const hintDropped = /q\.delete\("view"\)[\s\S]{0,200}?history\.replaceState/.test(overview);
     const cli = code(readFileSync(path.join(REPO, "src/cli.ts"), "utf8"));
-    const onboardOpensChat = /openInBrowser\(`\$\{dashboardUrl\}\/\?view=chat`\)/.test(cli);
+    const onboardOpensChat = /openInBrowser\(`\$\{dashboardUrl\}\/\?view=\$\{later \? "plugins" : "chat"\}`\)/.test(cli);
     out.push({
-      name: "★onboard 는 대시보드를 채팅으로 연다 — `?view=` 가 저장값보다 먼저 · 한 번 쓰고 주소에서 뗀다",
+      name: "★onboard 는 대시보드를 채팅으로 연다(계정 연결을 미뤘으면 플러그인) — `?view=` 가 저장값보다 먼저 · 한 번 쓰고 주소에서 뗀다",
       ok: hintFirst && hintDropped && onboardOpensChat,
       got: `힌트우선=${hintFirst} 주소에서뗌=${hintDropped} onboard=${onboardOpensChat}`,
     });

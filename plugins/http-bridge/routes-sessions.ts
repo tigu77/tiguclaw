@@ -45,8 +45,8 @@ export const handleSessions = async (ctx: RouteCtx): Promise<void> => {
     const threads = listThreads({ excludeInternal: true });
     const sessions = threads.map((t) => {
       const preview = sessionPreview(getRecentChatLog({ threadKey: t.threadKey, limit: 3 }));
-      // 세션 모델 프로파일(대시보드 드롭다운 상태 복원용, additive — 기존 소비자 무영향,
-      // ADR model-dropdown §3-c). 미기재 세션 → null(드롭다운 default 로 hydrate).
+      // 저장된 대화 프로필 이름(additive). 미기재 세션 → null. ★지금 적용되는 선택이 아니다 — 직접 지정은 여기 안 보인다.
+      //  대시보드 드롭다운은 `/session-model` 을 읽는다(2026-12-23).
       const modelProfile = getSessionModelProfile(
         SESSION_STORAGE_CHANNEL,
         t.threadKey,

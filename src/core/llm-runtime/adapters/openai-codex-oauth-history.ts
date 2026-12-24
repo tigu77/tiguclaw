@@ -22,7 +22,7 @@ import { RESULT_RECOVERY_GUIDANCE, TOOL_MEDIA_KEEP_RECENT, TOOL_MEDIA_NOTE_PREFI
 import { linkAbort } from "../turn-timeout.js";
 // ★리프에서 가져온다 — 사본 4번째를 두던 근거("단방향 유지")는 거짓이었다.
 //  rate-limit.ts 는 import 0개 리프이고 같은 llm-runtime/ 트리라 순환이 생길 수 없다.
-import { keepsFoldBudget } from "../rate-limit.js";
+import { keepsFoldBudget, keepsFoldBudgetMark } from "../rate-limit.js";
 import { CODEX_TURN_HISTORY_CHAR_CAP as STORE_TURN_HISTORY_CHAR_CAP } from "../../../store/memory.js";
 import {
   loadThreadHistoryWithIds,
@@ -395,6 +395,9 @@ export const parseCodexSse = async (
   onEvent?: (kind: string) => void,
   // 시도별 중단 진단. 진전 콜백과 독립이며 본문을 보관하지 않는다.
   itemObservation?: ReturnType<typeof newCodexItemObservation>,
+  // 완료 이벤트로 받은 이 요청의 유효 사용량 — 그 뒤 읽기가 끊겨 이 함수가 반환하지 못해도 호출부가 읽는다(시도별 객체).
+  //  정상 반환이면 같은 값이 `usage` 로도 온다 — 호출부는 둘 중 한 갈래에서만 센다. 미지정 = no-op.
+  receivedUsage?: { usage?: CodexSseResult["usage"] },
 ): Promise<CodexSseResult> => {
   /** 마지막으로 본 SSE 이벤트 타입 — 빈 응답이 completed 없이 끊겼는지 판별용. */
   let lastEvent = "(없음)";
@@ -720,6 +723,7 @@ export const parseCodexSse = async (
                   }
                 : undefined;
             }
+            if (receivedUsage !== undefined) receivedUsage.usage = usage;
             // V5.10 — prompt_cache_key 효과 메트릭. CODEX_DEBUG_USAGE=1 gate.
             if (process.env.CODEX_DEBUG_USAGE === "1" && event.response?.usage) {
               const u = event.response.usage;
@@ -2732,6 +2736,18 @@ export const settleThreadCompaction = async (threadKey: string): Promise<void> =
   }
 };
 
+/**
+ * 이 턴의 요약 설정을 적어 둔다 — 저장 직후 `compactHistoryAfterTurn` 이 쓴다. 이력을 보내지 않는 턴(상대 대화를 이어 쓰는 외부 실행기)은 요약을
+ * 기다리지 않고 이것만 부른다.
+ */
+export const compactAfterThisTurn = (args: CompactArgs): void => {
+  // ★바운드 (2026-10-15 재검토) — 저장이 없는 내부 호출(`job-progress:<id>` 등)은 답한 뒤 접기가 꺼내 가지 않아 키마다 쌓였다.
+  //  요청과 저장 사이에 다른 대화 1,000개가 끼는 일은 없다 — 넘치면 가장 오래된 것부터.
+  lastCompactArgs.delete(args.threadKey);
+  lastCompactArgs.set(args.threadKey, args);
+  if (lastCompactArgs.size > CAP_USED_MAX) lastCompactArgs.delete(lastCompactArgs.keys().next().value as string);
+};
+
 /** 저장이 끝난 직후 공통 경로(facade)가 부른다 — 이번 턴에 이력을 조립한 어댑터가 없으면 아무것도 안 한다. */
 export const compactHistoryAfterTurn = (threadKey: string): Promise<void> | undefined => {
   const args = lastCompactArgs.get(threadKey);
@@ -3046,7 +3062,7 @@ const compactThreadHistoryUnlocked = async (args: {
             //  크기 때문에 hang → idle abort 로 죽는 실패가 이 catch 로 오는데 축소가 0이면
             //  같은 크기를 계속 재시도한다. 단 429/한도는 크기 문제가 아니므로 제외.
             // 한도·인증 거부는 크기 문제가 아니다 — 예산을 줄이면 복구 뒤 요약만 괜히 작아진다.
-            (keepsFoldBudget(msg)
+            (keepsFoldBudget(msg) || keepsFoldBudgetMark(e)
               ? " (한도·인증·과부하 실패 — 예산 유지)"
               : ` → 다음 시도 예산 ${shrinkFoldBudget(args.threadKey)}자로 축소`),
       );
@@ -3177,13 +3193,7 @@ export const compactThreadHistory = async (args: CompactArgs): Promise<Compacted
       args.budget.instructionsChars + args.budget.promptChars > args.budget.capChars) {
     throw new Error(`Cannot fit instructions, tools and current input in ${args.budget.capChars} chars; request not sent.`);
   }
-  if (args.postTurn !== true) {
-    // ★바운드 (2026-10-15 재검토) — 저장이 없는 내부 호출(`job-progress:<id>` 등)은 답한 뒤 접기가 꺼내 가지 않아 키마다 쌓였다.
-    //  요청과 저장 사이에 다른 대화 1,000개가 끼는 일은 없다 — 넘치면 가장 오래된 것부터.
-    lastCompactArgs.delete(args.threadKey);
-    lastCompactArgs.set(args.threadKey, args);
-    if (lastCompactArgs.size > CAP_USED_MAX) lastCompactArgs.delete(lastCompactArgs.keys().next().value as string);
-  }
+  if (args.postTurn !== true) compactAfterThisTurn(args);
   // ★기다리는 구간에 참여한다(2026-11-19 #3) — 줄 서기 **전**에 붙고 `finally` 에서 뗀다(대기 중 취소도). 요청이 잠금 앞에서
   //  `COMPACT_WAIT_NOTICE_MS` 넘게 기다리면 그때 안내한다(F2 — 짧은 대기는 안내 없음). 대기 시간은 로그로 남긴다(F4).
   const role: ProgressRole = args.postTurn === true ? "background" : "request";

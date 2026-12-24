@@ -20,7 +20,8 @@ import { collectContextMenuContributions, collectInventory, isWhitelistedContext
 import { listLivePlugins } from "../../src/core/plugins/manager.js";
 import type { DisplayText } from "../../src/core/plugins/providers.js";
 import { readJsonBody, bodyErrorStatus } from "./http-body.js";
-import { Cron } from "croner";
+import { scheduleTiming } from "../../src/core/schedule-timing.js";
+import { scheduleRepeat } from "../../src/core/schedule-repeat.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { RouteCtx } from "./route-ctx.js";
@@ -33,24 +34,15 @@ export const handleInventory = async (ctx: RouteCtx): Promise<void> => {
     let schedules: Array<Record<string, unknown>> = [];
     try {
       // ★한 번 타이머는 인벤토리에 안 쌓는다(정태님 10-20 «인벤토리에 쌓이는 게 별로») — 건 대화의 백그라운드 패널에만 보인다.
+      const now = Date.now();
       schedules = listSchedules().filter((r) => !isTimer(r)).map((r) => {
-        let nextRun: string | null = null;
-        if (r.enabled && r.triggerType === "cron") {
-          try {
-            const dry = new Cron(r.cronExpr, {
-              timezone: r.timezone,
-              paused: true,
-            });
-            const next = dry.nextRun();
-            nextRun = next === null ? null : next.toISOString();
-          } catch {
-            nextRun = null;
-          }
-        }
+        // 다음 실행·종료는 표시 자리 모두가 쓰는 `scheduleTiming` 하나(꺼진 행은 null — 종전 정책).
+        const timing = scheduleTiming(r, now);
+        const nextRun: string | null = r.enabled && r.triggerType === "cron" && timing.nextRun !== null ? new Date(timing.nextRun).toISOString() : null;
         // ★서버는 문장을 만들지 않는다 — 값·스펙만 보내고 화면이 만든다
         //  (`DisplayText`, 2026-08-25). 여기 쓰이던 사실은 아래 `metadata` 에 이미
         //  구조화돼 있어, 종전 문장은 같은 판단의 두 번째 사본이기도 했다.
-        const state: DisplayText = { key: r.enabled ? "common.on" : "common.off" };
+        const state: DisplayText = { key: timing.ended ? "common.ended" : r.enabled ? "common.on" : "common.off" };
         const status: DisplayText = r.lastStatus ?? { key: "inv.schedule.neverRan" };
         const description: DisplayText =
           r.triggerType === "reboot"
@@ -67,6 +59,8 @@ export const handleInventory = async (ctx: RouteCtx): Promise<void> => {
           metadata.cron_expr = r.cronExpr;
           metadata.timezone = r.timezone;
           if (nextRun !== null) metadata.next_run = nextRun;
+          if (timing.endsAt !== null) metadata.ends_at = new Date(timing.endsAt).toISOString();
+          if (timing.ended) metadata.ended = true;
         }
         if (r.destTarget !== null && r.destTarget !== "")
           metadata.dest_target = r.destTarget;
@@ -80,6 +74,9 @@ export const handleInventory = async (ctx: RouteCtx): Promise<void> => {
           source: `schedule:${r.id}`,
           enabled: r.enabled,
           metadata,
+          // 반복 주기의 언어 중립 구조(`/timers` 와 같은 `scheduleRepeat` 값 — 지원 밖·reboot 은 null). 문장은 화면이 만든다.
+          //  ★metadata 가 아니라 위층 — 상세 kv 는 metadata 를 그대로 찍는다(객체가 원문처럼 보이게 된다).
+          repeat: r.triggerType === "cron" ? scheduleRepeat(r.cronExpr) : null,
         };
       });
     } catch {
@@ -153,6 +150,7 @@ export const handleContextMenuItems = async (ctx: RouteCtx): Promise<void> => {
       action: { kind: "invoke_skill"; skill: string };
       group?: string;
       danger?: boolean;
+      ext?: string[];
     }> = [];
     for (const c of contributions) {
       c.items.forEach((raw, idx) => {
@@ -166,6 +164,7 @@ export const handleContextMenuItems = async (ctx: RouteCtx): Promise<void> => {
           action,
           ...(raw.group !== undefined ? { group: raw.group } : {}),
           ...(raw.danger !== undefined ? { danger: raw.danger } : {}),
+          ...(raw.ext !== undefined ? { ext: raw.ext } : {}),
         });
       });
     }

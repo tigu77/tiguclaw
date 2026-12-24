@@ -29,7 +29,7 @@ import {
   type EventBusEvent,
 } from "../../../src/core/eventbus.js";
 import {
-  deleteSchedule,
+  expireSchedules,
   getSchedule,
   isTimer,
   listSchedules,
@@ -46,7 +46,9 @@ import { runClaude } from "../../../src/core/claude.js";
 import { attachmentSenderFor, optionsPresenterFor, sessionOfDestination } from "../../../src/core/outbound.js";
 import { withPromptOptionsObservation } from "../../../src/core/prompt-options-observe.js";
 import { withExternalTurn } from "../../../src/core/inflight-turns.js";
-import { isInFlight, runScheduleFiring, type RunnerDeps } from "./runner.js";
+import { expiryBusyIds, runScheduleFiring, startScheduleFiring, type RunnerDeps } from "./runner.js";
+import { enableBlock } from "../../../src/core/schedule-timing.js";
+import { translate } from "../../../src/core/i18n.js";
 import { setSchedulerLifecycleHooks, createSchedulerMcpServer } from "./mcp.js";
 
 export interface SchedulerPluginDeps {
@@ -59,6 +61,8 @@ export interface SchedulerPluginDeps {
   aliveBeatMs?: number;
   /** cwd. 기본 process.cwd() (Phase 2 cwd_isolation 정합). */
   cwd?: string;
+  /** 회귀 전용 시계 — 실행 수락 시각(`RunnerDeps.now`)만 바꾼다. 데몬 정상 부팅 시 undefined(Date.now). */
+  now?: () => number;
 }
 
 /** 놓친 실행 보충 창 — 이보다 오래 지난 것은 보충하지 않는다(타이머는 지운다). */
@@ -98,7 +102,19 @@ class SchedulerPlugin {
       recordFiring: this.deps.recordFiring ?? defaultRecordFiring,
       cwd: this.deps.cwd ?? process.cwd(),
       ...(this.deps.dispatch !== undefined ? { dispatch: this.deps.dispatch } : {}),
+      ...(this.deps.now !== undefined ? { now: this.deps.now } : {}),
     };
+  }
+
+  /**
+   * 종료 시각이 지난 반복 예약을 **목록에서 내린다**(끈다 — 지우지 않는다, 설계 §4.2-3). 시작할 때(크론을 걸기 전)와 생존 박동마다.
+   *  새 실행을 막는 정본은 실행 입구(`startScheduleFiring`)다 — 여기는 30초 안에 크론을 내리고 행을 끄는 정리다.
+   */
+  private expireEnded(): void {
+    for (const id of expireSchedules(Date.now(), expiryBusyIds())) {
+      this.unregisterCron(id);
+      console.log(`[scheduler:${id}] 종료 시각 지남 — 껐다(기록 보존)`);
+    }
   }
 
   /** trigger capability — loader 가 startTrigger(bus, deps) 호출. */
@@ -121,14 +137,13 @@ class SchedulerPlugin {
       onScheduleUpdated: (row) => {
         this.armRow(row);
       },
-      // MCP run_schedule → 지금 한 번. cron·reboot 과 **같은** runScheduleFiring(겹침 방지·이력 정책·목적지 그대로).
+      // MCP run_schedule → 지금 한 번. cron·reboot 과 **같은** 실행 입구(겹침 방지·종료 판정·이력 정책·목적지 그대로).
+      //  ★판정은 입구 한 번 — 여기서 따로 보지 않고 수락 결과를 그대로 전한다(2026-12-21, 설계 §4.2-2).
       onScheduleRunNow: (row) => {
         const live = this.bus;
         if (live === null) return "unavailable";
-        if (isInFlight(row.id)) return "busy";
         console.log(`[scheduler:${row.id}] 지금 실행 요청 — '${row.label}'`);
-        void runScheduleFiring(row, live, this.firingDeps());
-        return "started";
+        return startScheduleFiring(row, live, this.firingDeps());
       },
     });
 
@@ -144,6 +159,8 @@ class SchedulerPlugin {
       }
     });
 
+    // 끝난 반복 예약은 걸지도 않는다 — 크론 등록 전에 내린다(만료 실패가 시작을 막지 않는다).
+    try { this.expireEnded(); } catch (e) { console.error("scheduler: 종료 시각 정리 실패", e); }
     // 부팅 시 활성 schedule 분기:
     //   triggerType='cron'   → registerCron (croner 객체 생성)
     //   triggerType='reboot' → cron 객체 0 — daemon.boot subscribe 가 발화 담당
@@ -323,7 +340,11 @@ class SchedulerPlugin {
     if (this.catchUpDone) return;
     this.catchUpDone = true;
     // 보충 대상을 정했으니 이제부터 «살아 있음» 을 적는다(위 R1). 멈출 때(stop)도 박동이 돌던 경우에만 적는다.
-    const beat = (): void => { try { markSchedulerAlive(Date.now()); } catch { /* 다음 박동에 */ } };
+    // 만료는 생존 기록과 **다른 try** — 생존 기록 실패가 만료를 건너뛰지 않게(설계 §4.2-3). 첫 박동은 아래 보충 목록을 읽기 전에 돈다.
+    const beat = (): void => {
+      try { markSchedulerAlive(Date.now()); } catch { /* 다음 박동에 */ }
+      try { this.expireEnded(); } catch { /* 다음 박동에 */ }
+    };
     if (this.aliveTimer !== null) clearInterval(this.aliveTimer);
     this.aliveTimer = setInterval(beat, this.deps.aliveBeatMs ?? ALIVE_BEAT_MS);
     this.aliveTimer.unref?.();
@@ -343,7 +364,8 @@ class SchedulerPlugin {
 
   /**
    * 한 번 타이머를 건다 (2026-10-20). 울릴 시각이 지났으면 바로 울린다 — 데몬이 꺼져 있던 동안 지난 것은 **24시간 안이면 늦게 한 번**,
-   *  그보다 오래면 울리지 않고 지운다(설계 §5-2, 정태님 확정). setTimeout 상한(약 24.8일)을 넘는 시각은 상한마다 다시 건다.
+   *  그보다 오래면 울리지 않고 **실패로 꺼 둔 채 남긴다**(2026-12-21 정태님 D3 — 종전엔 로그 한 줄만 남기고 지워 사용자가 안 울린 걸 몰랐다.
+   *  실패 기록을 자가 진단이 한 번 알리고, 꺼진 행은 다음 부팅에 다시 걸리지 않는다). setTimeout 상한(약 24.8일)을 넘는 시각은 상한마다 다시 건다.
    */
   private armTimer(row: ScheduleRow): void {
     this.unregisterCron(row.id);
@@ -351,8 +373,11 @@ class SchedulerPlugin {
     if (bus === null || row.runAt === null) return;
     const now = Date.now();
     if (row.runAt < now - CATCH_UP_WINDOW_MS) {
-      try { deleteSchedule(row.id); } catch { /* 다음 부팅에 다시 본다 */ }
-      console.log(`[scheduler:${row.id}] 타이머 '${row.label}' — 울릴 시각(${new Date(row.runAt).toISOString()})이 24시간 넘게 지나 울리지 않고 지웠다`);
+      try {
+        this.firingDeps().recordFiring(row.id, { ok: false, error: translate("srv.schedule.timerMissed", { at: new Date(row.runAt).toISOString() }) });
+        updateSchedule(row.id, { enabled: false });
+      } catch { /* 다음 부팅에 다시 본다 */ }
+      console.warn(`[scheduler:${row.id}] 타이머 '${row.label}' — 울릴 시각(${new Date(row.runAt).toISOString()})이 24시간 넘게 지나 울리지 않음 · 실패로 꺼 둔 채 남긴다(자가 진단이 알린다)`);
       return;
     }
     const id = row.id;
@@ -421,6 +446,8 @@ class SchedulerPlugin {
   startSchedule(id: number): boolean {
     const row = getSchedule(id);
     if (row === undefined) return false;
+    // 켜기 판단은 한 함수(지난 타이머·끝난 반복 예약은 켜지 않는다).
+    if (enableBlock(row, Date.now()) !== null) return false;
     if (!row.enabled) {
       updateSchedule(id, { enabled: true });
     }

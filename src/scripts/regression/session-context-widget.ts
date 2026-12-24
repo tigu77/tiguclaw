@@ -1,7 +1,7 @@
 /**
  * 회귀: **«현재 세션 컨텍스트» 위젯 — 마지막 완료 메인 요청의 측정 한 묶음** (2026-12-19, 로드맵 «현재 세션 컨텍스트 위젯»).
  *
- * 사전 검증이 재현한 네 가지 오염을 막는다:
+ * 사전 검증(`_workspace/_scratch/r93-5631ec/log`)이 재현한 네 가지 오염을 막는다:
  *  ① 폴백 뒤 입력 미보고 — 세션 행은 이전 모델의 입력(111)을 새 모델 아래 남긴다 → 묶음은 통째로 바뀌고 «미측정»
  *  ② `llm.turn_done` 시점엔 세션 저장 전 값 → 알림은 저장 **뒤**에만(이벤트 시점에 저장된 행이 이미 이번 값)
  *  ③ 요약(압축) 저장 뒤에도 과거 측정이 남음 → 스레드 리비전이 오르면 그 대화만 무효(다른 대화 보존) · 초기화도 같다
@@ -226,7 +226,7 @@ export const check: RegressionCheck = {
 
       // 프로필 전환 — 다음 요청 전엔 묶음이 그대로(자기 모델·자기 분모). 새 프로필 기준으로 다시 나누지 않는다.
       const before = JSON.stringify(ctxOf(A));
-      s.setSessionModelProfile(c, A, "r46-other");
+      s.setSessionModelProfile(c, A, "r46-other", "command");
       out.push(assert("프로필을 바꿔도 지난 묶음의 모델·분모는 그대로(새 기준으로 나누지 않는다)", JSON.stringify(ctxOf(A)) === before, before));
 
       // ③ 요약 저장·초기화 → 그 대화만 무효, 다른 대화 보존, 알림은 «없음».

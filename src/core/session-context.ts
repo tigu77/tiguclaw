@@ -3,7 +3,7 @@
  *
  * ★묶음은 **한 요청에서 온 값만** 담는다 — 공급자·어댑터·모델·측정 시각·입력 토큰·그 요청의 창과 압축 기준.
  *  세션 행(`threads.last_input_tokens`)을 읽지 않는다: 그 열은 사용량 미보고 때 **이전 값을 보존**하므로 폴백 뒤 새 모델 이름 아래
- *  이전 모델의 입력이 남는다. 새 요청이 끝나면 묶음을 **통째로 바꾼다**(필드 병합 없음) —
+ *  이전 모델의 입력이 남는다(사전 검증 `_workspace/_scratch/r93-5631ec/log`). 새 요청이 끝나면 묶음을 **통째로 바꾼다**(필드 병합 없음) —
  *  그래서 폴백·동명 모델(다른 어댑터)·프로필 전환 뒤에도 과거 입력이 새 기준으로 나뉘지 않는다.
  * ★요약 저장·대화 경계(초기화)는 스레드 리비전을 올린다(`store/thread-revision.ts`) — 그때 그 대화의 묶음을 지우고 «미측정» 을 알린다.
  *  Claude SDK 자체 압축 성공도 같은 함수(`invalidateSessionContext`)로 지운다. 다른 대화의 묶음은 그대로다.
@@ -12,6 +12,7 @@
  * ★알림은 저장 **뒤**에만 낸다(`recordSessionContext` 를 부르는 자리가 세션 저장 뒤다) — `llm.turn_done` 은 저장 전이라 쓰지 않는다.
  *  순서 좌표는 리소스 리비전(`resource-revision.ts`)을 그대로 쓴다 — 화면이 이벤트와 스냅샷 중 새것을 고른다.
  */
+import type { ExecutorId } from "./llm-runtime/executor-registry.js";
 import { getEventBus } from "./eventbus.js";
 import { bumpRevision, currentRevision, revisionEpoch } from "./resource-revision.js";
 import { onThreadRevision } from "../store/thread-revision.js";
@@ -23,7 +24,7 @@ export const SESSION_CONTEXT_EVENT = "session.context";
 
 export interface SessionContextMeasure {
   provider: string;
-  adapter: "claude" | "codex" | "openai";
+  adapter: "claude" | "codex" | "openai" | ExecutorId;
   /** 실제로 답한 모델(어댑터 보고 → 없으면 풀 원소). 모르면 "". */
   model: string;
   /** 세션 저장을 마친 시각. */

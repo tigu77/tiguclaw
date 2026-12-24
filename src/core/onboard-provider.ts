@@ -45,3 +45,6 @@ export const claudeSubProviderFromEnvBody = (body: string): boolean => {
   // 옛 설치 호환 — 그때 .env 엔 TIGUCLAW_PROVIDER 가 없고 토큰만 있다.
   return /^CLAUDE_CODE_OAUTH_TOKEN=.+$/m.test(body);
 };
+
+/** **여기서 연결하지 않기로 한 설치** — 인증이 아직 없는 것은 문제가 아니라 다음 할 일이다(2026-12-23). */
+export const connectsLaterFromEnvBody = (body: string): boolean => /^TIGUCLAW_PROVIDER=\s*later\s*$/m.test(body);

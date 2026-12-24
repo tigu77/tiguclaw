@@ -20,6 +20,19 @@ export interface LimitStopItem {
   label?: string;
   jobId?: string;
   modelTier?: string;
+  /**
+   * 이 항목만 따지면 깨웠을 시각(그 실패의 해제 시각 + 여유, ms) — 2026-12-21 #67. 없으면 옛 형식이다.
+   */
+  readyAt?: number;
+  /**
+   * 이 항목을 실제로 깨울 시각(ms) — 같은 묶음끼리 같다. `readyAt` 보다 이르지 않다. 없으면 옛 형식 = 그 행의 시각(종전: 한 번에 깨움).
+   */
+  wakeAt?: number;
+  /**
+   * 사용자 연기 하한(ms) — 사용자가 재개 행을 이 시각으로 미뤘을 때 그 시각 이하였던 대기 항목에 적는다(2026-12-21 #67 R14). 다시 배치해도 이 시각보다 일찍 깨우지 않는다.
+   *  새로 넣는 항목은 갖고 오지 않는다. (실행기 정산 기준은 항목이 아니라 상태 칸 `turnRunAt` 이다 — R16.)
+   */
+  holdUntil?: number;
 }
 
 export interface LimitResumeRow {
@@ -29,8 +42,14 @@ export interface LimitResumeRow {
   items: LimitStopItem[];
   /** 지금 도는 재개 턴이 맡은 것(`claimed` 일 때만 의미). */
   claimedItems: LimitStopItem[];
-  arms: number;
   claimed: boolean;
+  /**
+   * 마지막으로 넘겨받은 재개 턴의 실행기 정산 기준 = 넘겨받는 순간의 행 시각(ms · #67 R16). 다시 걸 때 행 시각이 이것과 같으면 실행기가 «안 바뀜» 으로 정산해
+   *  (성공이면 지움) 남은 묶음까지 잃는다. ★기준은 실행기의 한 차례가 정하고 «다음 넘겨받기까지» 살아야 해서 항목이 아니라 상태 한 칸에 둔다 — 항목에 두면
+   *  그 차례가 맡은 목록이 풀린 뒤(재개 턴 자신의 재한도·내려놓기) 들어오는 항목이 기준을 몰랐다(R15 재검토 GPT B1·Claude B1). 내려놓기는 지우지 않는다(정산이 그 뒤에 온다).
+   *  없으면(옛 행) 기준 모름.
+   */
+  turnRunAt?: number;
   updatedAt: number;
 }
 
@@ -39,8 +58,8 @@ interface DbRow {
   schedule_id: number | null;
   items: string;
   claimed_items: string;
-  arms: number;
   claimed: number;
+  turn_run_at: number | null;
   updated_at: number;
 }
 
@@ -58,49 +77,62 @@ const toRow = (r: DbRow): LimitResumeRow => ({
   scheduleId: r.schedule_id,
   items: parseItems(r.items),
   claimedItems: parseItems(r.claimed_items),
-  arms: r.arms,
   claimed: r.claimed !== 0,
+  ...(r.turn_run_at !== null ? { turnRunAt: r.turn_run_at } : {}),
   updatedAt: r.updated_at,
 });
 
-const COLS = "thread_key, schedule_id, items, claimed_items, arms, claimed, updated_at";
+// `arms` 칸(옛 자동 재개 횟수 — 설계 §3.7 상한)은 #67 R24(2026-12-22 정태님 «3회 제한은 없애고»)부터 읽지 않는다. NOT NULL 이라 새 행에 0만 쓰고
+//  기존 행 값은 그대로 둔다(이주·열 삭제 없음 — 옛 판이 같은 DB 를 읽어도 깨지지 않는다).
+const COLS = "thread_key, schedule_id, items, claimed_items, claimed, turn_run_at, updated_at";
 
 export const getLimitResume = (threadKey: string): LimitResumeRow | undefined => {
   const r = getDb().prepare(`SELECT ${COLS} FROM limit_resumes WHERE thread_key = ?`).get(threadKey) as DbRow | undefined;
   return r === undefined ? undefined : toRow(r);
 };
 
-/** 부팅 정리용 — «넘겨받음» 이 남은 행 전부. */
-export const listClaimedLimitResumes = (): LimitResumeRow[] =>
-  (getDb().prepare(`SELECT ${COLS} FROM limit_resumes WHERE claimed != 0`).all() as DbRow[]).map(toRow);
+/**
+ * 그 타이머 행을 가리키는 상태 — 재개 턴이 «어느 대화에서 도는가» 와 무관하게(2026-12-21 #67: `move_here` 로 옮긴 타이머가 남은 묶음을 잃었다).
+ * 한 타이머 행은 많아야 한 상태가 가리킨다 — 상태가 새 행을 걸면 `schedule_id` 가 바뀐다.
+ */
+export const getLimitResumeBySchedule = (scheduleId: number): LimitResumeRow | undefined => {
+  const r = getDb().prepare(`SELECT ${COLS} FROM limit_resumes WHERE schedule_id = ?`).get(scheduleId) as DbRow | undefined;
+  return r === undefined ? undefined : toRow(r);
+};
 
-export const putLimitResume = (row: Omit<LimitResumeRow, "updatedAt">, now: number = Date.now()): void => {
+/** 부팅 정리용 — 타이머를 가리키는 상태 전부(대화당 한 행이라 작다). */
+export const listLimitResumes = (): LimitResumeRow[] =>
+  (getDb().prepare(`SELECT ${COLS} FROM limit_resumes WHERE schedule_id IS NOT NULL`).all() as DbRow[]).map(toRow);
+
+/**
+ * 상태 한 행을 쓴다. `turnRunAt` — **주지 않으면(undefined) 저장된 값을 그대로 둔다**(새 행이면 NULL) · 숫자면 그 값 · null 이면 지운다.
+ *  ★보존이 기본인 이유: 정산 기준은 넘겨받기만 정하고, 그 사이 상태를 쓰는 다른 모든 자리(넣기·새로 걸기·취소·부팅)는 기준을 모른다 — 그들이 실수로 지우면
+ *  다음 재배치가 기준과 같은 시각으로 행을 써 남은 묶음을 잃는다(#67 R16).
+ */
+export const putLimitResume = (
+  row: Omit<LimitResumeRow, "updatedAt" | "turnRunAt"> & { turnRunAt?: number | null },
+  now: number = Date.now(),
+): void => {
   getDb()
     .prepare(
-      `INSERT INTO limit_resumes (${COLS}) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO limit_resumes (${COLS}, arms) VALUES (@threadKey, @scheduleId, @items, @claimedItems, @claimed, @turnRunAt, @now, 0)
        ON CONFLICT(thread_key) DO UPDATE SET schedule_id = excluded.schedule_id, items = excluded.items, claimed_items = excluded.claimed_items,
-         arms = excluded.arms, claimed = excluded.claimed, updated_at = excluded.updated_at`,
+         claimed = excluded.claimed, updated_at = excluded.updated_at,
+         turn_run_at = CASE WHEN @setRun = 1 THEN excluded.turn_run_at ELSE limit_resumes.turn_run_at END`,
     )
-    .run(row.threadKey, row.scheduleId, JSON.stringify(row.items), JSON.stringify(row.claimedItems), row.arms, row.claimed ? 1 : 0, now);
+    .run({
+      threadKey: row.threadKey, scheduleId: row.scheduleId, items: JSON.stringify(row.items), claimedItems: JSON.stringify(row.claimedItems),
+      claimed: row.claimed ? 1 : 0, turnRunAt: row.turnRunAt ?? null, now, setRun: row.turnRunAt !== undefined ? 1 : 0,
+    });
 };
 
 /**
- * 재개 턴이 실제로 시작했다 — 그 타이머의 **대기 목록을 넘겨받는다**(대기는 비고, 맡은 목록이 된다). 그 대화 것만(옮긴 타이머는 옛 대화가 못 맡는다).
- */
-export const claimLimitResumeRow = (scheduleId: number, threadKey: string): number =>
-  getDb()
-    .prepare(`UPDATE limit_resumes SET claimed = 1, claimed_items = items, items = '[]', updated_at = ? WHERE schedule_id = ? AND thread_key = ?`)
-    .run(Date.now(), scheduleId, threadKey).changes;
-
-/**
  * 재개 턴이 끝났다 — 그 턴이 **맡은 세대만** 내려놓는다(대기 목록·예약은 그대로). 한도로 실패해 이미 대기로 돌려줬으면(`claimed=0`) 아무것도 안 한다.
- * ★안 내려놓으면 끝난 항목이 «맡은 것» 으로 남아, 재시작 때 부팅 정리가 그것을 대기로 되돌렸다(GPT 검토 R2).
+ * ★안 내려놓으면 끝난 항목이 «맡은 것» 으로 남는다(R2 당시엔 재시작 때 대기로 되돌아왔다 · R20부터 부팅은 맡은 것을 되돌리지 않는다 — 실행 여부 불명).
+ * ★넘겨받기와 같은 열쇠(타이머 행)로 찾는다 — 옮긴 타이머의 재개 턴도 자기가 맡은 것을 내려놓는다(2026-12-21 #67).
+ * ★정산 기준(`turn_run_at`)은 지우지 않는다 — 실행기 정산은 내려놓기 **뒤**에 오고, 그 사이 다른 실패의 재배치도 기준을 피해야 한다(#67 R16).
  */
-export const releaseLimitResumeRow = (scheduleId: number, threadKey: string): number =>
+export const releaseLimitResumeRow = (scheduleId: number): number =>
   getDb()
-    .prepare(`UPDATE limit_resumes SET claimed = 0, claimed_items = '[]', updated_at = ? WHERE schedule_id = ? AND thread_key = ? AND claimed != 0`)
-    .run(Date.now(), scheduleId, threadKey).changes;
-
-/** 사람이 쓴 메시지가 왔다 — 자동으로 건 횟수를 처음부터. 표가 비면 PK 조회 한 번. */
-export const resetLimitResumeArmsRow = (threadKey: string): number =>
-  getDb().prepare(`UPDATE limit_resumes SET arms = 0 WHERE thread_key = ? AND arms != 0`).run(threadKey).changes;
+    .prepare(`UPDATE limit_resumes SET claimed = 0, claimed_items = '[]', updated_at = ? WHERE schedule_id = ? AND claimed != 0`)
+    .run(Date.now(), scheduleId).changes;

@@ -35,6 +35,8 @@ const EXPECTED: Record<string, Grade> = {
   "POST /cancel-queued": "admin",
   "POST /auth-login-begin": "admin",
   "POST /auth-login-finish": "admin",
+  "GET /auth-setup": "admin", // 상태에도 로그인 주소가 실린다
+  "POST /auth-setup": "admin",
   "POST /messages": "write",
   "POST /session-name": "write",
   "POST /session-archive": "write",

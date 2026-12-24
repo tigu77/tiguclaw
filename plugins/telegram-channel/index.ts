@@ -1,5 +1,6 @@
 import { Bot, GrammyError, HttpError, type Context } from "grammy";
 import { telegramFormat, splitHtmlForTelegram } from "telegram-markdown-formatter";
+import { spellOutLocalFileLinks } from "./local-file-links.js";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type {
@@ -67,7 +68,7 @@ const htmlToPlainText = (html: string): string =>
 
 // Markdown → Telegram HTML subset 변환 + 4096 분할(라이브러리가 태그 경계 보존) + 분할기가 못 지키는 조각 맞추기(`fitTelegramChunks`).
 const formatForTelegram = (text: string): { chunks: string[]; parseMode?: "HTML" } => ({
-  chunks: fitTelegramChunks(splitHtmlForTelegram(telegramFormat(text))),
+  chunks: fitTelegramChunks(splitHtmlForTelegram(telegramFormat(spellOutLocalFileLinks(text)))),
   parseMode: "HTML",
 });
 
@@ -601,7 +602,7 @@ export const renderOptions = async (
     // ★설명(note)은 채팅 답과 같은 변환기(telegramFormat)로 서식, 질문은 평문 — HTML 모드라 `< > &` 만 이스케이프 (2026-11-18).
     // 세션 라벨 — 판정은 호출부(인입=갈림, 좌표=출처 세션), 이름 규칙은 코어 한 곳(`outboundSessionLabel`).
     const head = escapeTelegramHtml(withSessionLabel(outboundSessionLabel(opts?.labelSession), question));
-    const noteHtml = opts?.note !== undefined && opts.note.trim() !== "" ? telegramFormat(opts.note) : "";
+    const noteHtml = opts?.note !== undefined && opts.note.trim() !== "" ? telegramFormat(spellOutLocalFileLinks(opts.note)) : "";
     const whole = splitHtmlForTelegram(noteHtml !== "" ? `${head}\n\n${noteHtml}` : head);
     // 한 통에 들어가면 종전처럼 한 통(질문 → 설명 → 버튼). 넘치면 설명 조각을 먼저 보내고 **마지막에 질문 + 버튼** —
     //  버튼 바로 위에 그 질문이 있고 설명은 그 앞에 온전히 있다. 설명 조각 하나라도 못 가면 버튼을 보내지 않는다(설명 없는 승인 금지).

@@ -229,7 +229,7 @@ export const check: RegressionCheck = {
       out.push(assert(
         "★⑥ echo 승격 → 썸네일·열기가 서버 rel(새로고침 없이 — 폐기된 blob 아님) · 그 cid 의 URL 폐기(echo 시점) · 결과 처리의 두 번째 정리는 아무것도 안 함(멱등)",
         img !== null && img.src === "/api/attachments/http-bridge/20261212/aa.png" &&
-          JSON.stringify(opens) === JSON.stringify(["/api/attachments/http-bridge/20261212/bb.txt?name=b.txt", "/api/attachments/http-bridge/20261212/aa.png?name=a.png"]) &&
+          JSON.stringify(opens) === JSON.stringify(["/file.html?rel=http-bridge%2F20261212%2Fbb.txt&name=b.txt", "/api/file-open?rel=http-bridge%2F20261212%2Faa.png&name=a.png"]) && // 누르기 = 새 탭(2026-12-24)
           q.every((a: R) => revokedAtEcho.includes(a.url)) && t.revoked.length === revokedAtEcho.length &&
           (t.dash.run("sentObjectUrls.size") as number) === 0,
         show({ src: img?.src, opens, revokedAtEcho, revoked: t.revoked }),

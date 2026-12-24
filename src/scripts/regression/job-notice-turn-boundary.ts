@@ -1,11 +1,11 @@
 /**
- * 완료·실패 알림과 턴 답변의 경계를 검사한다.
+ * 회귀: **턴 밖 잡 통지는 «독립 출력» 으로 보이고, 실패 통지도 완료 보고와 같은 egress 를 탄다** (2026-12-15 정태님).
  *
- * 작업 알림의 전달과 사용자 턴의 최종 답변은 별도로 처리한다.
+ * 사고: 대시보드에서 띄운 매니저가 429 로 실패했는데 «새로고침하니까 에러 난거 보인다» · «백그라운드 작업중에 한도에 걸리면 [텔레그램으로] 안오는거같은데».
  *  ①실패 raw 통지·한도 안내가 표식 없이 일반 비서 글로 발행돼, 대시보드가 그 대화의 (닫힌·열린) 턴 카드 답으로 흡수했다
  *   (실시간 미표시 · 직전 답 좌표 오염 · 진행 말풍선 덮어쓰기).
  *  ②실패 직송·완료 안전망은 핸들러를 안 거쳐 egress 사본이 없었다(완료 보고는 합성 턴 → 핸들러 → fan-out).
- * onWorkerComplete에서 deliverOutbound까지의 전달 경로를 확인한다.
+ * 근거: `docs/decisions/2026-12-15-background-failure-notice-delivery.md`. 진짜 `onWorkerComplete`·`deliverOutbound`·`runRegionA` 를 태운다.
  */
 import { getEventBus, initEventBus } from "../../core/eventbus.js";
 import { registerChannelOutbound, unregisterChannelOutbound } from "../../core/channel-outbound.js";
@@ -54,7 +54,7 @@ export const check: RegressionCheck = {
   name: "job-notice-turn-boundary",
   guards:
     "매니저 실패 raw 통지·재시작 중단 통지·한도 안내가 표식 없이 발행돼 대시보드가 그 대화의 턴 카드 답으로 흡수하던 것(실시간 미표시·진행 말풍선 덮어쓰기) · " +
-    "작업 완료·실패 알림의 외부 전달이 턴 답변을 대신하지 않는지 확인한다.",
+    "실패 직송·완료 안전망이 egress 사본을 안 타던 것(2026-12-15 «백그라운드 작업중에 한도에 걸리면 안오는거같은데»)",
   run: async (): Promise<Assertion[]> => {
     assertIsolated();
     initStore();

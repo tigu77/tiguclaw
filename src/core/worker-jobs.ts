@@ -3776,39 +3776,33 @@ export const shouldNotifyToolSlow = (tool: string): boolean =>
 
 const toolSlowNotified = new Set<string>();
 /**
- * 요약 때문에 사용자가 기다리는 구간의 텔레그램 안내 — **구간(`spanId`)당 1회** (2026-11-19 GitHub #3, 설계 §2-5).
- * ★발송 **전에** 기록한다 — 실패해도 같은 구간의 갱신(`waiting:true` 재알림)에 다시 보내지 않는다. 그 구간의 끝 이벤트에서 지운다.
- *  끝을 못 받는 경우를 위해 상한(선례와 같은 누수 가드). 끝 안내·패스별·백그라운드 안내는 없다(답이 곧 온다).
+ * 이번 답에 앞선 대화가 다 실리지 못했다는 텔레그램 안내(2026-12-25) — 대시보드는 같은 이벤트를 직접 그린다.
+ * ★받는 곳은 **그 요청을 기다리는 사람의 좌표**(`waiterChannel`·`waiterAddress` — 사람 인입 턴에만 실린다)다. 세션 메타(`telegramTargetFor`)는
+ *  턴이 끝난 뒤에야 갱신돼 채널을 바꾼 첫 턴에서 엉뚱한 곳을 가리킨다(2026-11-19 Claude 검토 1-1).
+ * ★정리가 끝날 때까지 메시지마다 같은 일이 나므로, 같은 곳에 **실제로 보낸** 안내가 10분 안에 있으면 거듭 보내지 않는다.
  */
-const compactWaitNotified = new Set<string>();
-const COMPACT_END_EVENTS = new Set(["llm.compacted", "llm.compact_failed", "llm.compacting_ended"]);
-const notifyCompactWait = (payload: Record<string, unknown>): void => {
-  if (payload.waiting !== true || typeof payload.spanId !== "string") return;
+const TRIM_NOTICE_QUIET_MS = 10 * 60_000;
+const trimNoticeSentAt = new Map<string, number>();
+const notifyHistoryTrimmed = (payload: Record<string, unknown>): void => {
   const tk = typeof payload.threadKey === "string" ? payload.threadKey : "";
-  if (tk === "" || isDerivedThread(tk) || compactWaitNotified.has(payload.spanId)) return;
-  // ★받는 곳은 **기다리는 그 사람 요청의 좌표**(`waiterChannel`·`waiterAddress` — 요약 드라이버가 사람 인입 턴에만 싣는다, 2026-11-19 Claude 검토 1-1).
-  //  세션 메타(`telegramTargetFor`)는 턴이 끝난 뒤에야 갱신돼 요청 중엔 직전 사람 인입을 가리킨다 — 공유 세션에서 채널을 바꾼 첫 턴의
-  //  안내가 이전 텔레그램으로 가거나(텔레그램→대시보드) 빠졌다(대시보드→텔레그램). 텔레그램 요청의 그 주소로만 — 세션 메타로 메우지 않는다
-  //  (지난 오염 값을 읽게 된다 — GPT delta 검토 R1 F1). 대시보드·CLI 는 화면에서 본다. 합성 턴은 좌표가 없어 안내 0.
-  if (payload.waiterChannel !== "telegram") return;
   const chatId = typeof payload.waiterAddress === "string" ? payload.waiterAddress.trim() : "";
-  if (chatId === "") return;
-  if (compactWaitNotified.size > 500) compactWaitNotified.clear();
-  compactWaitNotified.add(payload.spanId);
-  try {
-    void deliverOutbound({
-      channel: "telegram",
-      target: chatId,
-      text: translate("srv.compact.waitNotice"),
-      label: "compact-wait",
-      notice: true, // 인프라 통지 — 비서 발화 아님.
-      observeThreadKey: tk,
-    }).catch(() => {
-      /* 안내 실패는 요약·턴에 영향 0 */
-    });
-  } catch {
-    /* 안내 실패는 요약·턴에 영향 0 */
-  }
+  if (tk === "" || isDerivedThread(tk) || payload.waiterChannel !== "telegram" || chatId === "") return;
+  // 통째로 빠졌거나 가운데가 생략됐을 때만 — 도구 기록만 빠진 것은 대화가 이어지는 데 지장이 없다.
+  if (!(Number(payload.droppedTurns) > 0 || Number(payload.clippedTurns) > 0)) return;
+  const key = `${tk}\u0000${chatId}`;
+  const now = Date.now();
+  if (now - (trimNoticeSentAt.get(key) ?? 0) < TRIM_NOTICE_QUIET_MS) return;
+  if (trimNoticeSentAt.size > 500) trimNoticeSentAt.clear();
+  trimNoticeSentAt.set(key, now); // 보내는 동안의 겹침도 막는다 — 못 보냈으면 아래에서 되돌린다.
+  const failed = (): void => { if (trimNoticeSentAt.get(key) === now) trimNoticeSentAt.delete(key); };
+  void deliverOutbound({
+    channel: "telegram",
+    target: chatId,
+    text: translate("srv.history.trimmed"),
+    label: "history-trimmed",
+    notice: true, // 인프라 통지 — 비서 발화 아님.
+    observeThreadKey: tk,
+  }).then((r) => { if (!r.delivered) failed(); }, failed);
 };
 /** 메인 턴 지연 통지 — threadKey 당 1회. 턴이 끝나면 아래 구독이 지운다(다음 턴엔 다시 알림). */
 const mainTurnSlowNotified = new Set<string>();
@@ -3824,12 +3818,8 @@ const subscribeWorkerToolSlowNotify = (): void => {
       if (doneTk !== "") mainTurnSlowNotified.delete(doneTk);
       return;
     }
-    if (COMPACT_END_EVENTS.has(event.type)) {
-      if (typeof event.payload.spanId === "string") compactWaitNotified.delete(event.payload.spanId);
-      return;
-    }
-    if (event.type === "llm.compacting") {
-      notifyCompactWait(event.payload);
+    if (event.type === "llm.history_trimmed") {
+      notifyHistoryTrimmed(event.payload);
       return;
     }
     if (event.type !== "llm.tool_slow") return;

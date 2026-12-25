@@ -82,7 +82,7 @@ export const check: RegressionCheck = {
     const { clearThreadSummary } = await import("../../store/thread-summaries.js");
 
     initStore();
-    const TK = "regr:summary-effort";
+    const TK = "agent:regr-summary-effort";
     clearThreadSummary("http-bridge", TK);
     indexCodexTurn({ channel: "http-bridge", threadKey: TK, claudeSessionId: "regr-eff-sid" });
     const turnCount = 200;

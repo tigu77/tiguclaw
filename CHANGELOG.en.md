@@ -22,7 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Clicking an attachment card or a file link in a dashboard reply now opens the file. Formatted Markdown, text, PDFs, images, video, and audio open in a new tab. Documents such as PowerPoint are downloaded, except that a link in a reply opens its default app when you're on the computer running tiguclaw and the file is in a registered project or the `workspace` folder in your tiguclaw home. [What happens for each file type](docs/features.en.md#opening-files-and-the-file-menu)
+- Switching to another AI model no longer makes you wait while the earlier conversation is summarized. If a conversation is too long to send in full, the model gets the most recent part, you're told that some was left out, and the summarizing happens after the reply. Summaries Claude makes when it compacts a conversation now carry over to other models.
+- Clicking an attachment card or a file link in a dashboard reply now opens the file. Formatted Markdown, text, PDFs, images, video, and audio open in a new tab. Documents such as PowerPoint are downloaded, except that a link in a reply opens its default app when you're on the computer running tiguclaw and the file is in a registered project or the `workspace` folder in your tiguclaw home. Links to Windows paths work when written as `C:\…`, too. [What happens for each file type](docs/features.en.md#opening-files-and-the-file-menu)
 - In dashboard conversations, the assistant now writes files it mentions as links you can click. When the same reply also goes to Telegram, it shows the file name and path as text.
 - The dashboard now shows a small `#number` before each scheduled item's name, so you can find the one the assistant refers to.
 - Schedule lists now describe how often something repeats in plain words, such as «Daily at 09:00». The next run and end time are shown in the schedule's own time zone. Patterns that are hard to put into words still appear as the original Cron expression.
@@ -33,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The model profile menu in the dashboard chat could show «Default» when a different profile was in use. It now shows the choice saved on the server, including a model set directly with `/model`. Until it can confirm that choice, it says it’s checking or couldn’t check.
+- On Windows, using the dashboard's open button (↗) on a file such as a `.bat`, an `.exe`, or a shortcut inside a registered project could run it. These files are no longer opened, and you're told why. The same goes for scripts such as `.js` and `.py`, which opening can also run on Windows. We haven't confirmed this on Windows itself.
+- On GPT and OpenAI-compatible models with a request size limit you set yourself, a reply could be refused partway through when you pasted a long text and tool results piled up. The assistant now trims the earlier conversation and keeps going, and tells you why if the pasted text and tool results alone exceed the limit.
+- Fixed Gemini being refused when it tried to change several places in one file at once. Each change is shown separately.
 - When you download a file from the dashboard, the browser now receives its full size.
 - When several pieces of work in one conversation stopped at usage limits, they all waited for the latest reset. Each one now resumes when its own limit resets.
 - Timer times given without a time zone were read in the time zone of the computer running tiguclaw instead of the schedule's own.

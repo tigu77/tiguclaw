@@ -49,9 +49,13 @@ export const writeForkRecords = (f: ForkRecordInput): void => {
     // ★물려줄 요약·활성 경계는 **이 읽기**로 검사하고 아래에서 같은 행을 복사한다(트랜잭션은 동기라 그 사이 바뀌지 않는다).
     //  요약이 상한 T 너머까지 접었으면 그 요약엔 갈라진 지점 **뒤** 내용이 섞여 있다 · 경계가 갈라진 시각 뒤면 그 시점의 경계를 모른다.
     //  끝에서 가르면 T 가 «지금» 의 최대라 요약 검사는 저절로 통과하고, 경계 검사는 하지 않는다(시각 없음 = 전부 물려받음).
-    const sum = db.prepare(`SELECT compacted_through FROM thread_summaries WHERE thread_key = ?`).get(f.parentKey) as { compacted_through: number } | undefined;
+    const sum = db.prepare(`SELECT compacted_through, merged_until FROM thread_summaries WHERE thread_key = ?`).get(f.parentKey) as { compacted_through: number; merged_until: number | null } | undefined;
     if (sum !== undefined && sum.compacted_through > f.throughTranscriptId) {
       throw new ForkRecordRejected("summarized", `요약 워터마크 ${sum.compacted_through} > 상한 ${f.throughTranscriptId}`);
+    }
+    // Claude 요약이 합쳐진 글은 워터마크보다 **뒤** 내용까지 품을 수 있다 — 그 압축이 갈라낼 답보다 늦으면 같은 사유로 거절한다.
+    if (f.throughTs !== undefined && (sum?.merged_until ?? 0) > f.throughTs) {
+      throw new ForkRecordRejected("summarized", `합쳐진 Claude 요약의 시각 ${sum!.merged_until} > 갈라진 시각 ${f.throughTs}`);
     }
     const cb = db.prepare(`SELECT boundary_ts FROM context_boundaries WHERE channel = ? AND thread_key = ?`).get(f.channel, f.parentKey) as { boundary_ts: number } | undefined;
     if (f.throughTs !== undefined && cb !== undefined && cb.boundary_ts > f.throughTs) {
@@ -76,8 +80,12 @@ export const writeForkRecords = (f: ForkRecordInput): void => {
       ).run(f.channel, f.childKey, f.sdk.sessionId, f.sdk.jsonlPath, now, f.sdk.lines, f.sdk.bytes);
     }
     const copy = (sql: string, ...args: unknown[]): void => { db.prepare(sql).run(...args); };
-    copy(`INSERT INTO thread_summaries (thread_key, summary, compacted_through, updated_at)
-            SELECT ?, summary, compacted_through, ? FROM thread_summaries WHERE thread_key = ?`, f.childKey, now, f.parentKey);
+    copy(`INSERT INTO thread_summaries (thread_key, summary, compacted_through, updated_at, merged_until)
+            SELECT ?, summary, compacted_through, ?, merged_until FROM thread_summaries WHERE thread_key = ?`, f.childKey, now, f.parentKey);
+    // 갈라낼 답보다 늦은 Claude 요약은 «아직 안 일어난 일» 을 담았다 — 거절하지 않고 빼고 간다(원문이 그대로 있고, Claude 는 SDK 복제로 잇는다).
+    copy(`INSERT INTO thread_sdk_summaries (thread_key, session_id, summary, through, at)
+            SELECT ?, session_id, summary, through, at FROM thread_sdk_summaries WHERE thread_key = ? AND at <= ?`,
+      f.childKey, f.parentKey, f.throughTs ?? Number.MAX_SAFE_INTEGER);
     copy(`INSERT INTO context_boundaries (channel, thread_key, boundary_ts, created_at)
             SELECT channel, ?, boundary_ts, ? FROM context_boundaries WHERE channel = ? AND thread_key = ?`, f.childKey, now, f.channel, f.parentKey);
     copy(`INSERT INTO session_projects (thread_key, project_path, linked_at)

@@ -466,10 +466,37 @@
         }
         return html;
       };
+      /**
+       * 링크 주소가 `C:\…` 로 적힌 Windows 경로면 `\` 를 **폴더 구분자**로 읽는 marked 토크나이저(2026-12-25).
+       *  마크다운은 `\.`·`\_`·`\(` 를 이스케이프로 풀어 `C:\Users\me\.tiguclaw` 가 `C:\Users\me.tiguclaw` 라는 다른 경로가 됐다.
+       *  ★글을 미리 고치지 않고 **링크를 읽는 자리**에서 한다 — 코드·일반 글·웹 주소는 marked 가 이미 갈라 두었다.
+       *  `C:\\…`(바르게 이스케이프한 것)와 `C:/…` 는 마크다운 규칙 그대로 둔다. `[이름]: 주소` 정의도 같은 길이다.
+       */
+      const MD_WINDOWS_DEST = /^<?(?:file:\/\/\/)?[a-z]:\\(?!\\)/i;
+      const windowsPathTokenizer = (opts) => {
+        const tk = new window.marked.Tokenizer(opts);
+        for (const [kind, ruleOf] of [["link", (r) => r.inline.link], ["def", (r) => r.block.def]]) {
+          const base = tk[kind];
+          tk[kind] = (src) => {
+            const cap = ruleOf(tk.rules).exec(src);
+            const dest = cap ? cap[2] : "";
+            if (!MD_WINDOWS_DEST.test(dest)) return base.call(tk, src);
+            // 같은 길이의 `/` 로 바꿔 읽힌 뒤 되돌린다 — 괄호 짝을 셀 때도 `\` 에 속지 않는다.
+            const at = src.indexOf(dest, src.indexOf(cap[1]) + cap[1].length + 2);
+            const token = base.call(tk, src.slice(0, at) + dest.replace(/\\/g, "/") + src.slice(at + dest.length));
+            if (!token) return token;
+            token.raw = src.slice(0, token.raw.length);
+            token.href = token.href.replace(/^(file:\/\/\/)?(.*)$/i, (_m, scheme, p) => (scheme || "") + p.replace(/\/+/g, "\\"));
+            return token;
+          };
+        }
+        return tk;
+      };
       const renderMarkdown = (src) => {
         // marked·sanitize 실패 시 평문 폴백(happy-path 금지).
         // 블록마다 따로 HTML 로 만든 뒤 잇는다(`marked.parse` 와 같은 결과 — 그 둘을 이은 것이 parse 다). 합친 문서를 한 번에 정화한다.
         const opts = Object.assign({}, window.marked.defaults, { gfm: true, breaks: true });
+        if (/[a-z]:\\/i.test(src)) opts.tokenizer = windowsPathTokenizer(opts);
         const tokens = window.marked.lexer(sealFences(src), opts);
         const html = tokens
           .map((t) => {

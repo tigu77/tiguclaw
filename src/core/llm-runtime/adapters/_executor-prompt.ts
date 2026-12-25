@@ -2,11 +2,12 @@
  * **외부 실행기에 보내는 한 요청의 조립** (2026-12-23, `docs/decisions/2026-12-23-executor-plugin-structure.md` §3-1·§3-2). 순수 함수.
  *
  * ★상대가 자르게 두지 않는다 — 넘치면 오류 없이 **현재 요청**이 사라진다(시험). 그래서 UTF-8 바이트를 재며 채운다: 현재 요청(필수) →
- *  최신 두 행의 앞·뒤 최소 몫 → 요약 → 최근 글 → 남는 자리에 도구 기록.
+ *  최신 두 행의 앞·뒤 최소 몫 → 요약(최근 글이 다 안 들어가면 남는 자리의 절반까지) → 최근 글 → 남는 자리에 도구 기록.
  */
 import { stripInternalRuntimeScaffolding } from "../../outbound-sanitize.js";
 import type { CodexTurnWithId } from "../../../store/memory.js";
 import { toolResultRef } from "../../../store/tool-recall.js";
+import { droppedTurnsNote } from "./openai-codex-oauth-history.js";
 
 export const utf8Bytes = (s: string): number => Buffer.byteLength(s, "utf8");
 
@@ -25,7 +26,6 @@ const SUMMARY_HEAD = "## 이전 대화 요약";
 const TURNS_HEAD = "## 이전 대화";
 // ★요청은 언제나 이 글로 시작한다 — `/` 로 시작하면 상대가 자기 명령으로 읽는다.
 const CURRENT_HEAD = "## 현재 요청";
-const droppedNote = (n: number): string => `(앞선 대화 ${n}개가 길이 때문에 빠졌습니다)`;
 const clipNote = (n: number): string => `\n…(가운데 ${n}자 생략)…\n`;
 const droppedToolsNote = (n: number): string => `(앞선 도구 기록 ${n}개가 길이 때문에 빠졌습니다)`;
 const droppedSaidNote = (n: number): string => `(앞선 추가 지시 ${n}개가 길이 때문에 빠졌습니다)`;
@@ -33,7 +33,7 @@ const droppedSaidNote = (n: number): string => `(앞선 추가 지시 ${n}개가
 const RESUME_HEAD =
   "〔이어지는 대화입니다. 앞선 `<system-reminder>` 의 상황(시각·연결한 프로젝트·진행 중인 작업 등)은 그때의 것입니다. 지금 상황은 아래에 적힌 것이 전부이고, 앞에는 있었는데 아래에 없는 것은 끝났거나 해제된 것입니다. 앞서 나눈 말과 사용자가 부탁한 것은 그대로 이어집니다.〕";
 const FRAME_BYTES = Math.max(
-  utf8Bytes([HISTORY_OPEN, HISTORY_CLOSE, SUMMARY_HEAD, TURNS_HEAD, CURRENT_HEAD, droppedNote(9_999_999), droppedToolsNote(9_999_999), droppedSaidNote(9_999_999)].join("\n\n")) + 64,
+  utf8Bytes([HISTORY_OPEN, HISTORY_CLOSE, SUMMARY_HEAD, TURNS_HEAD, CURRENT_HEAD, droppedTurnsNote(9_999_999), droppedToolsNote(9_999_999), droppedSaidNote(9_999_999)].join("\n\n")) + 64,
   utf8Bytes([RESUME_HEAD, CURRENT_HEAD].join("\n\n")) + 64,
 );
 
@@ -119,7 +119,9 @@ export const assembleExecutorPrompt = (o: {
   const reserved = Math.min(left, reserve.reduce((a, b) => a + b, 0));
 
   const wantSummary = o.summary.trim();
-  const summary = wantSummary === "" ? "" : clip(wantSummary, left - reserved - 2);
+  // 다 들어가면 그대로, 아니면 절반까지(최근 글이 덜 쓰면 그만큼 더) — 요약이 최근 대화를 통째로 밀어내지 않게.
+  const summaryRoom = Math.min(left - reserved, Math.max(Math.floor(left / 2), left - rows.reduce((n, r) => n + cost(r.full), 0)));
+  const summary = wantSummary === "" ? "" : clip(wantSummary, summaryRoom - 2);
   left -= cost(summary);
 
   let clippedTurns = 0;
@@ -168,7 +170,7 @@ export const assembleExecutorPrompt = (o: {
   const history = [
     ...(summary !== "" ? [SUMMARY_HEAD, summary] : []),
     ...(rows.length > 0 ? [TURNS_HEAD] : []),
-    ...(droppedTurns > 0 ? [droppedNote(droppedTurns)] : []),
+    ...(droppedTurns > 0 ? [droppedTurnsNote(droppedTurns)] : []),
     ...(droppedSaid > 0 ? [droppedSaidNote(droppedSaid)] : []),
     ...(droppedTools > 0 ? [droppedToolsNote(droppedTools)] : []),
     ...rows.slice(droppedTurns).flatMap((r) => [...r.lines.filter((_, k) => r.kept.has(k)).map((l) => l.text), r.shown ?? ""]),

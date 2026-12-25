@@ -27,7 +27,7 @@ initStore();
 const fakeBin = path.join(home, "bin");
 const launchLog = path.join(home, "launched");
 mkdirSync(fakeBin);
-for (const n of ["open", "xdg-open"]) writeFileSync(path.join(fakeBin, n), `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a" >> '${launchLog}'; done\ncase "$*" in *fail*) exit 1;; esac\n`, { mode: 0o755 });
+for (const n of ["open", "xdg-open", "explorer"]) writeFileSync(path.join(fakeBin, n), `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a" >> '${launchLog}'; done\ncase "$*" in *fail*) exit 1;; esac\n`, { mode: 0o755 });
 process.env.PATH = fakeBin + path.delimiter + String(process.env.PATH);
 process.env.DISPLAY = ":0";
 const token = issueToken("regr-read", "read").token;
@@ -284,6 +284,58 @@ const workspaceCases = async (): Promise<Record<string, unknown>> => {
 };
 const workspace = process.platform === "win32" ? { skipped: "여는 명령을 가짜로 바꿀 수 없다" } : await workspaceCases();
 
+// ── Windows 의 «열기» — 2026-12-25. 실행 권한 비트가 없어 확장자로만 거른다. 이 컴퓨터를 Windows 라고 속이고 가짜 explorer 로 진짜 라우트를 두드린다. ──
+const windowsCases = async (): Promise<Record<string, unknown>> => {
+  const { translate } = await import("../../core/i18n.js");
+  const nodeFs = await import("node:fs");
+  const ran = (): string[] => (existsSync(launchLog) ? readFileSync(launchLog, "utf8").trimEnd().split("\n") : []);
+  const settle = async (n: number): Promise<string[]> => { for (let i = 0; i < 50 && ran().length < n; i++) await sleep(100); return ran().sort(); };
+  const real = (ps: string[]): string[] => ps.map((p) => realpathSync(p)).sort();
+  // 앞의 검사가 workspace/ 를 밖을 가리키는 링크로 바꿔 두었다 — 진짜 폴더로 되돌린다.
+  const ws = getPaths().workspace;
+  rmSync(ws);
+  mkdirSync(ws);
+  const runs = ["run.bat", "SETUP.EXE", "a.lnk", "a.vbs", "a.js", "a.py", "a.sh", "a.ps1", "a.msp", "a.CHM", "a.application", "a.settingcontent-ms", "a.iso", "보고서.pdf.exe", "a.bat.", "a.bat. .", ".bat", ".lnk.", "a.vsto", "a.wsb", "a.txt:b.bat", "a.bat::$DATA"];
+  const opens = ["note.md", "main.ts", "표 (1).xlsx", "이름.bat.txt", "bat", "v1.2 메모.", ".gitignore"];
+  const dirs = [proj, ws].map((d) => path.join(d, "win"));
+  for (const d of dirs) { mkdirSync(d); mkdirSync(path.join(d, "example.com")); for (const n of [...runs, ...opens]) put(path.join(d, n), "x"); }
+  const viaLink = dirs.map((d) => path.join(d, "메모.txt")).filter((l, i) => links.linkFile(path.join(dirs[i]!, "run.bat"), l) === true);
+  // 짧은 이름(8.3) — 디스크가 아는 이름은 .native 만 준다.
+  const short = dirs.map((d) => put(path.join(d, "SETUP~1.SET"), "x"));
+  const native = nodeFs.default.realpathSync.native;
+  const longName = ((p: string) => String(native(p)).replace(/SETUP~1\.SET$/, "setup.settingcontent-ms")) as unknown as typeof native;
+
+  // 이 컴퓨터(macOS·Linux)에서는 프로젝트 안의 같은 파일이 종전대로 열린다.
+  rmSync(launchLog, { force: true });
+  const here = ["run.bat", "a.js", "a.py"].map((n) => path.join(dirs[0]!, n));
+  const kept = [] as number[]; for (const p of here) kept.push((await openPath(p)).status);
+  const keptRan = await settle(here.length);
+
+  const was = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...was, value: "win32" });
+  nodeFs.default.realpathSync.native = longName;
+  try {
+    rmSync(launchLog, { force: true });
+    const why = translate("srv.fileLaunch.executable");
+    const opened: string[] = [];
+    // 거절을 전부 보낸 뒤 허용을 보내, 적힌 것이 허용한 것뿐인지 본다.
+    for (const p of [...dirs.flatMap((d) => runs.map((n) => path.join(d, n))), ...viaLink]) {
+      const a = await openPath(p);
+      const b = await fetch(`http://127.0.0.1:${port}/file-launch`, { method: "POST", headers: { Authorization: `Bearer ${writer}`, "Content-Type": "application/json" }, body: JSON.stringify({ path: p }) });
+      if (a.status !== 403 || a.error !== why || b.status !== 403) opened.push(`${path.relative(home, p)}:${a.status}/${b.status}`);
+    }
+    for (const p of short) { const a = await openPath(p); if (a.status !== 403 || a.error !== why) opened.push(`${path.relative(home, p)}:${a.status}`); }
+    const allowed = [...dirs.flatMap((d) => [...opens, "example.com"].map((n) => path.join(d, n))), put(path.join(dirs[0]!, ".env.local"), "x")];
+    const refusedOk: string[] = [];
+    for (const p of allowed) { const a = await openPath(p); if (a.status !== 200) refusedOk.push(`${path.relative(home, p)}:${a.status}`); }
+    return { kept, keptRan, keptWant: real(here), links: viaLink.length, opened, refusedOk, ran: await settle(allowed.length), want: real(allowed) };
+  } finally {
+    nodeFs.default.realpathSync.native = native;
+    Object.defineProperty(process, "platform", was);
+  }
+};
+const windows = process.platform === "win32" ? { skipped: "여는 명령을 가짜로 바꿀 수 없다" } : await windowsCases();
+
 // 임시 폴더는 두 표기(`/var/…`·`/private/var/…`)로 올 수 있다 — 같은 **파일**인지 보게 양쪽을 진짜 경로로 맞춘다.
 const invokedVerify = (await getSkillFile("verify", home))?.filePath;
 const out = {
@@ -292,6 +344,7 @@ const out = {
   opened,
   launched,
   workspace,
+  windows,
   envLink: envLink === true ? await both(q("rel", "box/plain.md")) : { skipped: envLink },
   secretNameLink: secretNameLink === true ? await both(q("rel", "box/.env.local")) : { skipped: secretNameLink },
   alias: aliasLink === true ? (await get("/file-target?" + q("rel", "box/alias.md"))).body : { skipped: aliasLink },

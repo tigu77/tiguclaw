@@ -382,6 +382,66 @@ const main = async (): Promise<void> => {
         ...(limit === 100_000 ? { boundary: fixed(99700), beyond: fixed(99701) } : {}) });
       return;
     }
+    case "input-cap-history": {
+      // 요청 전체 상한을 직접 정한 모델에 상한 근처 글을 붙여넣는다 — 이력이 자리를 넘겨 답이 거절되면 안 된다.
+      const home = subHome({ models: { limits: { "codex:gpt-fake": { maxInputChars: 300_000 } } } });
+      const { initStore } = await import("../../store/sessions.js");
+      const M = await import("../../store/memory.js");
+      const S = await import("../../store/thread-summaries.js");
+      initStore();
+      const got: unknown[] = [];
+      for (const [summary, len, pairs] of [[0, 2_000, 15], [3_000, 2_000, 15], [20_000, 2_000, 15], [0, 10, 500]] as const) for (const paste of [195_000, 209_000, 221_000, 226_000]) {
+        const threadKey = `dashboard:afc-cap-${summary}-${len}-${paste}`;
+        for (let i = 0; i < pairs; i++) M.appendApiTurn({ channel: "cli", threadKey, claudeSessionId: threadKey, userContent: `질문${i}\n` + "가".repeat(len), assistantContent: `답${i}\n` + "나".repeat(len) });
+        if (summary > 0) S.upsertThreadSummary({ threadKey, summary: "요".repeat(summary), compactedThrough: 1 });
+        const r = await runCodex(() => streamResponse([textDelta("보내졌다"), completed("r1")]), { text: "로".repeat(paste), threadKey });
+        got.push({ summary, len, paste, outcome: r.outcome, calls: r.calls, chars: r.bodies[0]?.length, last: r.bodies[0]?.includes(`답${pairs - 1}\\n`) ?? false, told: r.bodies[0]?.includes("길이 때문에 이번 입력에서") ?? false });
+      }
+      // 짧은 말이 많은 대화 — 글자만 재면 이력 상한에 다 들어가지만 메시지 틀까지 더하면 요청 전체 상한을 넘는다.
+      writeFileSync(path.join(home, "settings.json"), JSON.stringify({ models: { limits: { "codex:gpt-fake": { maxInputChars: 210_000 } } } }));
+      const short: unknown[] = [];
+      for (const paste of [1_000, 60_000, 100_000, 120_000]) {
+        const threadKey = `dashboard:afc-cap-short-${paste}`;
+        for (let i = 0; i < (paste === 1_000 ? 200 : 300); i++) M.appendApiTurn({ channel: "cli", threadKey, claudeSessionId: threadKey, userContent: `질문${i}\n` + "가".repeat(95), assistantContent: `답${i}\n` + "나".repeat(95) });
+        const r = await runCodex(() => streamResponse([textDelta("보내졌다"), completed("r1")]), { text: "로".repeat(paste), threadKey });
+        short.push({ paste, outcome: r.outcome, calls: r.calls, chars: r.bodies[0]?.length, first: r.bodies[0]?.includes("질문0\\n") ?? false, last: r.bodies[0]?.includes(paste === 1_000 ? "답199\\n" : "답299\\n") ?? false, told: r.bodies[0]?.includes("길이 때문에 이번 입력에서") ?? false });
+      }
+      print({ got, short });
+      return;
+    }
+    case "input-cap-tools": {
+      // 첫 요청은 들어갔는데 도구 결과가 쌓여 요청 전체 상한을 넘는다 — 이력을 줄여 끝까지 답하고, 다 빼도 넘을 때만 이유를 말한다.
+      const home = subHome({ models: { limits: { "codex:gpt-fake": { maxInputChars: 300_000 } } } });
+      const { initStore } = await import("../../store/sessions.js");
+      const M = await import("../../store/memory.js");
+      const { getEventBus } = await import("../../core/eventbus.js");
+      initStore();
+      let trims = 0;
+      getEventBus().subscribe((e) => { if (e.type === "llm.history_trimmed") trims += 1; });
+      const plain = path.join(home, "plain.txt"), small = path.join(home, "small.txt"), quotes = path.join(home, "quotes.txt");
+      writeFileSync(plain, ("도".repeat(99) + "\n").repeat(120));
+      writeFileSync(small, ("도".repeat(99) + "\n").repeat(30));
+      writeFileSync(quotes, "\"".repeat(11_000));
+      const got: unknown[] = [];
+      // [이름, 붙인 글, 쌍 수, 이력 글자, 도구가 읽는 파일, 도구 횟수]
+      for (const [name, paste, pairs, ch, file, steps] of [
+        ["한 번", 205_000, 15, "가", plain, 1], ["쌓임", 180_000, 15, "가", plain, 3], ["따옴표 이력", 190_000, 5, "\"", plain, 1],
+        ["따옴표 결과", 100_000, 0, "가", quotes, 8], ["다 빼도 넘침", 215_000, 15, "가", plain, 3], ["작은 결과 여럿", 205_000, 15, "가", small, 3],
+      ] as const) {
+        const threadKey = `dashboard:afc-tools-${got.length}`;
+        for (let i = 0; i < pairs; i++) M.appendApiTurn({ channel: "cli", threadKey, claudeSessionId: threadKey, userContent: `질문${i}\n` + ch.repeat(2_000), assistantContent: `답${i}\n` + ch.repeat(2_000) });
+        trims = 0;
+        const r = await runCodex((n) => n <= steps
+          ? streamResponse([...fnCall("Bash", { command: `cat ${file}` }, `c${n}`), completed(`r${n}`)])
+          : streamResponse([textDelta("끝까지 답함"), completed(`r${n}`)]), { text: "로".repeat(paste), threadKey, cwd: home });
+        const last = r.bodies.at(-1) ?? "", input = (JSON.parse(last) as { input: Array<{ type: string; role?: string }> }).input;
+        got.push({ name, outcome: r.outcome, text: r.text.slice(0, 300), calls: r.calls, max: Math.max(...r.bodies.map((b) => b.length)), trims,
+          kept: (r.bodies[0]?.match(/질문\d+\\n/g) ?? []).length - (last.match(/질문\d+\\n/g) ?? []).length, prev: last.includes(`답${pairs - 1}\\n`), told: last.includes("길이 때문에 이번 입력에서"),
+          asked: input.filter((it) => JSON.stringify(it).includes("로".repeat(1_000))).length, outs: input.filter((it) => it.type === "function_call_output").length, items: r.items.length });
+      }
+      print({ got });
+      return;
+    }
     case "swallow-redacts": {
       // 부작용 뒤 일반 실패는 삼켜 부분 보고를 지키되(partial-report-survives-cut), 백엔드 원문의 비밀은 가린다.
       const r = await runCodex((n) =>

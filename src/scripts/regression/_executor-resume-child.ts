@@ -4,11 +4,11 @@ import path from "node:path";
 import { check, connect, done, home, mock, rt, run, serviceStops, sleep, until, use, wire, writeMockPlugin } from "./_executor-harness.js";
 import { createSteeringChannel, UserCancelledError } from "../../core/steering.js";
 import { linkProject, unlinkProject } from "../../core/session-projects.js";
-import { addMemory, appendApiTurn, getMemory, updateMemory } from "../../store/memory.js";
+import { addMemory, appendApiTurn, getMemory, loadThreadHistoryWithIds, updateMemory } from "../../store/memory.js";
 import { saveSession, setThreadArchived } from "../../store/sessions.js";
 import { upsertProject } from "../../store/projects.js";
 import { resetThreadContext } from "../../store/thread-reset.js";
-import { getThreadSummary } from "../../store/thread-summaries.js";
+import { getThreadSummary, upsertThreadSummary } from "../../store/thread-summaries.js";
 import { settleThreadCompaction } from "../../core/llm-runtime/adapters/openai-codex-oauth-history.js";
 import { __resumeForTest, dropConversation } from "../../core/llm-runtime/adapters/_executor-resume.js";
 import type { ExecutorOpenOptions, ExecutorPrompt, ExecutorResult } from "../../core/llm-runtime/executor-registry.js";
@@ -255,14 +255,48 @@ const count = (texts: string[] | undefined, s: string): number => (texts ?? []).
   check("4 새 대화를 열면 요약과 요약 뒤 원문으로 시작한다", !fresh.resumed && fresh.text.includes("요약표식-") && fresh.text.includes("## 이전 대화") && !fresh.text.includes("긴물음-0\n"), fresh.text.slice(0, 400));
 }
 {
-  // 요약이 계속 실패해 이력이 요청 한계를 넘으면 — 빠진 채 연 대화는 잇지 않는다.
+  // 다 못 싣고 연 대화 — 정리되지 않는 동안엔 그대로 잇고, 정리돼 이제 들어가면 **한 번만** 새로 연다(2026-12-25).
   const tk = thread();
   seed(tk, Array.from({ length: 24 }, (_, i) => [`묵은말${i} ${"가나다라마 ".repeat(700)}`, `묵은답${i} ${"가나다라마 ".repeat(700)}`] as [string, string]));
   h = { summary: async () => ({ ok: false, reason: "failed", detail: "x" }) };
   const a = await say(tk, "하나");
   const b = await say(tk, "둘");
+  h = { summary: async () => ({ ok: true, text: `${SUMMARY} 정리표식` }) };
+  const c = await say(tk, "셋");
+  const d = await say(tk, "넷");
+  const why = lastWhy();
+  const e = await say(tk, "다섯");
+  const f = await say(tk, "여섯");
   h = {};
-  check("4 요약이 실패해도 최근 이력으로 답하고, 이력이 빠진 채 연 대화는 잇지 않는다", a.text.includes("길이 때문에 빠졌습니다") && a.text.includes("묵은답23") && !b.resumed && infos.some((l) => l.includes("이력이 길이 때문에 빠진 채 열림")), { b: b.resumed, infos: infos.slice(-2) });
+  check("4 요약이 실패해도 최근 이력으로 답하고, 정리되지 않은 동안엔 매번 다시 열지 않고 그대로 잇는다", a.text.includes("길이 때문에 이번 입력에서 빠졌습니다") && a.text.includes("묵은답23") && !a.resumed && b.resumed && c.resumed && c.conv === a.conv, [a, b, c].map((t) => [t.conv, t.resumed]));
+  check("4 정리가 끝나 빠졌던 이력이 들어가면 한 번만 새로 열고(요약·그 사이의 말 포함), 그 뒤로는 계속 잇는다", !d.resumed && why.includes("빠졌던 이력이 정리돼 이제 들어감") && d.text.includes("정리표식") && ["하나", "둘", "셋"].every((m) => d.text.includes(m)) && !d.text.includes("길이 때문에") && e.resumed && f.resumed && f.conv === d.conv, { why, seen: [d, e, f].map((t) => [t.conv, t.resumed]) });
+}
+{
+  // 덜 빠지게 됐을 때마다 — 통째로 빠짐·요약 생략(2) → 가운데만 생략(1) → 없음(0).
+  const big = `긴말-머리 ${"바".repeat(70_000)} 긴말-꼬리`;
+  const olds = Array.from({ length: 24 }, (_, i) => [`묵은말${i} ${"가나다라마 ".repeat(700)}`, `묵은답${i} ${"가나다라마 ".repeat(700)}`] as [string, string]);
+  /** 심은 대화를 열어 한 번 잇고, 요약을 놓은 뒤(까지 접음) 다시 말한다 — 새로 여나. */
+  const steps = async (talk: [string, string][], first: string | undefined, puts: [string, (ids: number[]) => number][], secondAnswer?: string): Promise<boolean[]> => {
+    const tk = thread();
+    seed(tk, talk);
+    if (first !== undefined) upsertThreadSummary({ threadKey: tk, summary: first, compactedThrough: 0 });
+    h = { summary: async () => ({ ok: false, reason: "failed", detail: "x" }) };
+    const got = [await say(tk, "하나")];
+    if (secondAnswer !== undefined) h = { ...h, answer: () => secondAnswer };
+    got.push(await say(tk, "둘"));
+    h = { summary: h.summary! };
+    for (const [summary, upTo] of puts) { upsertThreadSummary({ threadKey: tk, summary, compactedThrough: upTo(loadThreadHistoryWithIds("dashboard" as never, tk).map((t) => t.id)) }); got.push(await say(tk, "또"), await say(tk, "또또")); }
+    h = {};
+    return got.map((t) => t.resumed);
+  };
+  const all = (ids: number[]): number => ids.at(-1)!;
+  const seen = {
+    "통째로 → 가운데만": await steps(olds, undefined, [[SUMMARY, (ids) => ids.at(-3)!]], big),
+    "가운데만 → 없음": await steps([[big, "짧은 답"]], undefined, [[SUMMARY, all]]),
+    "요약 생략 → 없음": await steps([["짧은 질문", "짧은 답"]], `요약머리 ${"사".repeat(70_000)}`, [[SUMMARY, all]]),
+  };
+  check("4 빠진 정도가 낮아질 때마다 한 번 새로 열어 채운다(통째로 빠짐·요약 생략 → 가운데만 → 없음)",
+    seen["통째로 → 가운데만"].join() === "false,true,false,true" && seen["가운데만 → 없음"].join() === "false,true,false,true" && seen["요약 생략 → 없음"].join() === "false,true,false,true", seen);
 }
 {
   // 도구 기록이 자리보다 많으면 빠진 수를 적는다.

@@ -32,8 +32,12 @@ import {
 } from "../../../store/memory.js";
 import {
   getThreadSummary,
+  isUsableSummary,
+  MIN_USABLE_SUMMARY_CHARS,
+  SUMMARY_SECTION_SEP,
   upsertThreadSummary,
 } from "../../../store/thread-summaries.js";
+export { isUsableSummary, MIN_USABLE_SUMMARY_CHARS, SUMMARY_SECTION_SEP };
 import type { RegionASdkInput, TurnContextPolicy } from "../types.js";
 import type { SteeringInput } from "../../steering.js";
 import { isDerivedThread } from "../../threadkey.js";
@@ -1075,23 +1079,19 @@ export const isCancelled = (e: unknown): boolean => {
 
 // ─── 기다리는 구간 (2026-11-19 GitHub #3, docs/decisions/2026-11-19-issue3-compaction-progress-fix.md §2) ───────────────
 /**
- * ★사용자가 **요약 때문에 기다리는 한 구간**을 시작 1·끝 1 로 묶는 장부. 종전엔 시작·끝이 «원문 접기» 에만 묶여 재압축만·잠금 대기에선
+ * ★**요약이 도는 한 구간**(사용자 대화는 답한 뒤 접기, 파생 스레드는 요청 때 접기)을 시작 1·끝 1 로 묶는 장부. 종전엔 시작·끝이 «원문 접기» 에만 묶여 재압축만·잠금 대기에선
  *  아무 안내가 없었고(F1·F2), 각 경로가 제 짝을 내면 대시보드 칸(대화당 하나)이 겹쳐 중복·조기 종료·잔여가 생긴다(통합 인계 핵심 보완).
  * ★참여자는 `compactThreadHistory` **호출 수명**으로 센다 — 잠금 체인(`threadLocks`)과 다르다(대기 중 취소된 요청은 체인엔 남아도 여기선 바로 빠진다).
- *  표시는 «기다리는 사람이 있나», 양보는 «줄 뒤가 있나» 라 서로 다른 질문이다. 수동 `/compact` 는 참여하지 않는다(자기 답이 있다).
+ *  수동 `/compact` 는 참여하지 않는다(자기 답이 있다).
  */
-type ProgressRole = "request" | "background";
 interface ProgressSpan {
   id: string;
   threadKey: string;
   adapter: string;
   opened: boolean;
   openedAt: number;
-  openedBy?: ProgressRole;
-  waitingAnnounced: boolean;
   closed: boolean;
-  requests: number;
-  background: number;
+  refs: number;
   foldedTurns: number;
   foldedChars: number;
   summaryChars: number;
@@ -1102,64 +1102,36 @@ interface ProgressSpan {
   yielded: boolean;
   discarded: boolean;
 }
-/**
- * 기다리는 요청의 **도달 좌표**(이 턴의 실채널·배달 주소) — 대기 안내를 받을 곳은 기다리는 그 요청이 안다(2026-11-19 Claude 검토 1-1).
- *  세션 메타(`setSessionChannelMeta`)는 턴이 **끝난 뒤** 갱신돼(router) 요청 중엔 직전 사람 인입을 가리킨다 — 공유 세션에서 채널을 바꾼
- *  첫 턴의 안내가 이전 채널로 가거나 빠졌다.
- */
-export interface ProgressWaiter { channel: ChannelName; address?: string }
-/** 한 호출의 참여 — 붙은 구간이 일찍 닫히면 다음 알림 때 새 구간에 다시 붙는다. */
-export interface ProgressHandle { span: ProgressSpan; role: ProgressRole; waiter?: ProgressWaiter }
+/** 한 호출의 참여. */
+export interface ProgressHandle { span: ProgressSpan }
 const progressSpans = new Map<string, ProgressSpan>();
 let progressSeq = 0;
-/** 잠금 대기가 이보다 짧으면 안내하지 않는다 — 짧은 무대기 경로(잠금 정리 지연 등)에 안내가 뜨지 않게(#3 설계 §2-2). */
-export const COMPACT_WAIT_NOTICE_MS = 1_500;
 
 const newProgressSpan = (threadKey: string, adapter: string): ProgressSpan => {
   const s: ProgressSpan = {
-    id: `cs${Date.now().toString(36)}${(progressSeq += 1).toString(36)}`, threadKey, adapter, opened: false, openedAt: 0, waitingAnnounced: false,
-    closed: false, requests: 0, background: 0, foldedTurns: 0, foldedChars: 0, summaryChars: 0, recompacted: 0, recompactedTo: 0,
+    id: `cs${Date.now().toString(36)}${(progressSeq += 1).toString(36)}`, threadKey, adapter, opened: false, openedAt: 0,
+    closed: false, refs: 0, foldedTurns: 0, foldedChars: 0, summaryChars: 0, recompacted: 0, recompactedTo: 0,
     cancelled: false, yielded: false, discarded: false,
   };
   progressSpans.set(threadKey, s);
   return s;
 };
-const attachProgress = (h: ProgressHandle): void => {
-  const cur = progressSpans.get(h.span.threadKey);
-  h.span = cur !== undefined && !cur.closed ? cur : newProgressSpan(h.span.threadKey, h.span.adapter);
-  if (h.role === "request") h.span.requests += 1; else h.span.background += 1;
+export const joinProgressSpan = (threadKey: string, adapter: string): ProgressHandle => {
+  const span = progressSpans.get(threadKey) ?? newProgressSpan(threadKey, adapter);
+  span.refs += 1;
+  return { span };
 };
-export const joinProgressSpan = (threadKey: string, adapter: string, role: ProgressRole, waiter?: ProgressWaiter): ProgressHandle => {
-  const cur = progressSpans.get(threadKey);
-  const h: ProgressHandle = {
-    span: cur !== undefined && !cur.closed ? cur : newProgressSpan(threadKey, adapter), role, ...(waiter !== undefined ? { waiter } : {}),
-  };
-  if (role === "request") h.span.requests += 1; else h.span.background += 1;
-  return h;
-};
-/**
- * 기다림이 **실제로 시작됐다** — 구간이 아직 안 열렸으면 시작(`llm.compacting`)을 한 번, 백그라운드가 연 구간에 요청이 처음 기다리면
- *  같은 `spanId` 로 `waiting:true` 를 한 번 더(대시보드는 새 줄 없음 · 텔레그램 안내의 계기). 붙은 구간이 일찍 닫혔으면 새 구간에 붙는다.
- */
+/** 접기가 **실제로 시작됐다** — 구간이 아직 안 열렸으면 시작(`llm.compacting`)을 한 번. */
 export const announceProgress = (h: ProgressHandle, pendingTurns: number): void => {
-  if (h.span.closed) attachProgress(h);
   const s = h.span;
-  const waiting = h.role === "request" && !isDerivedThread(s.threadKey);
-  if (s.opened && (!waiting || s.waitingAnnounced)) return;
-  const first = !s.opened;
-  if (first) { s.opened = true; s.openedAt = Date.now(); s.openedBy = h.role; }
-  if (waiting) s.waitingAnnounced = true;
+  if (s.opened) return;
+  s.opened = true;
+  s.openedAt = Date.now();
   try {
     getEventBus().publish({
       type: "llm.compacting",
       ts: Date.now(),
-      payload: {
-        threadKey: s.threadKey, pendingTurns: first ? pendingTurns : 0, adapter: s.adapter, spanId: s.id, waiting,
-        // 기다리는 요청의 도달 좌표 — 텔레그램 대기 안내의 받는 곳(worker-jobs `notifyCompactWait`). 기다림 알림에만 싣는다.
-        ...(waiting && h.waiter !== undefined
-          ? { waiterChannel: h.waiter.channel, ...(h.waiter.address !== undefined ? { waiterAddress: h.waiter.address } : {}) }
-          : {}),
-      },
+      payload: { threadKey: s.threadKey, pendingTurns, adapter: s.adapter, spanId: s.id },
     });
   } catch {
     /* 관측 발행 실패가 턴을 무르지 않는다(원칙 3). */
@@ -1175,7 +1147,7 @@ const closeProgressSpan = (s: ProgressSpan): void => {
   const success = s.foldedTurns > 0 || s.recompacted > 0;
   const outcome = s.failure !== undefined ? "failed" : success ? "done" : s.cancelled ? "cancelled" : s.yielded ? "yielded" : s.discarded ? "discarded" : "waited";
   console.log(
-    `[${s.adapter} 6b] 요약 대기 구간 끝 — 결과=${outcome} 연쪽=${s.openedBy ?? "-"} 경과=${elapsedMs}ms ` +
+    `[${s.adapter} 6b] 요약 대기 구간 끝 — 결과=${outcome} 경과=${elapsedMs}ms ` +
       `접은턴=${s.foldedTurns} 재압축=${s.recompacted} 양보=${s.yielded} 취소=${s.cancelled} 폐기=${s.discarded} threadKey=${s.threadKey}`,
   );
   try {
@@ -1207,16 +1179,11 @@ const closeProgressSpan = (s: ProgressSpan): void => {
     /* 관측 발행 실패가 턴을 무르지 않는다(원칙 3). */
   }
 };
-/**
- * 호출이 끝났다(정상·실패·취소 모두 `finally`) — 마지막 참여자면 닫는다. **요청이 연 구간**에서 요청 참여자가 모두 빠지면 남은 백그라운드가
- *  있어도 지금 닫는다(남은 건 기다리는 사람 없는 조용한 일 — 표시를 남기지 않는다).
- */
+/** 호출이 끝났다(정상·실패·취소 모두 `finally`) — 마지막 참여자면 닫는다. */
 export const leaveProgressSpan = (h: ProgressHandle): void => {
   const s = h.span;
-  if (h.role === "request") s.requests -= 1; else s.background -= 1;
-  if (s.closed) return;
-  if (s.requests <= 0 && s.background <= 0) closeProgressSpan(s);
-  else if (s.requests <= 0 && s.openedBy === "request") closeProgressSpan(s);
+  s.refs -= 1;
+  if (s.refs <= 0) closeProgressSpan(s);
 };
 
 export const noteCompactionOutcome = (
@@ -1500,12 +1467,6 @@ export const setSummarizerCooldownPort = (p: CooldownPort): void => {
   cooldownPort = p;
 };
 
-/** 누적 요약의 구간 구분자 — 재압축 때 "앞쪽 구간"을 잘라내는 경계다. */
-// ★모델이 **낼 수 없는** 문자열이어야 한다 (2026-08-09 적대 검토). 종전 `\n\n---\n\n` 는
-//  마크다운 수평선과 같은 글자라, 요약 본문에 `---` 가 나오면 재압축 경계가 **한 요약의
-//  한복판**에 떨어져 앞 절반만 접히고 뒤가 남는 조각 요약이 생겼다(데이터 유실은 없다).
-//  HTML 주석은 요약 지침이 요구하는 산문에 나올 이유가 없다.
-export const SUMMARY_SECTION_SEP = "\n\n<!--§-->\n\n";
 
 /**
  * 새 조각 요약을 **덧붙인다** — 옛 요약은 건드리지 않는다 (2026-08-09).
@@ -1640,6 +1601,10 @@ export const FALLBACK_CHARS_PER_TOKEN = STORE_FALLBACK_CHARS_PER_TOKEN;
 export const REQUEST_TOOLS_RESERVE_CHARS = 40_000;
 /** 내용이 JSON 으로 실릴 때 느는 몫(줄바꿈·따옴표 이스케이프) — 요청 글자에서 내용 글자로 바꿀 때 뺀다. */
 const JSON_ESCAPE_SHARE = 0.95;
+/** 요청 골격(모델·옵션 필드, 메시지 틀) 몫. */
+const REQUEST_FRAME_CHARS = 2_000;
+/** 이력 메시지 하나를 싣는 JSON 틀 몫 — 짧은 말이 많으면 본문보다 크다. */
+const MESSAGE_FRAME_CHARS = 130;
 /** 이 대화의 글자당 토큰(없으면 보수값) — 상한과 턴 안 상한이 **같은 값**을 본다. */
 const densityFor = (threadKey: string): number => tokenDensityOf(threadKey) ?? FALLBACK_CHARS_PER_TOKEN;
 /** 요청 전체(JSON) 글자 상한 — 턴 안 상한(`appendToolResultsToInput` 의 ceiling)도 이것을 쓴다. 창을 모르면 설정·실측 상한만. */
@@ -1667,6 +1632,9 @@ export function turnCompaction(adapter: "codex" | "openai", provider: string, mo
     if (fixed > available) throw new Error(`${key}: instructions, tools and current input exceed ${ceiling} chars; request not sent.`);
     return () => Math.min(available, fixed + capFor());
   };
+  /** 요청 전체 상한에서 지침·이번 요청(`fixedJson` — JSON 글자)·도구 정의를 뺀 이력 몫. 상한이 없으면 undefined. */
+  const historyRoom = (fixedJson: number, toolChars: number): number | undefined =>
+    ceiling === undefined ? undefined : Math.floor((ceiling - toolChars - fixedJson - REQUEST_FRAME_CHARS) * JSON_ESCAPE_SHARE);
   // 이 시도에서 확정한 압축 기준 — 출력(`contextPolicy`)으로 그대로 넘긴다(«현재 세션 컨텍스트», 응답 뒤 재조회 없음).
   //  발동 글자는 이력 조립 때 그 요청의 예산으로 한 번 잰다(`noteBudget` — 드라이버와 같은 함수 `historyHighWaterChars`).
   let triggerChars: number | null = null;
@@ -1675,7 +1643,7 @@ export function turnCompaction(adapter: "codex" | "openai", provider: string, mo
     effectiveWindowTokens: tokens,
     compaction: { kind: "history", triggerChars, keepPercent: keep.value ?? 60 },
   });
-  return { capFor, withFixed, ceiling, check, noteBudget, contextPolicy, budget: { bounded, ratio: (keep.value ?? 60) / 100 } };
+  return { capFor, withFixed, historyRoom, ceiling, check, noteBudget, contextPolicy, budget: { bounded, ratio: (keep.value ?? 60) / 100 } };
 }
 
 export const requestCeilingChars = (model: string | undefined, threadKey: string, limitChars?: number): number => {
@@ -1809,10 +1777,6 @@ let summarizePort: SummarizePort | null = null;
 export const setSummarizerPort = (p: SummarizePort | null): void => {
   summarizePort = p;
 };
-
-export const MIN_USABLE_SUMMARY_CHARS = 50;
-export const isUsableSummary = (summary: string): boolean =>
-  summary.trim().length >= MIN_USABLE_SUMMARY_CHARS;
 
 // ─── 턴 간 도구 기억 (2026-09-27, docs/decisions/2026-09-27-codex-cross-turn-tool-memory.md) ───
 /**
@@ -2658,21 +2622,13 @@ export interface CompactedThreadHistory {
  * ★요약을 **답을 보낸 뒤 뒤에서** 돌린다 — 다음 요청 직전에 돌면 사용자가 그대로 기다린다.
  *  실측(회사돌쇠 09-29): 도구를 많이 쓰는 긴 세션에서 매 턴 요약 3회 + 재압축 1~2회 = **답 전에 3~6분**(92자 답에도).
  *  돌쇠 재현: 파일 6개를 읽는 턴부터 매 턴 요약 40~45초.
- *  접는 내용·요약기·입력은 **요청 때와 완전히 같다** — 시점만 옮기므로 기억 손실이 없다. 다음 요청은 돌고 있는 것을
- *  기다린다(잘라내고 보내지 않는다).
+ *  접는 내용·요약기·입력은 **요청 때와 완전히 같다** — 시점만 옮긴다. 다음 요청은 돌고 있는 것을
+ *  기다리지 않고 지금 있는 요약과 최근 대화로 답한다(`storedThreadHistory`, 2026-12-25).
  * ★파생 스레드(매니저·에이전트·스케줄 등)는 대상이 아니다 — 뒤이어 쓸 사람이 없거나(1회성) 기다리는 사람이 없다.
  */
 const lastCompactArgs = new Map<string, CompactArgs>();
 /** 턴 뒤 접기가 이미 줄 서 있거나 도는 스레드 — 같은 스레드에 두 번 걸지 않는다. */
 const postTurnQueued = new Set<string>();
-/**
- * 답변 뒤 접기가 **양보하며 남긴 패스 몫** — 그 스레드의 다음 요청 때 접기가 이어받는다 (2026-10-03 적대 검토 P1).
- * ★없으면 양보가 맥락을 잃는다: 요청 때 접기는 3패스뿐이라 못 따라잡은 몫을 창 안전망(`recentTurnsAfter`)이 오래된 것부터
- *  잘랐다(실측: 워터마크 뒤 110턴 중 58턴이 요약에도 원문에도 없음). 몫을 넘기면 합계가 양보 전과 같다 — 양보는 «기다림을
- *  줄이는 것» 이지 «덜 접는 것» 이 아니다. 요청 때 접기는 필요한 만큼만 돌고 멈추므로 실제 기다림은 대개 더 짧다.
- */
-const yieldedPassBudget = new Map<string, number>();
-
 /**
  * ★스레드별 **요약 잠금** — 요약을 쓰는 세 경로(요청 때·답한 뒤 뒤에서·수동 `/compact`)가 모두 이 줄에 선다
  *  (2026-09-29 아스트라 검토 P4: 수동 `/compact` 가 대기·경합 확인을 우회해 뒤에서 끝난 요약을 덮고, `/clear` 뒤 옛 요약을
@@ -2816,16 +2772,14 @@ const compactThreadHistoryUnlocked = async (args: {
   /** 턴 뒤 미리 접기로 부르는 것인가(`compactHistoryAfterTurn`) — 설정을 다시 기억하지 않고, 패스를 더 돈다. */
   postTurn?: boolean;
   /**
-   * 참이면 **다음 패스를 시작하지 않는다** — 뒤에 요청이 줄을 섰다(잠금이 넘긴다, 답변 뒤 접기에만). 이미 돈 패스의 결과는
-   *  유효하므로 그대로 저장한다. 남은 몫은 다음 요청의 요청 때 접기(최대 3패스)나 다음 답변 뒤 접기가 맡는다.
+   * 참이면 **다음 패스를 시작하지 않는다** — 뒤에 `/compact` 가 줄을 섰다(잠금이 넘긴다, 답변 뒤 접기에만. 사용자 메시지는 줄을 서지
+   *  않는다). 이미 돈 패스의 결과는 유효하므로 그대로 저장한다. 남은 몫은 다음 답변 뒤 접기가 맡는다.
    */
   yieldTo?: () => boolean;
   /** 이 요청의 취소 — 앞선 요약을 **기다리는 동안**에도 듣는다(잠금 대기). */
   signal?: AbortSignal;
   /** 이 호출의 기다리는 구간 참여(`compactThreadHistory` 가 만든다, #3) — 시작 알림·결과를 여기 모은다. */
   progress?: ProgressHandle;
-  /** 요청 때 부르는 어댑터가 넘기는 **이 턴의 도달 좌표** — 대기 안내의 받는 곳(`ProgressWaiter`). 턴 뒤 접기는 쓰지 않는다. */
-  waiter?: ProgressWaiter;
 }): Promise<CompactedThreadHistory> => {
   const progress = args.progress;
   const when = args.postTurn === true ? "(턴 뒤)" : "(요청 때)";
@@ -2851,7 +2805,7 @@ const compactThreadHistoryUnlocked = async (args: {
   let summary = existing?.summary ?? "";
   // 도구 항목을 되살리는 건 지금 codex 뿐이다 — 다른 어댑터는 요약 입력에만 쓰고 크기는 안 센다.
   const allTurns = loadHistoryTurns(args.channel, args.threadKey, watermark, args.adapter === "codex");
-  if (allTurns.length === 0 && watermark === 0) return { allTurns, summary: "", watermark: 0 };
+  if (allTurns.length === 0 && watermark === 0) return { allTurns, summary, watermark };
 
   // watermark 이후(미요약) 턴만 추려 압축 트리거 판정.
   const unsummarized = allTurns.filter((t) => t.id > watermark);
@@ -2876,28 +2830,6 @@ const compactThreadHistoryUnlocked = async (args: {
     watermark,
     { ...nextPassOpts(0, foldLimit(), lowWater, highWater), keepRecentChars: lowWater },
   );
-  // ★사용자가 답을 기다리는 요청은 **이번 요청이 창에 들어가면** 접지 않는다 (2026-10-15 회사돌쇠 압축 인계서).
-  //  실측(회사 RPG 세션): 짧은 메시지에 준비 404초 · 본 응답 18초 — 답 앞에서 원문 8패스(이어받은 몫 5 포함)를 저수위까지
-  //  접고 누적 요약을 두 번 재압축(약 3분)했다. 마지막 요청은 406K자로 안전선 595K자 아래였고 재압축이 줄인 건 26K자뿐이었다.
-  //  저수위까지 내리는 건 «한동안 다시 안 접게» 하는 정리라 기다리는 사람이 없는 **답한 뒤 접기**의 몫이다(같은 잠금·같은 계획기).
-  //  ★들어가지 않으면 종전대로 접되, 들어가는 순간 멈춘다 — 이어받은 몫(`yieldedPassBudget`)은 그때만 쓰이는 상한이다.
-  // ★파생 스레드(매니저·에이전트·스케줄)는 답한 뒤 접기가 없어 종전대로다 — 여기서 멈추면 다음 턴마다 경계에서 다시 접는다(진동).
-  const answerFirst = args.postTurn !== true && !isDerivedThread(args.threadKey);
-  const requestCap = args.budget.capChars ?? CODEX_TURN_HISTORY_CHAR_CAP;
-  const requestFits = (): boolean =>
-    historyFitsCap(
-      allTurns,
-      watermark,
-      args.budget.instructionsChars + args.budget.promptChars + summary.length + indexReserve(bounded ? capChars : undefined),
-      requestCap,
-    );
-  const settled = (): boolean => answerFirst && requestFits();
-  if (plan.needed && settled()) {
-    console.log(
-      `[${args.adapter} 6b] 요청 때 접기 생략 — 이번 요청이 창에 들어간다(미요약 ${unsummarized.length}턴 · 상한 ${requestCap}자). ` +
-        `정리는 답한 뒤에. threadKey=${args.threadKey}`,
-    );
-  }
   let compactPass = 0;
   // ★알림은 **턴에 한 번**이다 (2026-08-09). 저수위까지 여러 번 접게 되자 알림도 패스마다
   //  나가 사용자에게 "3번에 걸쳐" 보였다 — 사용자에겐 한 번의 정리인데 **내부 패스 수가
@@ -2916,9 +2848,9 @@ const compactThreadHistoryUnlocked = async (args: {
   // "압축이 오래 걸리는데 뭘 하는지 모르겠다" 를 진단하려던 순간 그 숫자가 없었다.
   const compactStartedAt = Date.now();
   // ★이미 뒤에 요청이 줄을 섰으면 시작 알림을 내지 않는다 — 곧바로 0패스에서 양보하면 끝 알림이 없어 «압축 중 ⏳» 이 남는다
-  //  («시작을 냈으면 끝도 낸다», 2026-09-15). 접는 일은 그 요청이 이어받아 자기 알림을 낸다.
+  //  («시작을 냈으면 끝도 낸다», 2026-09-15). 접는 일은 줄 선 `/compact` 가 한다.
   // ★시작은 기다리는 구간이 낸다(2026-11-19 #3) — 이미 열렸으면 새 줄 없음. 조건은 종전 그대로.
-  if (plan.needed && plan.toFold.length > 0 && args.yieldTo?.() !== true && !settled() && progress !== undefined) {
+  if (plan.needed && plan.toFold.length > 0 && args.yieldTo?.() !== true && progress !== undefined) {
     announceProgress(progress, plan.toFold.length);
   }
 
@@ -2926,27 +2858,14 @@ const compactThreadHistoryUnlocked = async (args: {
   //  만큼 더 돈다(한 턴에 3패스 몫보다 많이 쌓이는 무거운 세션: 회사 세션 턴당 최대 190K). 요청 때는 종전 그대로.
   //  ★«기다리는 사람이 없다» 는 **새 메시지가 오는 순간 거짓**이다 — 그래서 패스마다 뒤에 줄 선 요청을 보고 양보한다
   //   (회사 9/30: 답변 뒤 9패스 + 재압축이 잠금을 쥔 동안 새 메시지가 수분 기다렸다).
-  // 앞선 답변 뒤 접기가 양보하며 남긴 몫은 이번 요청 때 접기가 이어받는다(한 번만).
-  const inherited = args.postTurn === true ? 0 : (yieldedPassBudget.get(args.threadKey) ?? 0);
-  if (inherited > 0) yieldedPassBudget.delete(args.threadKey);
-  const maxPasses = args.postTurn === true ? CODEX_COMPACT_MAX_PASSES * 3 : CODEX_COMPACT_MAX_PASSES + inherited;
+  const maxPasses = args.postTurn === true ? CODEX_COMPACT_MAX_PASSES * 3 : CODEX_COMPACT_MAX_PASSES;
   let yielded = false;
   while (plan.needed && compactPass < maxPasses) {
-    if (settled()) {
-      if (compactPass > 0) {
-        console.log(
-          `[${args.adapter} 6b] 요청 때 접기 ${compactPass}패스에서 멈춤 — 이번 요청이 창에 들어간다(상한 ${requestCap}자). ` +
-            `나머지 정리는 답한 뒤에. threadKey=${args.threadKey}`,
-        );
-      }
-      break;
-    }
     if (args.yieldTo?.() === true) {
       yielded = true;
       if (progress !== undefined) progress.span.yielded = true;
-      yieldedPassBudget.set(args.threadKey, maxPasses - compactPass);
       console.log(
-        `[${args.adapter} 6b] 턴 뒤 접기 양보 — 기다리는 요청이 있어 ${compactPass}/${maxPasses}패스에서 멈춤(남은 몫은 다음 접기가) ` +
+        `[${args.adapter} 6b] 턴 뒤 접기 양보 — /compact 가 기다려 ${compactPass}/${maxPasses}패스에서 멈춤(남은 몫은 다음 접기가) ` +
           `threadKey=${args.threadKey}`,
       );
       break;
@@ -3089,12 +3008,10 @@ const compactThreadHistoryUnlocked = async (args: {
       // 종전엔 이 탈출이 로그 없이 빠져, 신고 로그로 «답한 뒤 재압축이 양보했나» 를 가를 수 없었다(#3 F4).
       if (!yielded) {
         if (progress !== undefined) progress.span.yielded = true;
-        console.log(`[${args.adapter} 6b] 누적 요약 재압축 양보${when} — 기다리는 요청이 있어 ${rp}회차 앞에서 멈춤 threadKey=${args.threadKey}`);
+        console.log(`[${args.adapter} 6b] 누적 요약 재압축 양보${when} — /compact 가 기다려 ${rp}회차 앞에서 멈춤 threadKey=${args.threadKey}`);
       }
       break;
     }
-    // 답을 기다리는 요청은 요약이 길어도 **들어가면** 그대로 보낸다 — 재압축은 답한 뒤 접기가 한다(회사 실측: 답 앞 재압축 약 3분).
-    if (settled()) break;
     const rec = planSummaryRecompaction(summary, summaryCap);
     if (!rec.needed) break;
     if ((cooldownPort?.remainingMs(args.provider) ?? 0) !== 0) break;
@@ -3150,8 +3067,7 @@ const compactThreadHistoryUnlocked = async (args: {
         `${folded.trim().length}자 (상한 ${summaryCap}자, 최종 ${summary.length}자) threadKey=${args.threadKey}`,
     );
   }
-  // 답을 기다리는 요청이 일부러 미룬 것(창에 들어간다)은 경고가 아니다 — 답한 뒤 접기가 정리한다.
-  if (summary.length > summaryCap && !settled()) {
+  if (summary.length > summaryCap) {
     // 수렴 못 했으면 **남긴다** — 조용히 지나가면 최근 턴이 밀려나는 걸 아무도 모른다.
     console.warn(
       `[${args.adapter} 6b] ★누적 요약이 상한을 넘은 채다${when} — ${summary.length}자 > ${summaryCap}자 ` +
@@ -3184,52 +3100,48 @@ export const historyHighWaterChars = (b: CompactBudget, promptChars: number = b.
     ? Math.max(1, Math.min(CODEX_HISTORY_COMPACT_TRIGGER_CHARS, b.capChars - b.instructionsChars - promptChars - historySummaryCapOf(b) - indexReserve(b.capChars)))
     : historyTriggerChars(historyFixedChars(b.instructionsChars, promptChars), b.capChars);
 
+/** 접힌 도구 결과 목록은 **보내는 요약에만** 붙인다 — 저장된 요약(재압축 대상)엔 안 넣는다(재압축이 지우지 못하게). */
+const withFoldedIndex = (args: CompactArgs, r: CompactedThreadHistory): CompactedThreadHistory => {
+  const index = foldedToolIndex(args.channel, args.threadKey, r.watermark, indexReserve(args.budget.bounded ? args.budget.capChars : undefined));
+  return index === "" ? r : { ...r, summary: r.summary.trim() === "" ? index : `${r.summary.trim()}\n\n${index}` };
+};
+/** 지금 저장된 요약과 그 뒤 원문 — 읽기만 한다. */
+export const storedThreadHistory = (args: CompactArgs): CompactedThreadHistory => withFoldedIndex(args, reloadedHistory(args));
+
 /**
- * 이력 요약 드라이버 — **스레드 잠금 안에서** 돈다(요청 때·뒤에서·수동이 같은 줄). 요청 때 부르면 이 턴의 요약 설정을
- * 기억해 두어, 턴 저장 직후 `compactHistoryAfterTurn` 이 같은 설정으로 뒤에서 접을 수 있게 한다.
+ * 이력 요약 드라이버. 요청 때 부르면 이 턴의 요약 설정을 기억해 두어, 턴 저장 직후 `compactHistoryAfterTurn` 이 같은 설정으로 접는다.
+ *
+ * ★**사용자의 대화는 답이 먼저다** (2026-12-25, `docs/decisions/2026-12-25-answer-first-and-claude-summary.md`) — 요청은 접기도 잠금도
+ *  기다리지 않고 저장된 요약과 그 뒤 원문을 바로 받는다. 다 안 들어가면 `historyForRequest` 가 최근 것부터 싣고 알리고, 정리는 답한 뒤 접기가
+ *  한다(집 윈도우 실측: 모델을 바꾼 첫 답 앞에서 545초).
+ * ★파생 스레드(매니저·에이전트·스케줄·엔드포인트)는 답한 뒤 접기가 없어 여기서 **스레드 잠금 안에서** 접고 보낸다.
  */
 export const compactThreadHistory = async (args: CompactArgs): Promise<CompactedThreadHistory> => {
   if (args.budget.bounded && args.budget.capChars !== undefined &&
       args.budget.instructionsChars + args.budget.promptChars > args.budget.capChars) {
     throw new Error(`Cannot fit instructions, tools and current input in ${args.budget.capChars} chars; request not sent.`);
   }
-  if (args.postTurn !== true) compactAfterThisTurn(args);
-  // ★기다리는 구간에 참여한다(2026-11-19 #3) — 줄 서기 **전**에 붙고 `finally` 에서 뗀다(대기 중 취소도). 요청이 잠금 앞에서
-  //  `COMPACT_WAIT_NOTICE_MS` 넘게 기다리면 그때 안내한다(F2 — 짧은 대기는 안내 없음). 대기 시간은 로그로 남긴다(F4).
-  const role: ProgressRole = args.postTurn === true ? "background" : "request";
-  const progress = joinProgressSpan(args.threadKey, args.adapter, role, role === "request" ? args.waiter : undefined);
-  const lockBusy = threadLocks.has(args.threadKey);
-  const waitT0 = Date.now();
-  let waitTimer: ReturnType<typeof setTimeout> | undefined =
-    role === "request" && lockBusy ? setTimeout(() => announceProgress(progress, 0), COMPACT_WAIT_NOTICE_MS) : undefined;
-  waitTimer?.unref?.();
-  const stopWait = (): void => { if (waitTimer !== undefined) { clearTimeout(waitTimer); waitTimer = undefined; } };
+  if (args.postTurn !== true) {
+    compactAfterThisTurn(args);
+    if (!isDerivedThread(args.threadKey)) return storedThreadHistory(args);
+  }
+  // ★접기 구간에 참여한다(2026-11-19 #3) — 줄 서기 **전**에 붙고 `finally` 에서 뗀다(대기 중 취소도).
+  const progress = joinProgressSpan(args.threadKey, args.adapter);
   let r: CompactedThreadHistory;
   try {
-    // ★답변 뒤 접기는 **선택적인 일**이다 — 뒤에 요청이 줄을 서면 패스 사이에서 양보한다(2026-10-03, 회사돌쇠 압축 인계서 1단계).
+    // ★답변 뒤 접기는 **선택적인 일**이다 — 뒤에 `/compact` 가 줄을 서면 패스 사이에서 양보한다(2026-10-03, 회사돌쇠 압축 인계서 1단계).
     r = await withThreadCompactionLock(
       args.threadKey,
-      (hasWaiter) => {
-        stopWait();
-        if (role === "request" && lockBusy) {
-          console.log(`[${args.adapter} 6b] 요약 잠금 대기 ${Date.now() - waitT0}ms(요청 때) threadKey=${args.threadKey}`);
-        }
-        return compactThreadHistoryUnlocked(args.postTurn === true ? { ...args, yieldTo: hasWaiter, progress } : { ...args, progress });
-      },
+      (hasWaiter) => compactThreadHistoryUnlocked(args.postTurn === true ? { ...args, yieldTo: hasWaiter, progress } : { ...args, progress }),
       args.signal,
     );
   } catch (e) {
     if (isCancelled(e)) progress.span.cancelled = true;
     throw e;
   } finally {
-    stopWait();
     leaveProgressSpan(progress);
   }
-  // 접힌 도구 결과 목록은 **보내는 요약에만** 붙인다 — 저장된 요약(재압축 대상)엔 안 넣는다(재압축이 지우지 못하게).
-  //  턴 뒤 접기는 반환값을 버리므로 만들지 않는다.
-  if (args.postTurn === true) return r;
-  const index = foldedToolIndex(args.channel, args.threadKey, r.watermark, indexReserve(args.budget.bounded ? args.budget.capChars : undefined));
-  return index === "" ? r : { ...r, summary: r.summary.trim() === "" ? index : `${r.summary.trim()}\n\n${index}` };
+  return args.postTurn === true ? r : withFoldedIndex(args, r); // 턴 뒤 접기는 반환값을 버린다.
 };
 
 /** 접힌 도구 결과 목록의 최대 건수 — 최근 것부터. 항목당 인자 미리보기 길이. */
@@ -3285,7 +3197,7 @@ export const foldedToolIndex = (channel: ChannelName, threadKey: string, waterma
  */
 /**
  * **이번 요청이 창에 다 들어가는가** — 워터마크 뒤 원문 턴 전부(도구 항목까지) + 고정 비용 + 요약이 이력 상한 안이면 참.
- *  참이면 `recentTurnsAfter` 가 아무것도 버리거나 줄이지 않는다(같은 자 `turnSize` · 같은 상한) — 요청 때 접기가 멈춰도 되는 조건이다.
+ *  참이면 `recentTurnsAfter` 가 아무것도 버리거나 줄이지 않는다(같은 자 `turnSize` · 같은 상한).
  * ★`usedChars` 엔 보내는 요약 뒤에 붙는 접힌 도구 결과 목록 몫을 넣는다 — 상한(`FOLDED_TOOL_INDEX_MAX_CHARS`)으로 보수적으로.
  */
 export const historyFitsCap = (allTurns: CodexTurnWithId[], watermark: number, usedChars: number, capChars: number): boolean => {
@@ -3297,7 +3209,16 @@ export const historyFitsCap = (allTurns: CodexTurnWithId[], watermark: number, u
 export const recentTurnsAfter = (
   allTurns: CodexTurnWithId[],
   watermark: number,
-  opts: { budgetUsedChars: number; limitTurns?: number; charCap?: number; threadKey?: string },
+  opts: {
+    budgetUsedChars: number; limitTurns?: number; charCap?: number; threadKey?: string;
+    /** 바로 앞 문답(최신 두 행)은 자리를 넘어도 버리지 않고 앞·뒤를 남긴다. */
+    clipNewest?: boolean;
+    /** 요약의 가운데를 이미 뺐다 — 알림에 함께 센다. */
+    summaryClipped?: boolean;
+    /** 턴마다 더 드는 글자(메시지 틀) — 요청 전체 상한에 맞출 때만 센다. */
+    frameChars?: number;
+    waiter?: HistoryWaiter;
+  },
 ): CodexTurn[] => {
   // ★턴 수 상한은 **기본에서 뺐다**(2026-09-26) — 매 턴 한 칸씩 밀어 캐시를 깨고 요약 안 된 턴을 버렸다.
   //  크기는 요약(historyTriggerChars)이 묶는다. 글자 상한은 요약이 실패했을 때의 안전망으로만 남는다.
@@ -3312,44 +3233,144 @@ export const recentTurnsAfter = (
       ...(t.items !== undefined ? { items: t.items, itemsChars: t.itemsChars } : {}),
     }));
   let charSum = opts.budgetUsedChars;
+  const frame = opts.frameChars ?? 0;
   const kept: CodexTurn[] = [];
   let textOnly = 0;
+  let clipped = opts.summaryClipped === true ? 1 : 0;
   for (let i = after.length - 1; i >= 0; i--) {
     if (kept.length >= limit) break;
     const full = after[i] as CodexTurn;
-    // ★안전망(요약이 실패했을 때만 닿는다) — 도구 항목까지는 안 들어가도 텍스트는 들어가면 **텍스트로라도** 남긴다.
+    // ★안전망 — 도구 항목까지는 안 들어가도 텍스트는 들어가면 **텍스트로라도** 남긴다.
     //  종전 모양대로면 큰 최신 턴 하나에서 멈춰 이전 이력을 통째로 잃는다(아스트라 재현: 0턴).
-    const t = charSum + turnSize(full) <= charCap || full.items === undefined ? full : { role: full.role, content: full.content };
-    if (charSum + turnSize(t) > charCap) break;
+    const latest = opts.clipNewest === true && kept.length < 2;
+    // 최신 행을 채울 때 그 앞 행의 몫(자리의 4분의 1까지)은 남긴다 — 긴 답이 바로 앞 질문을 밀어내지 않게.
+    const before = latest && kept.length === 0 ? after[i - 1] : undefined;
+    const room = charCap - charSum - frame - (before === undefined ? 0 : Math.min(frame + before.content.length, Math.floor((charCap - charSum) / 4)));
+    const t = turnSize(full) <= room || full.items === undefined ? full : { role: full.role, content: full.content };
+    if (turnSize(t) > room) {
+      const part = latest ? clipMiddle(full.content, room) : "";
+      if (part === "") break;
+      clipped += 1;
+      charSum += frame + part.length;
+      kept.unshift({ role: full.role, content: part });
+      continue;
+    }
     if (t !== full) textOnly += 1;
-    charSum += turnSize(t);
+    charSum += frame + turnSize(t);
     kept.unshift(t);
   }
   // ★안전망이 실제로 잘랐으면 남긴다 (2026-10-15 회사돌쇠 압축 인계서) — 종전엔 조용했다. 버린 턴은 요약에도 원문에도 없어 모델이 못 본다.
-  //  요청 때 접기가 «들어가면 멈춤» 이 된 뒤로 여기 닿는 건 접기가 못 따라잡았을 때뿐이다 — 이 줄이 그 빈도를 잰다.
-  if (opts.threadKey !== undefined && (kept.length < after.length || textOnly > 0)) {
+  //  정리는 답한 뒤에 하므로 모델을 바꾼 첫 요청처럼 아직 못 접은 대화가 여기 닿는다 — 이 줄이 그 빈도를 잰다.
+  if (opts.threadKey !== undefined && (kept.length < after.length || textOnly > 0 || clipped > 0)) {
     console.warn(
-      `[history] ★창 안전망이 이력을 잘랐다 — 미요약 ${after.length}턴 중 ${after.length - kept.length}턴 버림 · ${textOnly}턴 도구 항목 뺌 ` +
+      `[history] ★창 안전망이 이력을 잘랐다 — 미요약 ${after.length}턴 중 ${after.length - kept.length}턴 버림 · ${textOnly}턴 도구 항목 뺌 · ${clipped}곳 가운데 생략 ` +
         `(고정 ${opts.budgetUsedChars}자 · 상한 ${charCap}자) threadKey=${opts.threadKey}`,
     );
     // ★사용자에게는 **여기서** 알린다 (2026-11-12 요약 실패 인계) — 요약 실패 이벤트만으로는 실제로 빠졌는지 모른다.
     //  빠진 것은 «이번 요청의 모델 입력» 이다. 원문은 대화 기록에 그대로 있다(이 함수는 저장소를 건드리지 않는다).
-    try {
-      getEventBus().publish({
-        type: "llm.history_trimmed",
-        ts: Date.now(),
-        payload: {
-          threadKey: opts.threadKey,
-          droppedTurns: after.length - kept.length,
-          toolsOmittedTurns: textOnly,
-          unsummarizedTurns: after.length,
-        },
-      });
-    } catch {
-      /* 관측 발행 실패가 턴을 무르지 않는다(원칙 3). */
-    }
+    publishHistoryTrimmed(opts.threadKey, {
+      droppedTurns: after.length - kept.length, toolsOmittedTurns: textOnly, clippedTurns: clipped, unsummarizedTurns: after.length,
+    }, opts.waiter);
   }
   return kept;
+};
+
+/** 답을 기다리는 사용자의 도달 좌표(`RegionASdkInput.userWaiting`) — 텔레그램 «빠졌다» 안내의 받는 곳. 합성 턴은 없다. */
+type HistoryWaiter = { channel: ChannelName; address?: string };
+/** 이번 요청의 모델 입력에서 이력이 빠졌다고 사용자에게 알린다 — 대시보드·텔레그램(`worker-jobs`)이 받는다. */
+export const publishHistoryTrimmed = (
+  threadKey: string,
+  n: { droppedTurns: number; toolsOmittedTurns: number; clippedTurns: number; unsummarizedTurns: number },
+  waiter?: HistoryWaiter,
+): void => {
+  try {
+    getEventBus().publish({
+      type: "llm.history_trimmed",
+      ts: Date.now(),
+      payload: {
+        threadKey, ...n,
+        ...(waiter !== undefined ? { waiterChannel: waiter.channel, ...(waiter.address !== undefined ? { waiterAddress: waiter.address } : {}) } : {}),
+      },
+    });
+  } catch {
+    /* 관측 발행 실패가 턴을 무르지 않는다(원칙 3). */
+  }
+};
+/** 빠졌다고 모델에게 알리는 한 문장 — 모든 어댑터가 같은 글을 쓴다. */
+export const droppedTurnsNote = (n: number): string =>
+  `(앞선 대화 ${n}개가 길이 때문에 이번 입력에서 빠졌습니다. 사용자가 그 내용을 물으면 search_conversations 로 찾아보고, 못 찾으면 모른다고 답하세요)`;
+const DROPPED_NOTE_RESERVE = droppedTurnsNote(9_999_999).length + 2;
+/** `max` 자 안으로 — 넘치면 앞·뒤를 남기고 생략을 적는다. 표시조차 안 들어가면 빈 글. */
+const clipMiddle = (s: string, max: number): string => {
+  if (s.length <= max) return s;
+  const note = (n: number): string => `\n…(가운데 ${n}자 생략)…\n`;
+  const half = Math.floor((max - note(s.length).length) / 2);
+  if (half < 1) return "";
+  // 이모지 한가운데서 끊기면 깨진 글자가 남는다 — 그 반쪽은 뺀다.
+  const head = s.slice(0, half).replace(/[\uD800-\uDBFF]$/, ""), tail = s.slice(-half).replace(/^[\uDC00-\uDFFF]/, "");
+  return `${head}${note(s.length - head.length - tail.length)}${tail}`;
+};
+
+/**
+ * **이번 요청에 실을 요약과 원문 턴** — Codex·OpenAI 공용(외부 실행기는 바이트로 재는 `assembleExecutorPrompt`). 다 들어가면 그대로다.
+ * 안 들어가면 거절하지 않고 최근 것부터 싣고, 빠진 것을 모델(요약 끝 한 문장)과 사용자(이벤트)에게 알린다.
+ * ★파생 스레드는 이미 접고 온 것이라 작은 창(bounded)에서 그래도 안 들어가면 종전처럼 보내지 않는다.
+ */
+export const historyForRequest = (
+  h: CompactedThreadHistory,
+  o: { threadKey: string; fixedChars: number; capChars: number; bounded?: boolean; historyRoom?: number; waiter?: HistoryWaiter },
+): { turns: CodexTurn[]; summary: string } => {
+  const base = { charCap: o.capChars, threadKey: o.threadKey, ...(o.waiter !== undefined ? { waiter: o.waiter } : {}) };
+  const after = h.allTurns.filter((t) => t.id > h.watermark);
+  const withNote = (summary: string, turns: CodexTurn[]): { turns: CodexTurn[]; summary: string } => {
+    const dropped = after.length - turns.length;
+    return { turns, summary: dropped === 0 ? summary : [summary.trim(), droppedTurnsNote(dropped)].filter((s) => s !== "").join("\n\n") };
+  };
+  const derived = isDerivedThread(o.threadKey);
+  const frameChars = o.historyRoom === undefined ? 0 : MESSAGE_FRAME_CHARS;
+  const wanted = after.reduce((n, t) => n + frameChars + turnSize(t), 0);
+  // ★이력 상한에 들어가도 사용자가 정한 요청 전체 상한(`historyRoom`)을 넘으면 «다 들어간다» 가 아니다 — 그대로 실으면 보내지 않는다.
+  const fits = historyFitsCap(h.allTurns, h.watermark, o.fixedChars + h.summary.length, o.capChars)
+    && (derived || o.historyRoom === undefined || wanted + h.summary.length <= o.historyRoom);
+  if (!fits && derived && o.bounded === true) {
+    throw new Error(`Cannot fit required history, instructions and current input in ${o.capChars} chars; request not sent.`);
+  }
+  if (fits || derived) {
+    return withNote(h.summary, recentTurnsAfter(h.allTurns, h.watermark, { ...base, budgetUsedChars: o.fixedChars + h.summary.length }));
+  }
+  // 요약은 남는 자리의 절반까지(최근 대화가 덜 쓰면 그만큼 더) — 최근 대화를 통째로 밀어내지 않게. 작은 창이 아니면 상한은 안전 여유라,
+  //  긴 붙여넣기가 자리를 다 써도 이력 몫으로 요약 상한만큼은 둔다(종전에도 요약은 그만큼 넘어서 실렸다) — 안 그러면 바로 앞 말도 모른 채 답한다.
+  //  단 사용자가 요청 전체 상한을 정했으면(`historyRoom`) 그 안에서만 — 넘기면 어댑터가 보내지 않아 답 자체가 없다.
+  const floor = o.bounded === true ? 0 : summaryCapChars(o.capChars);
+  const room = Math.max(0, Math.min(Math.max(floor, o.capChars - o.fixedChars - DROPPED_NOTE_RESERVE), (o.historyRoom ?? Number.POSITIVE_INFINITY) - DROPPED_NOTE_RESERVE));
+  const summary = clipMiddle(h.summary, Math.max(Math.floor(room / 2), room - wanted));
+  return withNote(summary, recentTurnsAfter(h.allTurns, h.watermark, {
+    ...base, charCap: o.fixedChars + room, budgetUsedChars: o.fixedChars + summary.length, clipNewest: true, frameChars, summaryClipped: summary !== h.summary,
+  }));
+};
+
+/**
+ * **턴 도중 요청이 한도를 넘으면 이력을 줄여 다시 싣는다** (2026-12-25) — 도구 결과·추가 지시는 첫 요청 뒤에 쌓이므로 첫 요청에 맞춘 이력이 나중엔
+ *  넘칠 수 있다(상한 30만 자에 20.5만 자를 붙이면 결과 1.2만 자 하나로 거절됐다). 같은 조립 함수를 줄인 몫으로 다시 불러 빠짐 알림·바로 앞 문답 규칙이 같다.
+ * 돌려준 함수: 지금 실린 이력 항목과 넘친 글자(JSON)를 받아 줄인 항목을 준다. 다 빼도 모자라거나 뺄 것이 없으면 `undefined` — 그때는 보내지 않고 이유를 말한다.
+ * ★파생 스레드는 종전대로 줄이지 않는다(`historyForRequest`).
+ */
+export const historyShrinker = <T>(threadKey: string, firstRoom: number | undefined, build: (room: number) => T[]) => {
+  let room = isDerivedThread(threadKey) ? 0 : firstRoom ?? 0;
+  return (loaded: readonly T[], over: number): T[] | undefined => {
+    const allowed = JSON.stringify(loaded).length - over;
+    if (room <= 0 || allowed < 2 * DROPPED_NOTE_RESERVE) return undefined;
+    // 다음 결과 하나가 들어갈 자리까지 비운다 — 도구를 부를 때마다 다시 줄이면 캐시가 매번 깨진다.
+    const target = allowed - Math.min(CODEX_TOOL_OUTPUT_ENTRY_CAP, Math.floor(allowed / 2));
+    // 글자와 JSON 길이의 비는 내용마다 달라 재면서 줄인다. 매번 10% 이상 줄어 끝난다.
+    let items = loaded as T[];
+    for (let size = allowed + over; room > 0 && size > allowed; size = JSON.stringify(items).length) {
+      room = Math.floor(Math.min(room, size) * Math.min(0.9, target / size));
+      if (room < DROPPED_NOTE_RESERVE) room = 0;
+      items = build(room);
+    }
+    return items;
+  };
 };
 
 export const buildTurnHistory = async (
@@ -3377,6 +3398,8 @@ export const buildTurnHistory = async (
   onBoundary?: (b: { summaryCount: number; historyCount: number }) => void,
   policy = turnCompaction("codex", input.provider ?? "codex", model, input.threadKey, input.cwd),
   toolChars = 0,
+  /** 턴 도중 넘쳤을 때 이력 구간(요약·원문)을 줄이는 함수 — 이력이 없으면 부르지 않는다. */
+  onShrinker?: (shrink: (loaded: readonly ResponseInputItem[], over: number) => ResponseInputItem[] | undefined) => void,
 ): Promise<ResponseInputItem[]> => {
   const currentTurn = buildCurrentTurn(currentPromptWithMemory, mediaItems);
   // 이력 상한 — 요약 기준과 창 안전망이 **같은 값**을 쓴다(`historyCapChars`). 설정된 모델 입력 상한이 있으면 그것까지.
@@ -3385,7 +3408,7 @@ export const buildTurnHistory = async (
   const capChars = capFor();
   rememberCapUsed(input.threadKey, capChars);
 
-  const { allTurns, summary, watermark } = await compactThreadHistory({
+  const stored = await compactThreadHistory({
     channel: input.sessionChannel ?? input.channel,
     threadKey: input.threadKey,
     provider: input.provider ?? "codex-oauth", // 쿨다운 키 — 이 어댑터의 기본값은 여기 산다.
@@ -3393,8 +3416,6 @@ export const buildTurnHistory = async (
     budget: policy.noteBudget({ ...policy.budget, instructionsChars, promptChars: currentPromptWithMemory.length, capChars }),
     capFor,
     signal: input.abortSignal, // 앞선 요약을 기다리는 동안에도 이 턴의 취소를 듣는다.
-    // 대기 안내의 받는 곳 = 라우터가 정한 기다리는 사용자의 좌표(세션 메타는 턴 뒤에야 갱신된다 — 1-1). 합성 턴은 없음.
-    waiter: input.userWaiting,
     summarize: (text, targetChars, batch) =>
       runSummarizer(
         text,
@@ -3407,22 +3428,26 @@ export const buildTurnHistory = async (
         input.threadKey, policy.check,
       ),
   });
-  if (allTurns.length === 0 && summary === "") {
+  if (stored.allTurns.length === 0 && stored.summary === "") {
     // 빈 history 조기반환 — summary/history 둘 다 0, currentTurn 하나뿐(요약만 있으면 아래에서 요약을 싣는다).
     onBoundary?.({ summaryCount: 0, historyCount: 0 });
     return [currentTurn];
   }
 
-  if (policy.budget.bounded && !historyFitsCap(allTurns, watermark, instructionsChars + currentPromptWithMemory.length + summary.length, capChars))
-    throw new Error(`Cannot fit required history, instructions and current input in ${capChars} chars; request not sent.`);
-  const recentRaw = recentTurnsAfter(allTurns, watermark, {
-    budgetUsedChars:
-      instructionsChars + currentPromptWithMemory.length + summary.length,
-    charCap: capChars,
-    threadKey: input.threadKey,
-  });
-
-  return buildCodexInputArray(recentRaw, summary, currentTurn, onBoundary);
+  const firstRoom = policy.historyRoom(Math.ceil(instructionsChars / JSON_ESCAPE_SHARE) + JSON.stringify(currentTurn).length, toolChars);
+  const assemble = (historyRoom: number | undefined): ResponseInputItem[] => {
+    const { turns, summary } = historyForRequest(stored, {
+      threadKey: input.threadKey,
+      fixedChars: instructionsChars + currentPromptWithMemory.length,
+      capChars,
+      bounded: policy.budget.bounded,
+      historyRoom,
+      waiter: input.userWaiting,
+    });
+    return buildCodexInputArray(turns, summary, currentTurn, onBoundary);
+  };
+  onShrinker?.(historyShrinker(input.threadKey, firstRoom, (room) => assemble(room).slice(0, -1)));
+  return assemble(firstRoom);
 };
 
 // V5.3 — agentic loop iteration 노브. 2026-07-03 "자동 이어가기" 재설계로 25 cap 의

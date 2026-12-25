@@ -2,6 +2,7 @@ import fs from "node:fs";
 import type { ChannelName } from "../channels/types.js";
 import { getContextBoundary, getDb } from "./sessions.js";
 import { includedEnd, memberClause, threadScope } from "./thread-members.js";
+import { sdkSummaryUntil, summaryWatermarkWithout } from "./thread-summaries.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 export type MemoryType = "user" | "feedback" | "project" | "reference";
@@ -842,6 +843,10 @@ interface JsonlLineMessage {
   content?: unknown;
   timestamp?: string;
   ts?: number;
+  /** SDK 가 압축하며 남긴 요약 — `user` 줄이지만 사용자의 말이 아니다. */
+  isCompactSummary?: boolean;
+  /** SDK 복제로 물려받은 줄. */
+  forkedFrom?: unknown;
 }
 
 const flattenContent = (content: unknown): string => {
@@ -882,7 +887,8 @@ const parseJsonlLine = (
   }
   // SDK jsonl lines vary: {type:'user'|'assistant', message:{role,content}}
   // or flat {role,content}. Be permissive.
-  const role = obj.message?.role ?? obj.role ?? obj.type ?? "unknown";
+  //  Claude 의 압축 요약은 역할 `compact` 로 둔다 — 다른 모델에 사용자의 말로 실리지 않게(`loadThreadHistoryWithIds`).
+  const role = obj.isCompactSummary === true ? "compact" : obj.message?.role ?? obj.role ?? obj.type ?? "unknown";
   const rawContent = obj.message?.content ?? obj.content;
   const content = flattenContent(rawContent);
   // 대화 메시지 = 최상위(사이드체인 아님) user·assistant 줄.
@@ -1295,7 +1301,7 @@ export const loadThreadHistory = (
     .prepare(
       `SELECT role, content, ts, id, claude_session_id FROM transcripts
        WHERE ${scope.sql}
-         AND role IN ('user', 'assistant')
+         AND role IN ('user', 'assistant', 'compact')
          AND content <> ''
          AND ts > ?
        ORDER BY ts DESC, id DESC
@@ -1337,6 +1343,92 @@ export const loadThreadHistory = (
     });
   }
   return kept;
+};
+
+// ─── Claude 압축 요약의 범위 (2026-12-25) ──────────────────────────────────────
+/** 세션 파일에서 그 메시지의 시각(없으면 undefined) — `forked` 는 SDK 복제로 물려받은 줄이라는 뜻이다. */
+const jsonlMessageTime = (jsonlPath: string, uuid: string): { ts: number; forked: boolean } | undefined => {
+  if (!fs.existsSync(jsonlPath)) return undefined;
+  const raw = fs.readFileSync(jsonlPath, "utf8");
+  for (let at = raw.indexOf(uuid); at !== -1; at = raw.indexOf(uuid, at + uuid.length)) {
+    const from = raw.lastIndexOf("\n", at) + 1;
+    const end = raw.indexOf("\n", at);
+    try {
+      const o = JSON.parse(raw.slice(from, end === -1 ? undefined : end)) as JsonlLineMessage;
+      const ts = o.uuid === uuid && typeof o.timestamp === "string" ? Date.parse(o.timestamp) : NaN;
+      if (Number.isFinite(ts)) return { ts, forked: o.forkedFrom !== undefined };
+    } catch {
+      /* 쓰는 중인 줄 */
+    }
+  }
+  return undefined;
+};
+
+/**
+ * **Claude 압축 요약이 대신할 수 있는 마지막 기록 id** (`docs/decisions/2026-12-25-answer-first-and-claude-summary.md` §4).
+ *
+ * ★한 문장: 이 id 이하에는 «Claude 가 원문으로 남긴 구간보다 앞이고, 이 세션이 **전부 받은** 행» 만 있다. 모르면 앞에서 멈춘다 — 요약과 원문이
+ *  겹치는 쪽은 되지만, 어디에도 없는 구간은 만들지 않는다.
+ * - 남긴 구간의 시작(`keptFrom`)을 못 찾으면 undefined(저장하지 않는다). `keptFrom` 이 없으면 전부 요약한 것이다(SDK 타입 문서).
+ * - 이 세션의 행 = 자기 행 + SDK 복제로 물려받은 부모 세션들의 행(각각 복제가 담은 끝까지).
+ * - 다른 모델의 연속 구간은 그 뒤에 이 세션의 행이 있고(= 이어 주기로 건넸다) 이어 주기(`loadThreadHistory`)가 통째로 싣는 것만 받은 것이다.
+ */
+export const sdkSummaryThrough = (o: {
+  channel: ChannelName; threadKey: string; sessionId: string; jsonlPath: string; keptFrom?: string;
+}): number | undefined => {
+  const db = requireDb("sdkSummaryThrough");
+  const kept = o.keptFrom === undefined ? { ts: Number.POSITIVE_INFINITY, forked: false } : jsonlMessageTime(o.jsonlPath, o.keptFrom);
+  if (kept === undefined) return undefined;
+  let keptTs = kept.ts;
+
+  /** 이 세션이 가진 세션 id → 그 세션의 어느 행까지. */
+  const mine = new Map<string, number>([[o.sessionId, Number.POSITIVE_INFINITY]]);
+  for (let sid = o.sessionId; ; ) {
+    const lin = db.prepare(`SELECT sdk_included_through AS s FROM thread_lineage WHERE channel = ? AND sdk_session_id = ?`).get(o.channel, sid) as { s: number | null } | undefined;
+    const end = lin === undefined || lin.s === null ? undefined
+      : db.prepare(`SELECT ts, claude_session_id AS sid FROM transcripts WHERE id = ?`).get(lin.s) as { ts: number; sid: string } | undefined;
+    if (end === undefined || mine.has(end.sid)) break;
+    mine.set(end.sid, lin!.s!);
+    // ★복제본의 마지막 줄은 **복제한 시각**으로 바뀌고 그 시각은 다음 복제에도 옮겨 간다 — 물려받은 줄이면 사슬 각 단계의 끝 행보다 늦게 잡지 않는다.
+    if (kept.forked) keptTs = Math.min(keptTs, end.ts);
+    sid = end.sid;
+  }
+
+  const base = summaryWatermarkWithout(o.threadKey, o.sessionId);
+  const scope = memberClause(threadScope(o.channel, o.threadKey));
+  const rows = db.prepare(
+    `SELECT id, ts, claude_session_id AS sid FROM transcripts
+      WHERE ${scope.sql} AND role IN ('user', 'assistant', 'compact') AND ts > ? ORDER BY ts ASC, id ASC`,
+  ).all(...scope.params, getContextBoundary(o.channel, o.threadKey)) as { id: number; ts: number; sid: string }[];
+  const isMine = (r: { id: number; sid: string }): boolean => r.id <= (mine.get(r.sid) ?? -1);
+  const row = db.prepare(`SELECT role, content, EXISTS(SELECT 1 FROM turn_items WHERE transcript_id = transcripts.id) AS items FROM transcripts WHERE id = ?`);
+  const received = new Set<number>();
+  for (let i = 0; i < rows.length; ) {
+    if (isMine(rows[i]!)) {
+      if (rows[i]!.ts < keptTs) received.add(rows[i]!.id);
+      i += 1;
+      continue;
+    }
+    let j = i;
+    while (j < rows.length && !isMine(rows[j]!)) j += 1;
+    const run = rows.slice(i, j);
+    i = j;
+    if (j === rows.length || rows[j]!.ts >= keptTs || run.length > CODEX_TURN_HISTORY_LIMIT || !run.some((r) => r.id > base)) continue;
+    let chars = 0;
+    const whole = run.every((r) => {
+      const t = row.get(r.id) as { role: string; content: string; items: number };
+      chars += (t.role === "assistant" ? t.content : stripAssembledPrefix(t.content)).length;
+      // 이어 주기는 글만 싣는다 — 빈 답과 도구 기록·작업 중 추가 지시가 딸린 답은 전부 건넨 것이 아니다(사용자 행의 항목은 보낸 그대로의 사본이다).
+      return t.content !== "" && !(t.role === "assistant" && t.items === 1);
+    });
+    if (whole && chars <= CODEX_TURN_HISTORY_CHAR_CAP) for (const r of run) received.add(r.id);
+  }
+  let through = base;
+  for (const r of rows.filter((x) => x.id > base).sort((a, b) => a.id - b.id)) {
+    if (!received.has(r.id)) break;
+    through = r.id;
+  }
+  return through;
 };
 
 // ─── 6b: 롤링 요약 압축용 전체 타임라인 (transcript id 동반) ──────────────────
@@ -1383,17 +1475,19 @@ export const loadThreadHistoryWithIds = (
   // identity 유지(watermark id 가 같은 턴 집합을 가리킴). 미설정 → 0 → 전체 보존.
   const boundary = getContextBoundary(channel, threadKey);
 
+  // Claude 의 압축 요약 줄은 **그 요약이 공용 요약으로 저장됐으면** 뺀다(같은 글이 두 번, 그것도 사용자의 말로 실린다). 저장되지 않은
+  //  것(파생 스레드·범위를 못 정한 압축)은 종전처럼 사용자 글로 싣는다 — 빼면 그 앞 내용을 아는 글이 사라진다.
   const rows = db
     .prepare(
       `SELECT role, content, ts, id FROM transcripts
        WHERE ${scope.sql}
-         AND role IN ('user', 'assistant')
+         AND (role IN ('user', 'assistant') OR (role = 'compact' AND ts > ?))
          AND ts > ?
          AND id > ?
        ORDER BY ts ASC, id ASC`,
     )
     // ★`after`(요약 워터마크) 뒤만 — 요약에 이미 접힌 앞부분은 읽지 않는다(2026-10-15). 호출부는 원래도 `id > 워터마크` 만 썼다.
-    .all(...scope.params, boundary, opts?.after ?? 0) as TranscriptHistoryTsRow[];
+    .all(...scope.params, sdkSummaryUntil(threadKey), boundary, opts?.after ?? 0) as TranscriptHistoryTsRow[];
   // 비서 턴에 묶인 도구 항목 — 같은 세션·경계 조건 + 워터마크 뒤만 한 번에 읽는다.
   const itemRows = opts?.itemsAfter === undefined ? [] : db
     .prepare(

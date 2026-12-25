@@ -24,6 +24,7 @@ type Out = {
   opened: Record<string, Record<string, unknown>> & { script: number[]; evil: number | { skipped: string }; ranges: Record<string, unknown[]>; exts: string[] };
   launched: { skipped: string } | (Record<string, Launch> & { runs: unknown[]; deck: string; hostPpt: string });
   workspace: { skipped: string } | { absent: Launch; doc: string; open: Launch; reveal: Launch; runs: unknown; outside: unknown[]; outsideWhy: unknown; arrowRefused: unknown; arrow: unknown; arrowRan: unknown; arrowWant: unknown; linked: unknown };
+  windows: { skipped: string } | { kept: number[]; keptRan: string[]; keptWant: string[]; links: number; opened: string[]; refusedOk: string[]; ran: string[]; want: string[] };
   download: Record<string, Record<string, unknown>> & { check: Got; aborted: Slow; shrunk: Slow; grown: { expected: number; got: number; ended: string }; checkOpen: number | null; noToken: number };
   refused: Record<string, Both>; envLink: Both | { skipped: string }; secretNameLink: Both | { skipped: string }; alias: Record<string, unknown>; aliasReal: string; pptx: Got; pptxReal: string; hostPpt: Got; hostPptReal: string; pptxView: number; md: Got;
   bigTarget: number; bigView: number; noToken: { target: number; view: number };
@@ -141,6 +142,18 @@ export const check: RegressionCheck = {
       out.push(assert(WS_OUT, w.outside.length >= 5 && eq(w.outside, refusedAll(w.outside.length)) && typeof w.outsideWhy === "string" && w.outsideWhy.includes("workspace"), JSON.stringify([w.outside, w.outsideWhy])));
       out.push(assert(WS_ARROW, eq(w.arrowRefused, Array(8).fill(403)) && eq(w.arrow, Array(4).fill(200)) && eq(w.arrowRan, w.arrowWant), JSON.stringify([w.arrowRefused, w.arrow, w.arrowRan, w.arrowWant])));
       out.push(assert(WS_LINK, eq(w.linked, [[[403, 0]], 403, 200]), JSON.stringify(w.linked)));
+    }
+
+    // ── Windows 의 «열기»(2026-12-25) — 가짜 explorer. 진짜 Windows 의 이름 해석(끝 점·8.3·스트림)은 여기서 못 본다. ──
+    const v = g.windows;
+    const WIN_RUN = "★★Windows 에서는 프로젝트 안에서도 실행·설치·스크립트·바로 가기를 열지 않는다(↗·«열기» 둘 다) — 대소문자·이중 확장자·이름이 확장자뿐인 것·끝 점/공백·`:`·링크·짧은 이름 · 이유를 말한다";
+    const WIN_OPEN = "★★Windows 에서 글·문서·이름만 비슷한 파일·`example.com` 폴더는 종전대로 열리고, 거절한 것은 하나도 실행되지 않았다";
+    const KEPT = "★macOS·Linux 에서는 프로젝트 안의 `.bat`·`.js`·`.py` 가 종전대로 열린다";
+    if ("skipped" in v) for (const n of [WIN_RUN, WIN_OPEN, KEPT]) out.push(skip(n, v.skipped));
+    else {
+      out.push(assert(WIN_RUN, v.opened.length === 0 && v.links === 2, JSON.stringify([v.links, v.opened])));
+      out.push(assert(WIN_OPEN, v.refusedOk.length === 0 && v.want.length === 17 && JSON.stringify(v.ran) === JSON.stringify(v.want), JSON.stringify([v.refusedOk, v.ran, v.want])));
+      out.push(assert(KEPT, v.kept.join() === "200,200,200" && JSON.stringify(v.keptRan) === JSON.stringify(v.keptWant), JSON.stringify([v.kept, v.keptRan])));
     }
 
     const file = g.menu.filter((m) => m.type === "file");

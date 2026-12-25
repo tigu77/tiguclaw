@@ -63,7 +63,8 @@ export const check: RegressionCheck = {
 
     /** 압축이 필요한 대화를 만들고 가짜 백엔드로 한 턴을 준비한다 — 요약 단계의 경고 줄을 돌려준다. */
     const runOnce = async (mode: string): Promise<string[]> => {
-      const tk = `dashboard:regr-overload-${mode}-${Math.random().toString(36).slice(2)}`;
+      // 요청 때 접는 파생 스레드로 부른다 — 사용자의 대화는 답한 뒤에 접는다(2026-12-25).
+      const tk = `agent:regr-overload-${mode}-${Math.random().toString(36).slice(2)}`;
       const sid = `regr-ov-${mode}-${Math.random().toString(36).slice(2)}`;
       indexCodexTurn({ channel: "http-bridge", threadKey: tk, claudeSessionId: sid });
       let ts = 1_750_000_000_000;

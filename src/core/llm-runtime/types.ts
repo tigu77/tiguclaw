@@ -114,8 +114,8 @@ export interface RegionASdkInput {
   reportOmittable?: true;
   /**
    * 이 턴을 **기다리는 사용자의 실채널·주소**(2026-11-19) — 라우터만 싣는다: 사람 턴(`capturesSessionChannelMeta`)이면 이 턴의 채널·주소,
-   *  끼워넣기 잔여 재주입이면 남은 사람 입력의 좌표(`IncomingMessage.waiterReach`). 요약 대기 안내의 받는 곳으로 드라이버에 그대로 간다
-   *  (`compactThreadHistory` 의 `waiter`). 합성 턴(작업 완료·대화 안 예약·감시)은 기다리는 사람이 없고 주소도 세션 메타에서 꺼낸 것이라 없다.
+   *  끼워넣기 잔여 재주입이면 남은 사람 입력의 좌표(`IncomingMessage.waiterReach`). «앞선 대화가 다 실리지 못했다» 안내의 받는 곳으로 이벤트에 실린다
+   *  (`publishHistoryTrimmed`). 합성 턴(작업 완료·대화 안 예약·감시)은 기다리는 사람이 없고 주소도 세션 메타에서 꺼낸 것이라 없다.
    *  요청 payload 에는 실리지 않는다.
    */
   userWaiting?: { channel: ChannelName; address?: string };

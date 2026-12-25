@@ -939,9 +939,26 @@ export const initStore = (): void => {
       thread_key        TEXT PRIMARY KEY,
       summary           TEXT NOT NULL,
       compacted_through INTEGER NOT NULL,
-      updated_at        INTEGER NOT NULL
+      updated_at        INTEGER NOT NULL,
+      merged_until      INTEGER
     );
   `);
+  // Claude 가 압축하며 만든 요약(2026-12-25) — 대화·SDK 세션마다 한 줄. 우리가 접은 요약과 섞지 않고 읽을 때 합친다(`thread-summaries.ts`).
+  //  through = 이 요약이 대신할 수 있는 마지막 transcript id · at = 저장 시각(글이 언제까지의 내용을 품었나). `merged_until` = 우리 요약에
+  //  합쳐진 줄들의 가장 늦은 at.
+  handle.exec(`
+    CREATE TABLE IF NOT EXISTS thread_sdk_summaries (
+      thread_key TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      summary    TEXT NOT NULL,
+      through    INTEGER NOT NULL,
+      at         INTEGER NOT NULL,
+      PRIMARY KEY (thread_key, session_id)
+    );
+  `);
+  if (!(handle.prepare(`PRAGMA table_info(thread_summaries)`).all() as ColumnInfoRow[]).some((c) => c.name === "merged_until")) {
+    handle.exec(`ALTER TABLE thread_summaries ADD COLUMN merged_until INTEGER`);
+  }
 
   // 대화별 글자당 토큰(2026-09-30) — 이력 예산을 모델 창(토큰)에 맞추는 재료. 마지막 요청의 «보낸 글자 / 실제 입력 토큰» 한 행.
   //  재시작 뒤 첫 요청이 보수값으로 예산을 줄여 멀쩡한 이력을 접지 않게 영속한다(`store/token-density.ts`).

@@ -6,6 +6,7 @@ import { UserCancelledError } from "../../core/steering.js";
 import { appendApiTurn, addMemory } from "../../store/memory.js";
 import { saveSession } from "../../store/sessions.js";
 import { getThreadSummary, upsertThreadSummary } from "../../store/thread-summaries.js";
+import { settleThreadCompaction } from "../../core/llm-runtime/adapters/openai-codex-oauth-history.js";
 import { utf8Bytes } from "../../core/llm-runtime/adapters/_executor-prompt.js";
 import type { ExecutorOpenOptions, ExecutorPrompt, ExecutorResult } from "../../core/llm-runtime/executor-registry.js";
 
@@ -17,9 +18,9 @@ const LIMIT = 180_000;
 const isSummary = (p: ExecutorPrompt): boolean => p.text.startsWith("다음 대화 조각");
 const FACT = "열쇠는-파란상자-7391";
 let n = 0;
-/** 대화 하나를 심는다 — (사용자, 비서) 쌍들, 오래된 것부터. */
-const seed = (turns: [string, string][]): string => {
-  const tk = `dashboard:mem-${++n}`;
+/** 대화 하나를 심는다 — (사용자, 비서) 쌍들, 오래된 것부터. 요청 때 접는 것은 파생 스레드(`agent:`)뿐이다(2026-12-25). */
+const seed = (turns: [string, string][], kind: "dashboard" | "agent" = "dashboard"): string => {
+  const tk = `${kind}:mem-${++n}`;
   const sid = `seed-${n}`;
   saveSession({ channel: "dashboard" as never, threadKey: tk, claudeSessionId: sid, model: null, systemPromptHash: null });
   for (const [u, a] of turns) appendApiTurn({ channel: "dashboard" as never, threadKey: tk, claudeSessionId: sid, userContent: u, assistantContent: a });
@@ -38,13 +39,21 @@ const filler = "가나다라 "; // 5자
 
 // ── 10. 요약 ──────────────────────────────────────────────────────────────────
 {
-  const tk = seed(longTalk(filler));
+  const tk = seed(longTalk(filler, 15));
   const m = withSummary(async () => ({ ok: true, text: summaryText, usage: { inputTokens: 10, outputTokens: 5 } }), { applied: () => ({ model: "real-1" }) });
   events.length = 0;
-  const r = await run({ text: "열쇠가 어디 있다고 했지?", threadKey: tk, reasoning: "high" }, { chain: solo });
+  const r = await run({ text: "열쇠가 어디 있다고 했지?", threadKey: tk, reasoning: "high", userWaiting: { channel: "telegram", address: "77" } } as never, { chain: solo });
+  const sumsFirst = m.sums.length;
+  const p0 = m.mains[0]?.text ?? "";
   await until(() => getThreadSummary(tk) !== undefined, 2_000);
-  const p = m.mains[0]?.text ?? "";
-  check("10 앞부분의 사실이 요약에 남고 요청에 실린다", r.out?.text === "답" && p.includes(FACT) && p.includes("## 이전 대화 요약") && utf8Bytes(p) <= LIMIT && p.endsWith("열쇠가 어디 있다고 했지?"), { e: r.error?.message, bytes: utf8Bytes(p), sums: m.sums.length });
+  await settleThreadCompaction(tk);
+  const trimmedOnce = events.filter((e) => e.type === "llm.history_trimmed").length;
+  const told = events.find((e) => e.type === "llm.history_trimmed")?.payload;
+  check("10 빠진 수를 모델과 사용자에게 똑같이 말하고, 기다리는 사람의 주소를 싣는다", Number(told?.droppedTurns) > 0 && p0.includes(`앞선 대화 ${told?.droppedTurns}개가`) && told?.waiterChannel === "telegram" && told?.waiterAddress === "77", told);
+  const r2 = await run({ text: "열쇠가 어디 있다고 했지?", threadKey: tk, reasoning: "high" }, { chain: solo });
+  const p = m.mains[1]?.text ?? "";
+  check("10 넘치는 첫 요청은 요약을 기다리지 않고 최근 대화로 답하며, 빠진 것을 모델과 사용자에게 알린다", r.out?.text === "답" && !p0.includes("## 이전 대화 요약") && p0.includes("대답14 ") && p0.includes("이번 입력에서 빠졌습니다") && p0.includes("search_conversations") && utf8Bytes(p0) <= LIMIT && trimmedOnce === 1, { sumsFirst, trimmedOnce, bytes: utf8Bytes(p0) });
+  check("10 앞부분의 사실이 답한 뒤 요약에 남고 다음 요청에 실린다", r2.out?.text === "답" && p.includes(FACT) && p.includes("## 이전 대화 요약") && utf8Bytes(p) <= LIMIT && p.endsWith("열쇠가 어디 있다고 했지?"), { e: r2.error?.message, bytes: utf8Bytes(p), sums: m.sums.length });
   check("10 요약은 `tools` 없이 같은 모델·추론 강도로 간다", m.sums.length > 0 && m.sums.every((o) => o.tools === undefined && o.model === "m1" && o.reasoning === "high") && m.opens.some((o) => o.tools !== undefined && o.reasoning === "high"), m.sums.map((o) => [o.model, o.reasoning, o.tools === undefined]));
   const asks = await Promise.all(m.sums.slice(0, 1).map((o) => o.io.approve({ kind: "read", name: "Read", input: {} })));
   const aux = events.filter((e) => e.type === "llm.auxiliary_usage").map((e) => e.payload.model);
@@ -53,7 +62,7 @@ const filler = "가나다라 "; // 5자
 }
 {
   // 요약은 «넘김» 이 아니다 — 요약 뒤 본 호출의 `open` 이 실패하면 다음 후보로 간다.
-  const tk = seed(longTalk(filler));
+  const tk = seed(longTalk(filler), "agent");
   let first = true;
   const m = withSummary(async () => ({ ok: true, text: summaryText }), { open: async (o) => (o.tools !== undefined && first ? ((first = false), { ok: false, reason: "failed", detail: "x" }) : undefined) });
   const r = await run({ text: "q", threadKey: tk }, { chain: [rt.parseModelSpecList("ex:m1,anthropic:fallback")] });
@@ -71,7 +80,7 @@ const filler = "가나다라 "; // 5자
     ["시한 초과", () => new Promise(() => {}), true],
   ];
   for (const [name, sum] of bads) {
-    const tk = seed(longTalk(filler));
+    const tk = seed(longTalk(filler), "agent");
     const m = withSummary(sum);
     logs.length = 0;
     events.length = 0;
@@ -80,7 +89,7 @@ const filler = "가나다라 "; // 5자
     const trimmed = events.find((e) => e.type === "llm.history_trimmed");
     const p = m.mains[0]?.text ?? "";
     check(`10 요약 ${name}: 워터마크 그대로 · 턴 성공 · 안내 · 예산 유지 · 실패로 셈`,
-      r.out?.text === "답" && getThreadSummary(tk) === undefined && Number(trimmed?.payload.droppedTurns) > 0 && p.includes("길이 때문에 빠졌습니다") && utf8Bytes(p) <= LIMIT && !logs.some((l) => l.includes("다음 시도 예산")) && events.some((e) => e.type === "llm.compact_failed"),
+      r.out?.text === "답" && getThreadSummary(tk) === undefined && Number(trimmed?.payload.droppedTurns) > 0 && p.includes("길이 때문에 이번 입력에서 빠졌습니다") && utf8Bytes(p) <= LIMIT && !logs.some((l) => l.includes("다음 시도 예산")) && events.some((e) => e.type === "llm.compact_failed"),
       { e: r.error?.message, wm: getThreadSummary(tk)?.compactedThrough, trimmed: trimmed?.payload, bytes: utf8Bytes(p), log: logs.filter((l) => l.includes("6b")).map((l) => l.slice(0, 300)) });
     if (name === "시한 초과") {
       const m2 = withSummary(async () => ({ ok: true, text: summaryText }));
@@ -90,7 +99,7 @@ const filler = "가나다라 "; // 5자
   }
   // 끊긴 요약은 실패로 세지 않는다
   for (const how of ["사용자 중지", "매니저 취소", "플러그인 끄기"] as const) {
-    const tk = seed(longTalk(filler));
+    const tk = seed(longTalk(filler), "agent");
     const ac = new AbortController();
     const m = withSummary(() => new Promise(() => {
       setTimeout(() => {
@@ -130,13 +139,14 @@ for (const [name, unit] of [["한글", "가나다라마 "], ["이모지", "👩�
   const q = `${unit.repeat(500)} 끝-${name}`;
   const r = await run({ text: q, threadKey: tk }, { chain: solo });
   const sent = m.sends.map((p) => utf8Bytes(p.text));
+  await settleThreadCompaction(tk); // 답한 뒤 접기가 다음 시나리오의 모의 실행기를 쓰지 않게
   check(`11 ${name} 이력: 모든 요청이 한계 안이고 현재 요청 전문이 들어 있다`, r.out !== undefined && Math.max(...sent) <= LIMIT && m.mains[0]!.text.includes(q), { max: Math.max(...sent), e: r.error?.message });
 }
 {
   const m = withSummary(async () => ({ ok: true, text: summaryText }), { limits: { promptBytes: LIMIT, systemBytes: 10 } });
   const r = await run({ text: "q" }, { chain: solo });
   check("11 지침이 넘으면 `open` 0회", m.opens.length === 0 && r.error !== undefined, r.error?.message);
-  const tk = seed([[`기억해: ${FACT}`, "가".repeat(11_000)], ["나".repeat(11_000), "다".repeat(11_000)], ["라".repeat(5_500), "마".repeat(5_500)]]);
+  const tk = seed([[`기억해: ${FACT}`, "가".repeat(11_000)], ["나".repeat(11_000), "다".repeat(11_000)], ["라".repeat(5_500), "마".repeat(5_500)]], "agent");
   const m2 = withSummary(async (p) => ({ ok: true, text: p.text.includes(FACT) ? summaryText : "없음 ".repeat(30) }));
   const q = "큰요청".repeat(8_334);
   const r2 = await run({ text: q, threadKey: tk }, { chain: solo });
@@ -154,6 +164,24 @@ for (const [name, unit] of [["한글", "가나다라마 "], ["이모지", "👩�
   const p = m.mains[0]?.text ?? "";
   const ev = events.find((e) => e.type === "llm.history_trimmed")?.payload;
   check("11 6만 자 요약 + 재압축 실패 + 6만 자 직전 턴: 한계 안 · 생략 표시 · 직전 턴의 앞뒤가 있다", r.out !== undefined && utf8Bytes(p) <= LIMIT && p.includes(head) && p.includes(tail) && p.includes("자 생략") && Number(ev?.clippedTurns) > 0 && getThreadSummary(tk)?.summary.includes("옛요약-꼬리") === true, { bytes: utf8Bytes(p), head: p.includes(head), tail: p.includes(tail), ev, e: r.error?.message });
+}
+{
+  // 바로 앞 질문이 아주 긴 붙여넣기였다 · 원문은 다 실리고 요약만 줄었다.
+  const back = seed([["옛 질문", "옛 답"], [`붙인글-머리${"바".repeat(80_000)}붙인글-꼬리`, "짧은 답"]]);
+  const m = withSummary(async () => ({ ok: false, reason: "failed", detail: "x" }));
+  await run({ text: "이어서", threadKey: back }, { chain: solo });
+  await settleThreadCompaction(back);
+  const p = m.mains[0]?.text ?? "";
+  check("11 바로 앞 질문이 아주 길어도 앞뒤가 실린다", p.includes("붙인글-머리") && p.includes("붙인글-꼬리") && p.includes("짧은 답") && utf8Bytes(p) <= LIMIT, utf8Bytes(p));
+  const only = seed([["짧은 질문", "짧은 답"]]);
+  upsertThreadSummary({ threadKey: only, summary: `요약머리 ${"사".repeat(70_000)} 요약꼬리`, compactedThrough: 0 });
+  const m2 = withSummary(async () => ({ ok: false, reason: "failed", detail: "x" }));
+  events.length = 0;
+  await run({ text: "이어서", threadKey: only }, { chain: solo });
+  await settleThreadCompaction(only);
+  const ev = events.find((e) => e.type === "llm.history_trimmed")?.payload;
+  const p2 = m2.mains[0]?.text ?? "";
+  check("11 요약만 줄어도 사용자에게 알리고, 요약은 남는 자리를 다 쓴다", ev?.droppedTurns === 0 && ev?.clippedTurns === 1 && p2.includes("요약꼬리") && p2.includes("짧은 질문") && utf8Bytes(p2) > LIMIT * 0.8, { ev, bytes: utf8Bytes(p2) });
 }
 
 // ── 13. 보조 호출 · 거부하는 요청 ────────────────────────────────────────────────

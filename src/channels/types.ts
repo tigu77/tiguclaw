@@ -101,7 +101,7 @@ export interface IncomingMessage {
   /**
    * 이 턴을 **기다리는 사용자의 실채널·주소** — 끼워넣기 잔여 재주입(`buildReinjectMessage`)만 싣는다(2026-11-19). 재주입 메시지는 그 턴을 연
    *  메시지(예약·감시 같은 합성 턴일 수 있다)를 바탕으로 만들어 출처·좌표를 물려받으므로, 남은 사람 입력의 좌표를 여기 따로 든다. 라우터가
-   *  요약 대기 안내의 받는 곳(`RegionASdkInput.userWaiting`)으로 쓴다. 채널·답 경로는 바꾸지 않는다.
+   *  «앞선 대화가 다 실리지 못했다» 안내의 받는 곳(`RegionASdkInput.userWaiting`)으로 쓴다. 채널·답 경로는 바꾸지 않는다.
    *  채널 출구(`deliverTurnReply`)도 이걸로 «합성 턴 도중 사람이 끼워넣은 말의 턴» 을 사람 턴으로 본다(2026-12-18 — 빈 답 실패 안내).
    */
   waiterReach?: { channel: ChannelName; address?: string };

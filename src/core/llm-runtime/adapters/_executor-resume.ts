@@ -33,6 +33,8 @@ export interface HeldConversation {
   readonly openedTokens: number;
   readonly lastTokens: number;
   readonly turns: number;
+  /** 열 때 이력이 얼마나 빠졌나 — 통째로 빠진 턴·요약 생략 2 · 긴 턴의 가운데만 1 · 없음 0. */
+  readonly omitted: number;
   readonly at: number;
 }
 /** 이어 쓰지 않는 까닭(로그). */
@@ -62,15 +64,16 @@ const rowsHash = (rows: readonly Row[]): string => hash(JSON.stringify(rows.map(
 /**
  * 이 턴이 이을 상대 대화 — **꺼내면서 «도는 중» 으로 바꾼다**: 이 턴이 실패·취소되거나 같은 대화의 다른 턴이 나란히 돌면 표가 다시 적히지 않아
  * 다음은 새 대화다. `mark` 는 이 턴의 자리 — 끝날 때 그대로면 다시 적을 수 있다. `rows` 는 지금 행들의 해시(이어 쓴 턴이 끝나 다시 적을 때 쓴다).
+ * `omittedNow` 는 지금 새로 열면 얼마나 빠지나 — 빠진 채 연 대화는 정리가 끝나 덜 빠질 때만 새로 연다(그래서 많아야 두 번이다).
  */
-export const takeConversation = (channel: ChannelName, threadKey: string, executor: Executor, setup: ResumeSetup): { mark: Dropped } & ({ held: HeldConversation; rows: string } | Dropped) => {
+export const takeConversation = (channel: ChannelName, threadKey: string, executor: Executor, setup: ResumeSetup, omittedNow: () => number): { mark: Dropped } & ({ held: HeldConversation; rows: string } | Dropped) => {
   const key = keyOf(channel, threadKey);
   const h = held.get(key);
   const mark: Dropped = { why: "앞 턴이 답을 마치지 못했거나 나란히 돌았음" };
   put(key, mark);
-  return { mark, ...judge(h, channel, threadKey, executor, setup) };
+  return { mark, ...judge(h, channel, threadKey, executor, setup, omittedNow) };
 };
-const judge = (h: HeldConversation | Dropped | undefined, channel: ChannelName, threadKey: string, executor: Executor, setup: ResumeSetup): { held: HeldConversation; rows: string } | Dropped => {
+const judge = (h: HeldConversation | Dropped | undefined, channel: ChannelName, threadKey: string, executor: Executor, setup: ResumeSetup, omittedNow: () => number): { held: HeldConversation; rows: string } | Dropped => {
   if (h === undefined) return { why: "이을 대화 없음" };
   if ("why" in h) return h;
   if (h.executor !== executor) return { why: "실행기가 다시 켜짐" };
@@ -82,7 +85,9 @@ const judge = (h: HeldConversation | Dropped | undefined, channel: ChannelName, 
   const mine = apiTurnRowIds(h.savedAs);
   const tail = now.slice(-2);
   const same = mine.length === 2 && tail.length === 2 && tail.every((r, i) => r.id === mine[i]) && rowsHash(now.slice(0, -2)) === h.rows;
-  return same ? { held: h, rows: rowsHash(now) } : { why: "우리 기록과 다름" };
+  if (!same) return { why: "우리 기록과 다름" };
+  if (h.omitted > 0 && omittedNow() < h.omitted) return { why: "빠졌던 이력이 정리돼 이제 들어감" };
+  return { held: h, rows: rowsHash(now) };
 };
 
 /** 새로 연 대화가 받은 행들의 해시 — `turns` 는 턴을 시작할 때 읽은, 요약에 접히지 않은 것. */

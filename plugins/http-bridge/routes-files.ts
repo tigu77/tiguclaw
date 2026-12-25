@@ -287,10 +287,11 @@ const workspaceRoot = (): string => {
 /**
  * 경로 → **이 컴퓨터의 앱으로 열어도 되는 자리의 실제 경로** — 등록 프로젝트 하위 또는 홈 `workspace/` 하위. 「↗ 열기」와 파일 메뉴·누르기의 «열기» 가 쓴다.
  *  ①심링크 탈출: realpath 로 실제 대상까지 풀고 **다시** 루트 하위인지 본다 ②루트도 실제 경로로 — 양쪽을 같은 기준에 놓는다.
+ *  `name` = 디스크가 아는 진짜 이름(`.native`) — 비밀·실행 판정은 이것으로 한다. JS 판 `real` 은 Windows 의 8.3 짧은 이름·끝 점을 적힌 그대로 둔다.
  */
 const resolveInOpenRoots = (
   pathIn: string,
-): { real: string; st: import("node:fs").Stats; inProject: boolean } | { status: number; error: string } => {
+): { real: string; name: string; st: import("node:fs").Stats; inProject: boolean } | { status: number; error: string } => {
   const abs = nodePath.resolve(pathIn);
   let real: string;
   try {
@@ -311,8 +312,14 @@ const resolveInOpenRoots = (
   if (!inProject && !under(workspaceRoot())) {
     return { status: 403, error: translate("srv.openPath.outside") };
   }
+  let name = real;
   try {
-    return { real, st: nodeFs.statSync(real), inProject };
+    name = nodeFs.realpathSync.native(real);
+  } catch {
+    /* 최종 이름을 못 주는 드라이브(일부 RAM 디스크) — 폴더 열기까지 막지 않게 `real` 로 판정한다 */
+  }
+  try {
+    return { real, name, st: nodeFs.statSync(real), inProject };
   } catch {
     return { status: 404, error: translate("srv.openPath.notFound") };
   }
@@ -595,11 +602,29 @@ export const handleFileOpen = async (ctx: RouteCtx): Promise<void> => {
 const RUNS_WHEN_OPENED = new Set([
   "app", "command", "tool", "terminal", "pkg", "mpkg", "action", "workflow", "scptd", "webloc", "inetloc", "fileloc", "desktop", "appimage", "jar", "jnlp", "py", "pyw", "pyz",
   "exe", "com", "bat", "cmd", "msi", "msix", "appx", "scr", "pif", "cpl", "hta", "lnk", "url", "ps1", "psm1", "reg", "msc", "vbs", "vbe", "wsf", "wsh", "jse",
-  ...(process.platform === "win32" ? ["js"] : []),
 ]);
-/** 열면 실행되나 — 실행 권한이 있는 파일이거나 위 확장자(`.app` 번들은 폴더다). */
-const runsWhenOpened = (real: string, st: import("node:fs").Stats): boolean =>
-  (st.isFile() && (st.mode & 0o111) !== 0) || RUNS_WHEN_OPENED.has(nodePath.extname(real).slice(1).toLowerCase());
+/** Windows 에서만 더 거절하는 것(2026-12-25) — 스크립트(`.js` 는 Windows Script Host, 나머지는 그 언어를 깔면 연결된다) · 설치·패치 · 바로 가기·설정 · 디스크 이미지 · Office 추가 기능.
+ *  `key` 는 옛 Windows 가 레지스트리 파일로 연결했다(지금 버전은 미확인) — Windows 엔 Keynote 앱이 없어 막아도 잃는 것이 없다. */
+const RUNS_ON_WINDOWS = new Set([
+  "js", "ws", "wsc", "sct", "sh", "bash", "rb", "rbw", "pl", "tcl", "ahk", "au3", "pyc", "pyo", "pyzw", "psc1", "chm", "hlp", "xbap", "gadget",
+  "msp", "msu", "msixbundle", "appxbundle", "appinstaller", "application", "vsto", "vsix", "ppkg", "wsl", "wsb", "diagcab", "diagcfg", "diagpkg",
+  "appref-ms", "settingcontent-ms", "appcontent-ms", "library-ms", "searchconnector-ms", "search-ms", "scf", "shb", "shs", "website", "rdp", "theme", "themepack", "deskthemepack", "key",
+  "iso", "img", "vhd", "vhdx", "xll", "wll",
+]);
+/**
+ * 열면 실행되나 — 실행 권한이 있는 파일이거나 위 확장자(`.app` 번들은 폴더다). `real` 은 링크를 푼 진짜 이름이어야 한다.
+ *  Windows: 폴더는 실행되지 않는다(`example.com` 폴더). 이름 끝의 점·공백은 무시되므로 떼고 보고, `:`(대체 스트림)이 든 이름은 무엇이 열릴지 몰라 거절한다.
+ */
+const runsWhenOpened = (real: string, st: import("node:fs").Stats): boolean => {
+  if (st.isFile() && (st.mode & 0o111) !== 0) return true;
+  const windows = process.platform === "win32";
+  if (windows && st.isDirectory()) return false;
+  const base = nodePath.basename(real);
+  if (windows && base.includes(":")) return true;
+  // Windows 는 마지막 점 뒤가 언제나 확장자다 — 이름이 확장자뿐인 `.bat` 도 배치 파일이다(`extname` 은 빈 글자를 준다).
+  const ext = (windows ? (/\.([^.]*)$/.exec(base.replace(/[. ]+$/, ""))?.[1] ?? "") : nodePath.extname(base).slice(1)).toLowerCase();
+  return RUNS_WHEN_OPENED.has(ext) || (windows && RUNS_ON_WINDOWS.has(ext));
+};
 
 /**
  * `POST /file-launch {path, reveal?}` — 파일을 이 컴퓨터의 기본 앱으로 열거나(`reveal: true` 면) Finder·탐색기에서 보여 준다(2026-12-24 설계 §14).
@@ -673,14 +698,15 @@ export const handleOpenPath = async (ctx: RouteCtx): Promise<void> => {
     writeJson(res, found.status, { error: found.error });
     return;
   }
-  const { real, st, inProject } = found;
+  const { real, name, st, inProject } = found;
   // ★작업 폴더(프로젝트 밖)는 파일 메뉴의 «열기» 와 같은 거절을 받는다 — 비밀 파일, 열면 실행되는 것(`.app` 번들 폴더 포함).
-  //  프로젝트 안은 종전 그대로다(소스 `.py`·`.env` 를 편집기로 여는 길).
-  if (!inProject && (isSecretPath(pathIn) || isSecretPath(real))) {
+  //  프로젝트 안은 macOS·Linux 에서 종전 그대로다(소스 `.py`·`.env` 를 편집기로 여는 길).
+  //  ★Windows 는 프로젝트 안도 실행 확장자를 거절한다(2026-12-25) — 실행 권한 비트가 없어 아래 `0o111` 이 `.bat`·`.exe`·`.lnk` 를 못 거르고 그대로 실행됐다.
+  if (!inProject && (isSecretPath(pathIn) || isSecretPath(name))) {
     writeJson(res, 403, { error: translate("srv.fileView.secret") });
     return;
   }
-  if (!inProject && runsWhenOpened(real, st)) {
+  if ((!inProject || process.platform === "win32") && runsWhenOpened(name, st)) {
     writeJson(res, 403, { error: translate("srv.fileLaunch.executable") });
     return;
   }

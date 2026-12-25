@@ -27,8 +27,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CHILD = path.join(HERE, "_adapter-failure-child.ts");
 
 type J = Record<string, unknown>;
-const child = async (scenario: string, ms = 60_000, ...args: string[]): Promise<J> => {
-  const r = await spawnWithin(ms, `adapter-failure(${scenario})`, ["--import", "tsx", CHILD, scenario, ...args], {
+const child = async (scenario: string, ms = 60_000, ...args: string[]): Promise<J> => run(CHILD, scenario, ms, ...args);
+const run = async (file: string, scenario: string, ms: number, ...args: string[]): Promise<J> => {
+  const r = await spawnWithin(ms, `adapter-failure(${scenario})`, ["--import", "tsx", file, scenario, ...args], {
     stdio: ["ignore", "pipe", "pipe"],
     env: process.env,
   });
@@ -450,6 +451,39 @@ export const check: RegressionCheck = {
     const early = await capped(200);
     out.push(assert("★⑨ codex: 필수 입력만으로 200자 초과 — 조립 전 거부·무전송",
       early.outcome === "threw" && early.calls === 0 && early.text === "Error: codex:gpt-fake: instructions, tools and current input exceed 200 chars; request not sent.", show(early)));
+    type Near = { paste: number; outcome: string; calls: number; chars: number; first: boolean; last: boolean; told: boolean };
+    const nearRun = await child("input-cap-history", 90_000);
+    const near = nearRun.got as Near[], short = nearRun.short as Near[];
+    out.push(assert("★⑨ codex: 짧은 말이 많아 글자로는 다 들어가도 요청 전체 상한을 넘으면 거절 대신 최근 것부터 싣고 말한다 · 정말 다 들어가면 빼지 않는다",
+      short.length === 4 && short.every((x) => x.outcome === "returned" && x.calls === 1 && x.chars <= 210_000 && x.last && x.told !== x.first)
+        && short.some((x) => x.told) && short.some((x) => x.first), short.map((x) => Object.values(x).join("/")).join(" ")));
+    out.push(assert("★⑨ codex: 요청 전체 상한을 정한 모델에 상한 근처 글을 붙여도 이력이 자리를 넘겨 거절되지 않는다 · 자리가 있으면 바로 앞 답이 실리고 · 빠진 것을 말한다",
+      near.length === 16 && near.every((x) => x.outcome === "returned" && x.calls === 1 && x.chars <= 300_000 && x.told) && near.filter((x) => x.paste <= 209_000).every((x) => x.last), near.map((x) => Object.values(x).join("/")).join(" ")));
+    type Tools = { name: string; outcome: string; text: string; calls: number; max: number; trims: number; kept: number; prev: boolean; told: boolean; asked: number; outs: number; items: number };
+    const tools = ((await child("input-cap-tools", 90_000)).got ?? []) as Tools[];
+    const [once, piled, quoted, results, never, little] = tools;
+    const answered = (x: Tools | undefined, steps: number): boolean => x !== undefined && x.outcome === "returned" && x.text.includes("끝까지 답함") && x.calls === steps + 1
+      && x.max <= 300_000 && x.asked === 1 && x.outs === steps && x.items === steps * 2;
+    out.push(assert("★⑨ codex: 도구 결과가 쌓여 요청 전체 상한을 넘으면 이력을 줄여 끝까지 답한다 · 바로 앞 답은 남고 · 빠진 것을 말하고 · 이 턴의 도구 기록은 그대로다",
+      answered(once, 1) && answered(piled, 3) && answered(quoted, 1) && [once, piled, quoted].every((x) => x!.prev && x!.told && x!.trims >= 1) && once!.kept > 0 && piled!.kept > 0, tools));
+    out.push(assert("★⑨ codex: 이력이 없으면 이 턴의 옛 도구 결과를 줄여 답한다(따옴표가 많아 어림보다 길어도)", answered(results, 8), results));
+    out.push(assert("★⑨ codex: 한 번 줄이면 다음 결과 자리까지 비운다 — 도구를 부를 때마다 다시 줄이지 않는다", answered(little, 3) && little!.trims === 2, little));
+    const { historyShrinker } = await import("../../core/llm-runtime/adapters/openai-codex-oauth-history.js");
+    // JSON 으로 여섯 배가 되는 글 — 글자로 한 번 줄인 것으로는 모자란다.
+    const dense = (n: number): string[] => ["\u0001".repeat(Math.min(n, 5_000))], loaded = dense(5_000), size = JSON.stringify(loaded).length;
+    const shrinkOf = (tk: string) => historyShrinker(tk, 20_000, dense);
+    const less = shrinkOf("dashboard:a")(loaded, 10_000);
+    out.push(assert("⑨ 이력 줄이기: 줄인 것을 다시 재서 한도 안에 넣는다 · 다 빼도 모자라면 손대지 않는다 · 파생 스레드는 종전대로",
+      less !== undefined && JSON.stringify(less).length <= size - 10_000 && less[0]!.length > 0 && shrinkOf("dashboard:a")(loaded, size) === undefined && shrinkOf("worker:a")(loaded, 10_000) === undefined, less?.[0]?.length));
+    out.push(assert("★⑨ codex: 이력을 다 빼도 넘으면 보내지 않고 이유를 말한다", never !== undefined && never.max <= 300_000 && never.text.includes("exceeds 300000-char safe limit"), never));
+    // openai 는 SDK 가 도구 루프를 돌린다 — 실제 SDK 본문을 로컬 서버로 받아 같은 약속을 본다.
+    type Room = { paste: number; text: string; calls: number; max: number | null; prev: boolean; first: boolean; told: boolean; outs: number; asked: boolean };
+    const room = ((await run(path.join(HERE, "_openai-run-child.ts"), "tool-room", 90_000)).got ?? []) as Room[];
+    const [fits, one, three, beyond] = room;
+    const replied = (x: Room | undefined, steps: number): boolean => x !== undefined && x.text === "끝까지 답함" && x.calls === steps + 1 && x.max! <= 300_000 && x.outs === steps && x.asked && x.prev;
+    out.push(assert("★⑨ openai: 도구 결과가 쌓여도 이력을 줄여 끝까지 답하고 빠진 것을 말한다 · 들어가면 줄이지 않는다 · 다 빼도 넘으면 이유를 말한다",
+      replied(fits, 1) && fits!.first && !fits!.told && replied(one, 1) && one!.told && replied(three, 3) && three!.told
+        && beyond !== undefined && beyond.calls === 0 && beyond.text.includes("exceeds 300000-char safe limit"), room));
     const probe = await capped(100_000);
     // 도구 44자와 예약 256자를 제외한 필수 입력의 경계. 조립 후 경계와 다르다.
     out.push(assert("★⑨ codex: 필수 입력 가용량과 같으면 수용·1자 초과 시 선제 거부",

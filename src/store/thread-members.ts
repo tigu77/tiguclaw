@@ -120,9 +120,9 @@ export const scopeHasRow = (scope: ThreadScope, transcriptId: number): boolean =
 export const includedEnd = (channel: ChannelName, threadKey: string, sid: string): number | null => {
   const scope = memberClause(threadScope(channel, threadKey));
   const own = (getDb()
-    // 대화 행(user·assistant)만 센다 — 재개 델타가 자르는 위치를 **같은 행 집합**에서 찾는다(`loadThreadHistory` 의 role 필터).
+    // 대화 행(user·assistant·압축 요약)만 센다 — 재개 델타가 자르는 위치를 **같은 행 집합**에서 찾는다(`loadThreadHistory` 의 role 필터).
     //  system·queue-operation 행을 S 로 잡으면 그 위치를 못 찾아 델타가 전체가 되고 복제본 내용이 두 번 들어갔다(적대 검토 P2).
-    .prepare(`SELECT MAX(id) AS m FROM transcripts WHERE ${scope.sql} AND claude_session_id = ? AND role IN ('user', 'assistant')`)
+    .prepare(`SELECT MAX(id) AS m FROM transcripts WHERE ${scope.sql} AND claude_session_id = ? AND role IN ('user', 'assistant', 'compact')`)
     .get(...scope.params, sid) as { m: number | null }).m;
   const lin = getLineage(channel, threadKey);
   const inherited = lin !== undefined && lin.sdkSessionId === sid ? lin.sdkIncludedThrough : null;

@@ -57,8 +57,9 @@ import {
   preservedToolOutputItem,
   collectTurnItems,
   compactThreadHistory,
-  turnCompaction, historyFitsCap,
-  recentTurnsAfter,
+  turnCompaction,
+  historyForRequest,
+  historyShrinker,
   summarizeInstructions,
   type ResponseInputItem } from "./openai-codex-oauth-history.js";
 import {
@@ -387,6 +388,10 @@ export const openAiTurnRunOptions = (signal: AbortSignal): { stream: true; signa
   maxTurns: TURN_MAX_MODEL_CALLS,
 });
 
+/** SDK 가 요청 본문으로 바꿀 때 덧붙는 글자 — 도구 하나의 틀 · 모델·옵션 필드. 실제 본문은 `boundedClient` 가 다시 잰다. */
+const TOOL_WIRE_FRAME_CHARS = 60;
+const REQUEST_WIRE_FRAME_CHARS = 1_000;
+
 export const createTurnInputFilter = (deps: {
   steering?: { drain: () => SteeringInput[] };
   buildSteeringItem: (s: SteeringInput) => Promise<AgentInputItem>;
@@ -395,6 +400,8 @@ export const createTurnInputFilter = (deps: {
     takeForRequest: () => { tools: string[]; items: SdkImageItem[]; dropped: number }[];
   };
   threadKey: string;
+  /** 다 실은 입력이 요청 한도를 넘으면 앞쪽 이력을 줄인다. */
+  fitHistory?: (data: ModelInputData) => void;
 }) => {
   return async (args: CallModelInputFilterArgs): Promise<ModelInputData> => {
     // 이번 turn 새로 도착한 steer 를 축적(조립 1회) 후, accumulator 전량을
@@ -431,6 +438,7 @@ export const createTurnInputFilter = (deps: {
         ],
       } as AgentInputItem);
     }
+    deps.fitHistory?.(args.modelData);
     return args.modelData;
   };
 };
@@ -1257,10 +1265,11 @@ export const runOpenAi = async (
   // 이력 상한 — 요약 기준과 창 안전망이 **같은 값**(codex 와 같은 판정, `historyCapChars`). 이 어댑터는 요청 글자를 따로 재지
   //  않아 대화 실측 비율 대신 보수값으로 잡힌다(Codex 턴이 섞인 대화면 그 실측을 쓴다).
   let toolChars = 0;
-  if (policy.budget.bounded) {
+  if (policy.ceiling !== undefined) {
     // MCP definitions are estimates; SDK conversion and additional steps are checked at fetch.
     const lists = await Promise.all(mcpServers.map(server => server.listTools().catch(() => [])));
-    toolChars = JSON.stringify(lists.flat()).length;
+    //  도구마다 변환이 덧붙이는 틀(`type`·`strict` 등)도 센다.
+    toolChars = JSON.stringify(lists.flat()).length + lists.flat().length * TOOL_WIRE_FRAME_CHARS;
   }
   let capFor: () => number;
   try {
@@ -1283,8 +1292,6 @@ export const runOpenAi = async (
     budget: policy.noteBudget({ ...policy.budget, instructionsChars: instructions.length, promptChars: promptWithMemory.length, capChars }),
     capFor,
     signal: input.abortSignal, // 앞선 요약을 기다리는 동안에도 이 턴의 취소를 듣는다.
-    // 대기 안내의 받는 곳 = 라우터가 정한 기다리는 사용자의 좌표(codex 와 같다 — 세션 메타는 턴 뒤에야 갱신된다). 합성 턴은 없음.
-    waiter: input.userWaiting,
     summarize: async (text, targetChars, batch) => {
       // ★**본 턴과 같은 조립 경로를 쓴다** (2026-09-15 2차 정정, 회사 아스트라 지적).
       //  첫 판은 `new Agent({...})` 로 직접 만들어 `modelSettings` 를 통째로 생략했다 —
@@ -1398,16 +1405,6 @@ export const runOpenAi = async (
     }
     throw input.abortSignal.reason ?? new Error("openai: the turn was aborted");
   }
-  const { allTurns, summary, watermark } = compacted;
-  if (policy.budget.bounded && !historyFitsCap(allTurns, watermark, instructions.length + promptWithMemory.length + summary.length, capChars)) {
-    await Promise.allSettled(mcpServers.map(server => server.close()));
-    throw new Error(`Cannot fit required history, instructions and current input in ${capChars} chars; request not sent.`);
-  }
-  const priorTurns = recentTurnsAfter(allTurns, watermark, {
-    budgetUsedChars: instructions.length + promptWithMemory.length + summary.length,
-    charCap: capChars,
-    threadKey: input.threadKey,
-  });
   // ★스캐폴딩 스트립 (2026-07-28) — transcripts 의 user 턴에는 SYSTEM.md·system-reminder 등
   //  런타임 주입물이 함께 박혀 있다(실측: 최근 14일 282행 평균 41,132자·최대 1,324,574자).
   //  그대로 재주입하면 **캡의 대부분을 헌법 재전송이 먹어** 정작 대화 히스토리가 밀려난다
@@ -1418,7 +1415,7 @@ export const runOpenAi = async (
     stripInternalRuntimeScaffolding(c).trim() || c;
   // ★요약본은 **맨 앞 한 덩어리**로 — codex 의 `buildCodexInputArray` 와 같은 자리·같은 역할.
   //  없으면(첫 턴·압축 전) 아무것도 안 얹는다.
-  const summaryItems: AgentInputItem[] =
+  const summaryItems = (summary: string): AgentInputItem[] =>
     summary.trim() === ""
       ? []
       : [
@@ -1433,7 +1430,7 @@ export const runOpenAi = async (
           },
         ];
   // 본문이 빈 비서 행(선택지만 띄운 턴의 도구 항목 그릇, `appendApiTurn`)은 이 어댑터가 글로만 되살리므로 낼 것이 없다.
-  const historyItems: AgentInputItem[] = priorTurns.filter((t) => !(t.role === "assistant" && t.content === "")).map((t) =>
+  const historyItems = (turns: ReturnType<typeof historyForRequest>["turns"]): AgentInputItem[] => turns.filter((t) => !(t.role === "assistant" && t.content === "")).map((t) =>
     t.role === "assistant"
       ? {
           role: "assistant",
@@ -1445,6 +1442,38 @@ export const runOpenAi = async (
           content: [{ type: "input_text", text: stripped(t.content) }],
         },
   );
+  const firstRoom = policy.historyRoom(JSON.stringify([instructions, promptWithMemory]).length, toolChars);
+  const priorItems = (historyRoom: number | undefined): AgentInputItem[] => {
+    const { turns, summary } = historyForRequest(compacted, {
+      threadKey: input.threadKey,
+      fixedChars: instructions.length + promptWithMemory.length,
+      capChars,
+      bounded: policy.budget.bounded,
+      historyRoom,
+      waiter: input.userWaiting,
+    });
+    return [...summaryItems(summary), ...historyItems(turns)];
+  };
+  let firstPrior: AgentInputItem[];
+  try {
+    firstPrior = priorItems(firstRoom);
+  } catch (error) {
+    await Promise.allSettled(mcpServers.map(server => server.close()));
+    throw error;
+  }
+  // 턴 도중 넘치면 이력을 줄인다(codex 와 같은 함수). SDK 는 호출마다 처음 입력을 다시 주므로 줄인 이력을 들고 있다가 갈아 끼운다.
+  const shrinkHistory = historyShrinker(input.threadKey, firstRoom, priorItems);
+  let prior = firstPrior;
+  const fitHistory = (data: ModelInputData): void => {
+    if (policy.ceiling === undefined) return;
+    const { ceiling } = policy;
+    if (prior !== firstPrior) data.input.splice(0, firstPrior.length, ...prior);
+    const over = JSON.stringify(data).length + toolChars + REQUEST_WIRE_FRAME_CHARS - ceiling;
+    const shrunk = over > 0 ? shrinkHistory(prior, over) : undefined;
+    if (shrunk === undefined) return;
+    data.input.splice(0, prior.length, ...shrunk);
+    prior = shrunk;
+  };
   // 멀티모달 — 모델이 vision 가능하면 현재 turn 이미지 첨부를 input_image 로 함께 주입(SDK 가
   // Responses/ChatCompletions 로 자동 번역). 비전 없는 모델은 [] → 텍스트 경로 블록만(회귀 0).
   const imageItems =
@@ -1456,7 +1485,7 @@ export const runOpenAi = async (
     content: [{ type: "input_text", text: promptWithMemory }, ...imageItems],
   };
   // 첫 turn(히스토리 0) 이면 단일 user item — string 입력과 동치(회귀 0).
-  const runInput: AgentInputItem[] = [...summaryItems, ...historyItems, currentTurn];
+  const runInput: AgentInputItem[] = [...firstPrior, currentTurn];
 
   // llm.activity — per-tool (kind="tool"), claude/codex 와 동형. SDK 스트림의
   // `run_item_stream_event`(name="tool_called")가 도구 경계를 노출하므로(이전 spike
@@ -1597,6 +1626,7 @@ export const runOpenAi = async (
     accumulatedSteering,
     mediaWindow: toolMediaWindow,
     threadKey: input.threadKey,
+    fitHistory,
   });
 
   // bridge close (in-memory transport 정리) — codex finally 패턴 답습. run() 동안

@@ -52,9 +52,12 @@ import {
   type HookCallbackMatcher,
   type PreToolUseHookInput,
   type PostToolUseHookInput,
+  type PostCompactHookInput,
+  type SDKCompactBoundaryMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { SteeringChannel, SteeringInput } from "../../steering.js";
-import { getSession, invalidateResume } from "../../../store/sessions.js";
+import { getContextBoundary, getSession, invalidateResume } from "../../../store/sessions.js";
+import { isDerivedThread } from "../../threadkey.js";
 import { getPaths } from "../../paths.js";
 import { translate } from "../../i18n.js";
 import { bundledClaudeMissingHint } from "../../claude-cli.js";
@@ -91,7 +94,8 @@ import { formatEnvContext } from "../../runtime-env.js";
 import { stripInternalRuntimeScaffolding } from "../../outbound-sanitize.js";
 import { createMemoryMcpServer } from "../../memory-mcp.js";
 import { resolveJsonlPath, retrieveContext } from "../../memory.js";
-import { type CodexTurn } from "../../../store/memory.js";
+import { sdkSummaryThrough, type CodexTurn } from "../../../store/memory.js";
+import { isUsableSummary, saveSdkSummary } from "../../../store/thread-summaries.js";
 import { loadClaudeReplayHistory } from "./_claude-replay-history.js";
 import { pickVisibleAnswer, type AnswerStep } from "./_turn-completion.js";
 import { hasVisibleReply } from "../../next-message-suggestion.js";
@@ -422,6 +426,12 @@ export const steerTurnEmptyNote = (): string => translate("srv.steer.turnEmpty")
  */
 export const STEER_TURN_FAILED_NOTE = translate("srv.steer.turnFailed", undefined, "en");
 export const STEER_TURN_EMPTY_NOTE = translate("srv.steer.turnEmpty", undefined, "en");
+
+/** Claude 압축 요약의 본문 — 초안(`<analysis>`)과 감싸는 태그를 벗긴다. 저장·하한 판정이 같은 글을 본다. */
+export const sdkSummaryBody = (text: string): string => {
+  const rest = text.replace(/<analysis>[\s\S]*?<\/analysis>/g, "");
+  return (/<summary>([\s\S]*)<\/summary>/.exec(rest)?.[1] ?? rest).trim();
+};
 
 /** 앞 답 + 지금 턴의 답(실패면 실패 안내, 말이 없었으면 빈 답 안내) — 이어 받기·마감이 같은 규칙을 쓴다. */
 export const settleAnswer = (settled: string | undefined, current: string, failed: boolean): string =>
@@ -980,10 +990,41 @@ export const runClaude = async (
   /** 첫 result 뒤 우리 uuid 확인 전에 다른 압축 시작을 봤다 — 다음 시작을 받기 전까지 성공 신호는 누구 것인지 모른다. */
   let compactForeignSeen = false;
   /**
+   * **이 압축의 요약을 공용 요약으로 저장한다** (2026-12-25, `docs/decisions/2026-12-25-answer-first-and-claude-summary.md` §4) — 다른 모델로
+   *  바꿔도 그 요약으로 바로 이어진다. 전문은 `PostCompact`, 어디까지인지는 `compact_boundary` 만 안다 — 둘이 모이면 한 번 저장한다.
+   *  둘 다 이 턴 것으로 인정된 신호만 받는다(`isForeignCompactHook`·`compactSignalUnowned`). 뒤에 턴이 실패·취소·폴백해도 남는다.
+   */
+  let compactText: { text: string; sessionId: string; jsonlPath: string } | undefined;
+  let compactKept: { from?: string } | undefined;
+  const clearedAtStart = getContextBoundary(idChannel, input.threadKey);
+  const shareCompactSummary = (): void => {
+    if (compactText === undefined || compactKept === undefined) return;
+    const { text, sessionId, jsonlPath } = compactText;
+    const keptFrom = compactKept.from;
+    compactText = undefined;
+    compactKept = undefined;
+    // 파생 스레드는 이어받을 다른 모델이 없고, 도는 사이 `/clear`·`/reset` 된 대화는 되살리지 않는다.
+    if (input.internal === true || isDerivedThread(input.threadKey) || getContextBoundary(idChannel, input.threadKey) !== clearedAtStart) return;
+    const summary = sdkSummaryBody(text);
+    if (!isUsableSummary(summary)) return;
+    try {
+      const through = sdkSummaryThrough({ channel: idChannel, threadKey: input.threadKey, sessionId, jsonlPath, ...(keptFrom !== undefined ? { keptFrom } : {}) });
+      if (through !== undefined) saveSdkSummary({ threadKey: input.threadKey, sessionId, summary, through });
+      console.log(
+        `[claude-compact] ${input.threadKey} 압축 요약 ${summary.length}자 — ` +
+          (through === undefined ? "남긴 구간을 세션 파일에서 찾지 못해 공용 요약으로 저장하지 않음" : `공용 요약으로 저장(기록 ${through}까지)`),
+      );
+    } catch (e) {
+      console.warn(`[claude-compact] ${input.threadKey} 압축 요약 저장 실패(턴은 계속) — ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+  /**
    * 새 압축 시작을 봤다(`PreCompact`·`status:"compacting"` 공용, R6b) — 실패 중복 기준을 비우고, 첫 result 뒤 · 우리 uuid 확인
    *  전이면 자동 턴일 수 있어 누구 것인지 모른다고 표시한다(#47). 반환 = 이 시작으로 구간을 열어도 되나(여는 것은 Pre 만).
    */
   const noteCompactStart = (): boolean => {
+    compactText = undefined;
+    compactKept = undefined;
     compactLastFailure = undefined; // 새 시작을 봤다 — 그 뒤 실패는 앞 실패의 중복이 아니다(숨기지 않는다).
     if (!turnResultSeen) return true;
     compactForeignSeen = true;
@@ -1066,11 +1107,18 @@ export const runClaude = async (
     publishCompactEnd({ kind: "failed", reason }, startedAt);
   };
   /** status·compact_boundary 메시지의 압축 신호 — 턴 안(메시지 분기)과 첫 result 뒤(턴 경계) 두 자리가 같이 쓴다. */
-  const onCompactMessage = (msg: { subtype?: unknown; status?: unknown; compact_result?: unknown; compact_error?: unknown }): void => {
+  const onCompactMessage = (msg: { subtype?: unknown; status?: unknown; compact_result?: unknown; compact_error?: unknown; compact_metadata?: SDKCompactBoundaryMessage["compact_metadata"] }): void => {
     // 새 압축 시도가 시작됐다 — Pre 와 같은 판단(구간은 열지 않는다). 미리 만든 요약을 재사용하는 압축은 훅 없이 이 상태만 낸다(R6b).
     if (msg.status === "compacting") noteCompactStart();
     // 압축이 대화에 경계를 남겼다 = 성공했다(#47) — `status` 성공과 같은 처리.
-    if (msg.subtype === "compact_boundary") return noteCompactSuccess();
+    if (msg.subtype === "compact_boundary") {
+      if (!compactSignalUnowned()) {
+        const m = msg.compact_metadata;
+        compactKept = { from: m?.preserved_messages?.uuids[0] ?? m?.preserved_segment?.head_uuid };
+        shareCompactSummary();
+      }
+      return noteCompactSuccess();
+    }
     const st = msg;
     if (st.compact_result === "failed") {
       failCompaction(
@@ -1212,7 +1260,11 @@ export const runClaude = async (
           async (hookInput: unknown) => {
             // 성공 신호 셋 중 하나 — 길이를 아는 유일한 신호다. 닫는 것은 `closeCompaction`(#47).
             if (isForeignCompactHook(hookInput)) return {};
-            const summary = (hookInput as { compact_summary?: unknown } | undefined)?.compact_summary;
+            const { compact_summary: summary, session_id: sessionId, transcript_path: jsonlPath } = hookInput as Partial<PostCompactHookInput>;
+            if (typeof summary === "string" && typeof sessionId === "string" && typeof jsonlPath === "string" && !compactSignalUnowned()) {
+              compactText = { text: summary, sessionId, jsonlPath };
+              shareCompactSummary();
+            }
             noteCompactSuccess(typeof summary === "string" ? summary.length : undefined, true);
             return {};
           },

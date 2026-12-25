@@ -44,6 +44,8 @@ export const check: RegressionCheck = {
       return { items: H.collectTurnItems(arr.slice(start), final), final };
     };
     const TK = (s: string) => `regr:cross-turn-memory:${s}:${Date.now()}`;
+    /** 요청 때 접는 스레드 — 사용자의 대화는 답한 뒤에 접는다(2026-12-25). */
+    const FTK = (s: string) => `agent:${TK(s)}`;
     const sidOf = (tk: string) => `codex-${tk}`;
     const persist = (tk: string, label: string, t: { items: ReturnType<typeof H.collectTurnItems>; final: string }) =>
       appendApiTurn({ channel: CH, threadKey: tk, claudeSessionId: sidOf(tk), userContent: `${label} 질문`, assistantContent: t.final, items: t.items });
@@ -95,7 +97,7 @@ export const check: RegressionCheck = {
     const bigTurn = C.win.find((t) => t.content === "C1 답입니다");
 
     // ── D. 요약 입력에 도구 사실·작업 중 지시(역할 표식)가 들어가고, 접힌 턴 항목은 지우지 않는다 ──
-    const tkD = TK("d");
+    const tkD = FTK("d");
     clearThreadSummary(CH, tkD);
     persist(tkD, "D0", await runTurn("D0", ["접힐 사실 FOLD-9001 " + "라".repeat(4_000)], { steer: "보고서는 표로 주세요" }));
     for (let i = 1; i <= 12; i++) persist(tkD, `D${i}`, await runTurn(`D${i}`, ["마".repeat(5_000)]));
@@ -118,7 +120,7 @@ export const check: RegressionCheck = {
     const F = await H.compactThreadHistory({ channel: CH, threadKey: tkA, provider: "regr-ctm-f", adapter: "openai", budget: { instructionsChars: 10_000, promptChars: 0 }, summarize: async () => "x" });
 
     // ── J. openai 쪽에서 접어도 Codex 턴의 도구 사실이 요약에 들어간다(적대 검토 P2-3 — 종전엔 영구 소실) ──
-    const tkJ = TK("j");
+    const tkJ = FTK("j");
     clearThreadSummary(CH, tkJ);
     // openai 는 항목 크기를 안 세므로 **텍스트만으로** 요약 기준을 넘긴다(질문을 길게).
     const persistLong = async (label: string, outputs: string[]) => {
@@ -227,7 +229,7 @@ export const check: RegressionCheck = {
     // ── I. 요약 1회분(4만)보다 큰 턴은 조각으로 나눠 요약하고, 꼬리 사실이 요약 입력에 닿는다 ──
     //  ★큰 턴은 **작업 중 발화**로 만든다(2026-09-30) — 도구 결과는 접을 때 참조+앞부분만 가므로 더는 요약 입력을 키우지 않는다
     //   (그 계약·되찾기는 `tool-recall-reads-this-conversation` ④). 이 장치(조각 나누기)가 지키는 건 줄지 않는 큰 내용이다.
-    const tkI = TK("i");
+    const tkI = FTK("i");
     clearThreadSummary(CH, tkI);
     persist(tkI, "I0", await runTurn("I0", ["짧은 결과"], { talk: [0, 1, 2, 3, 4].map((i) => "사".repeat(14_000) + (i === 4 ? " FOLD-TAIL-5151" : "")) }));
     for (let i = 1; i <= 6; i++) persist(tkI, `I${i}`, await runTurn(`I${i}`, ["아".repeat(3_000)]));
@@ -297,7 +299,7 @@ export const check: RegressionCheck = {
     const edgeLen = H.foldPromptOf(edge.toFold).length, hugeLen = H.foldPromptOf(huge.toFold).length;
 
     // ── P. 중간 조각 실패 → 부분 성공으로 넘어가지 않는다(워터마크 유지) · 다음 시도에서 진행한다 ──
-    const tkP = TK("p");
+    const tkP = FTK("p");
     clearThreadSummary(CH, tkP);
     persist(tkP, "P0", await runTurn("P0", ["짧은 결과"], { talk: [0, 1, 2, 3, 4].map((i) => "자".repeat(14_000) + (i === 4 ? " MIDFAIL-8181" : "")) }));
     for (let i = 1; i <= 6; i++) persist(tkP, `P${i}`, await runTurn(`P${i}`, ["차".repeat(3_000)]));

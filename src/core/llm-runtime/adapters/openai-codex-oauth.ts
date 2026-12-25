@@ -1222,10 +1222,11 @@ export const runOpenAiCodex = async (
   let responsesTools = buildResponsesTools();
   /**
    * ★inputComposition 의 `origins` 경계(2026-09-23) — 턴 로컬, `buildTurnHistory` 조립
-   * 직후 한 번만 채워진다. 이후 루프가 `inputArray` 에 steering/도구 항목을 append 만 하므로
-   * (재배열·삭제 없음) 이 경계는 매 iteration 계속 유효하다 — 경계 이후 전부가 `current`.
+   * 직후 채워진다. 이후 루프는 `inputArray` 에 steering/도구 항목을 append 만 하고, 이력 구간을 바꾸는 자리는
+   * 턴 도중 이력 줄이기(`shrinkHistory`) 하나다 — 다시 조립하며 이 경계가, 갈아 끼우며 `turnStart` 가 함께 바뀐다. 경계 이후 전부가 `current`.
    */
   let inputBoundary = { summaryCount: 0, historyCount: 0 };
+  let shrinkHistory: ((loaded: readonly ResponseInputItem[], over: number) => ResponseInputItem[] | undefined) | undefined;
   const policy = turnCompaction("codex", input.provider ?? "codex", model, input.threadKey, input.cwd);
   const inputArray: ResponseInputItem[] = await buildTurnHistory(
     input,
@@ -1237,13 +1238,14 @@ export const runOpenAiCodex = async (
     instructions.length, // 예산의 고정 비용 — 안정 조각이 여기로 옮겨갔다.
     turnReasoning, // ★요약 호출도 **이 턴과 같은** 강도로 간다(위 주석).
     (b) => { inputBoundary = b; }, policy,
-    policy.budget.bounded ? JSON.stringify(responsesTools).length : 0,
+    policy.ceiling !== undefined ? JSON.stringify(responsesTools).length : 0,
+    (f) => { shrinkHistory = f; },
   ).catch(async error => {
     await Promise.allSettled(allBridges.map(b => b.close()));
     throw error;
   });
   // 턴 간 도구 기억 — 여기서부터가 이 턴에 새로 생긴 항목이다(이력·현재 사용자 턴은 앞에 있다).
-  const turnStart = inputArray.length;
+  let turnStart = inputArray.length;
 
 
   /** 접기 안전망(400 → 접기 끄고 재전송)을 이 턴에 이미 썼나 — 턴당 한 번. */
@@ -1813,9 +1815,9 @@ export const runOpenAiCodex = async (
         const matchedCeiling = currentPressureCeiling(model, limit);
         const matched = matchedCeiling === undefined ? undefined : matchedPressureChars(pressureAnchor, snapshot);
         if (matched === undefined) pressureAnchor = undefined;
-        const force = matched === undefined || matchedCeiling === undefined
+        const force = bodyJson.length > (policy.ceiling ?? Infinity) || (matched === undefined || matchedCeiling === undefined
           ? pendingAppend.legacyChars > Math.min(policy.ceiling ?? Infinity, requestCeilingChars(model, input.threadKey, limit))
-          : matched > matchedCeiling;
+          : matched > matchedCeiling);
         // General batch and pressure gates share exactly one compactor call for this append.
         const compacted = compactOldToolOutputs(inputArray, {
           eligible: pendingAppend.eligible, ...(force ? { batchChars: 0 } : {}),
@@ -1829,6 +1831,20 @@ export const runOpenAiCodex = async (
           bodyJson = JSON.stringify(body);
         }
       } // 끊김 복구(이어 쓰기)만 다시 만든다 — 그 밖의 재전송은 같은 body.
+      // ★옛 도구 결과를 줄여도 한도를 넘으면 이력을 줄인다 — 아래 `policy.check` 가 답을 거절하기 전에.
+      if (policy.ceiling !== undefined && bodyJson.length > policy.ceiling) {
+        const loaded = inputBoundary.summaryCount + inputBoundary.historyCount;
+        const shrunk = shrinkHistory?.(inputArray.slice(0, loaded), bodyJson.length - policy.ceiling);
+        if (shrunk !== undefined) {
+          inputArray.splice(0, loaded, ...shrunk);
+          turnStart += shrunk.length - loaded;
+          rescueCandidates = new Set([...rescueCandidates, ...oldToolOutputCandidates(shrunk, true)]);
+          pressureAnchor = undefined;
+          turnCompacted += 1;
+          body.input = requestInput();
+          bodyJson = JSON.stringify(body);
+        }
+      }
       /**
        * 보내는 본문의 크기·구성 계측 — **실제로 보낸 마지막 본문** 기준이어야 한다. 이어 쓰기가 본문을 다시 만들면 다시 잰다
        * (2026-10-10 아스트라 검토: 옛 본문 크기가 남아 성공 응답의 토큰과 짝지어져 토큰 밀도 → 이력 예산을 낮게 잡았다).

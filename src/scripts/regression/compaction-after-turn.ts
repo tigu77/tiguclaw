@@ -4,7 +4,7 @@
  * 사고(회사돌쇠 09-29): 도구를 많이 쓰는 긴 세션에서 매 턴 **요청 직전에** 요약 3회 + 재압축 1~2회가 돌아
  * 92자 답에도 3~6분을 기다렸다. 돌쇠 재현: 파일 6개를 읽는 턴부터 매 턴 요약 40~45초.
  * 처방: 같은 설정(모델·강도·요약기)으로 **턴 저장 직후** 접는다 — 접는 내용은 요청 때와 같다(능력 손실 0).
- *  다음 요청은 돌고 있으면 기다리고, 끝나 있으면 접을 게 없다.
+ *  다음 요청은 돌고 있어도 기다리지 않는다(2026-12-25 — `compaction-answer-first`). 줄을 서는 것은 `/compact` 와 파생 스레드다.
  * ★경합: 뒤에서 접는 동안 `/clear`(대화 끊기)가 오면 **지운 대화의 요약을 다시 써넣으면 안 된다**.
  *
  * 요약 LLM 만 가짜(포트)이고 계획·루프·워터마크·저장·경합 판정은 전부 제품 코드다.
@@ -16,7 +16,7 @@ const SRC = "../../core/llm-runtime/adapters/openai-codex-oauth-history.js";
 export const check: RegressionCheck = {
   name: "compaction-after-turn",
   guards:
-    "이력 요약이 다음 요청 직전에 돌아 사용자가 매 턴 수 분을 기다리던 것(회사돌쇠 09-29) — 턴 뒤 미리 접기 · 다음 요청은 기다리기만 · /clear 경합에서 지운 대화 부활 금지",
+    "이력 요약이 다음 요청 직전에 돌아 사용자가 매 턴 수 분을 기다리던 것(회사돌쇠 09-29) — 턴 뒤 미리 접기 · 겹쳐 접기 금지 · /clear 경합에서 지운 대화 부활 금지",
   run: async (): Promise<Assertion[]> => {
     const {
       buildTurnHistory,
@@ -32,7 +32,7 @@ export const check: RegressionCheck = {
       lowWaterMark,
     } = await import(SRC);
     const { initStore } = await import("../../store/sessions.js");
-    const { appendTranscript, indexCodexTurn, loadThreadHistoryWithIds: loadAfter } = await import("../../store/memory.js");
+    const { appendTranscript, indexCodexTurn } = await import("../../store/memory.js");
     const { getThreadSummary, clearThreadSummary, upsertThreadSummary } = await import("../../store/thread-summaries.js");
     const { resetThreadContext } = await import("../../store/thread-reset.js");
     initStore();
@@ -51,6 +51,12 @@ export const check: RegressionCheck = {
     };
     const request = (tk: string) =>
       buildTurnHistory({ threadKey: tk, channel: "http-bridge", provider: "codex-oauth" }, "현재 턴 프롬프트", [], "fake-token", undefined, "fake-model");
+
+    /** 앞선 턴 하나 — 요청을 조립하고 답한 뒤 접는다(요청 때는 접지 않는다, 2026-12-25). */
+    const turn = async (tk: string): Promise<void> => {
+      await request(tk);
+      await compactHistoryAfterTurn(tk);
+    };
 
     let calls = 0;
     let delayMs = 0;
@@ -98,9 +104,12 @@ export const check: RegressionCheck = {
       const A = "dashboard:regr-compact-after-turn-a";
       clearThreadSummary("http-bridge", A);
       seed(A, "regr-cat-a", 60, per);
-      await request(A);
+      await turn(A);
       const firstCalls = calls;
       seed(A, "regr-cat-a", 60, per); // 무거운 턴들이 더 쌓였다
+      calls = 0;
+      await request(A);
+      const requestCalls = calls;
       calls = 0;
       const job = compactHistoryAfterTurn(A);
       await job;
@@ -111,17 +120,18 @@ export const check: RegressionCheck = {
       out.push(
         assert(
           "★크게 쌓이면 **턴 뒤**에서 접고, 다음 요청은 접을 게 없어 바로 간다(대기 0)",
-          firstCalls > 0 && job !== undefined && postCalls > 0 && nextCalls === 0,
-          `요청1 요약=${firstCalls} · 턴 뒤=${postCalls} · 다음 요청=${nextCalls}`,
+          firstCalls > 0 && requestCalls === 0 && job !== undefined && postCalls > 0 && nextCalls === 0,
+          `앞선 턴 요약=${firstCalls} · 요청=${requestCalls} · 턴 뒤=${postCalls} · 다음 요청=${nextCalls}`,
         ),
       );
 
-      // ② 턴 뒤 접기가 **아직 도는 중**에 다음 요청이 오면 기다린다 — 같은 걸 두 번 접지도, 잘라내고 보내지도 않는다.
+      // ② 턴 뒤 접기가 **아직 도는 중**에 온 다음 요청은 같은 걸 또 접지 않는다.
       const B = "dashboard:regr-compact-after-turn-b";
       clearThreadSummary("http-bridge", B);
       seed(B, "regr-cat-b", 60, per);
-      await request(B);
+      await turn(B);
       seed(B, "regr-cat-b", 60, per);
+      await request(B);
       calls = 0;
       maxInFlight = 0;
       delayMs = 30;
@@ -132,8 +142,7 @@ export const check: RegressionCheck = {
       const summaryB = getThreadSummary(B);
       out.push(
         assert(
-          "★뒤에서 접는 중에 온 요청은 **끝날 때까지 기다렸다가** 그 결과로 조립한다(중복 접기 없음)",
-          // 기다리지 않으면 요청이 같은 이력을 **동시에** 접는다 — 요약 호출이 겹친다.
+          "★뒤에서 접는 중에 온 요청은 같은 이력을 **또 접지 않는다**(요약 호출이 겹치지 않는다)",
           running !== undefined && calls > 0 && maxInFlight === 1 && Array.isArray(concurrent) && (summaryB?.summary ?? "") !== "",
           `요약 호출=${calls} · 동시 최대=${maxInFlight} · 조립 항목=${Array.isArray(concurrent) ? concurrent.length : "?"} · 요약=${(summaryB?.summary ?? "").length}자`,
         ),
@@ -143,8 +152,9 @@ export const check: RegressionCheck = {
       const C = "dashboard:regr-compact-after-turn-c";
       clearThreadSummary("http-bridge", C);
       seed(C, "regr-cat-c", 60, per);
-      await request(C);
+      await turn(C);
       seed(C, "regr-cat-c", 60, per);
+      await request(C);
       const beforeClear = getThreadSummary(C)?.summary.length ?? 0;
       delayMs = 40;
       const racing = compactHistoryAfterTurn(C);
@@ -161,9 +171,8 @@ export const check: RegressionCheck = {
         ),
       );
 
-      // ④' 뒤에서 접는 중에 요청이 줄을 서면 **패스 사이에서 양보**한다 (2026-10-03, 회사돌쇠 압축 인계서 1단계).
-      //  회사 9/30: 답변 뒤 9패스 + 재압축이 잠금을 쥔 동안 새 메시지가 수분 기다렸다 — «뒤에선 기다리는 사람이 없다» 가
-      //  새 메시지가 오는 순간 거짓이 된다. 대조군: 같은 양을 줄 선 요청 없이 접으면 여러 패스를 돈다(양보가 계획 탓이 아니다).
+      // ④' 뒤에서 접는 중에 `/compact` 가 줄을 서면 **패스 사이에서 양보**한다 (2026-10-03, 회사돌쇠 압축 인계서 1단계).
+      //  대조군: 같은 양을 줄 선 사람 없이 접으면 여러 패스를 돈다(양보가 계획 탓이 아니다).
       {
         const yieldLines: string[] = [];
         const realLog = console.log;
@@ -173,23 +182,21 @@ export const check: RegressionCheck = {
           else realLog(...a);
         };
         try {
+          const prepare = async (tk: string, sid: string): Promise<void> => {
+            clearThreadSummary("http-bridge", tk);
+            seed(tk, sid, 60, per);
+            await turn(tk);
+            seed(tk, sid, 100, per);
+            await request(tk);
+            calls = 0;
+          };
           const ctl = "dashboard:regr-compact-yield-control";
-          clearThreadSummary("http-bridge", ctl);
-          seed(ctl, "regr-cy-ctl", 60, per);
-          await request(ctl);
-          seed(ctl, "regr-cy-ctl", 100, per);
-          calls = 0;
+          await prepare(ctl, "regr-cy-ctl");
           await compactHistoryAfterTurn(ctl);
           const controlCalls = calls;
-          // 대조군의 다음 요청이 조립하는 이력 — 양보한 쪽도 결국 **이만큼**을 실어야 한다(맥락 손실 0).
-          const controlAssembled = await request(ctl);
 
           const Y = "dashboard:regr-compact-yield";
-          clearThreadSummary("http-bridge", Y);
-          seed(Y, "regr-cy", 60, per);
-          await request(Y);
-          seed(Y, "regr-cy", 100, per);
-          calls = 0;
+          await prepare(Y, "regr-cy");
           maxInFlight = 0;
           const gateY = hold();
           const bgY = compactHistoryAfterTurn(Y);
@@ -197,24 +204,22 @@ export const check: RegressionCheck = {
           //  영원히 안 풀려 검사가 실패 보고 없이 멈춘다(변이로 확인). 그 경우도 빨강으로 보이게.
           const enteredY = await Promise.race([gateY.then(() => true), new Promise<false>((r) => setTimeout(() => r(false), 3_000))]);
           if (!enteredY) holdNext = false;
-          const reqY = request(Y); // 그 사이 요청이 줄을 선다
+          const manualY = compactThreadNow("http-bridge", Y, "fake-model", "fake-token", undefined); // 그 사이 /compact 가 줄을 선다
           await new Promise((r) => setTimeout(r, 5));
+          const gateM = hold(); // 다음 요약 호출 = 양보받은 /compact 의 것(양보하지 않았으면 뒤 접기의 둘째 패스)
+          release();
+          await Promise.race([gateM, new Promise((r) => setTimeout(r, 3_000))]);
+          const wmBg = getThreadSummary(Y)?.compactedThrough ?? 0;
+          holdNext = false;
           release();
           await bgY;
-          const assembled = await reqY;
-          // ★«버린 턴 0» 을 **직접 센다** (2026-10-15) — 종전엔 대조군과 길이가 같은지만 봤는데, 240턴이면 둘 다 따라잡지 못해
-          //  창 안전망이 똑같이 119턴을 잘라 길이가 우연히 같았다(새 잘림 로그로 드러남). 조립된 이력 = 요약 + 미요약 턴 전부 + 현재.
-          const unsummarizedOf = (tk: string): number =>
-            loadAfter("http-bridge", tk, { after: getThreadSummary(tk)?.compactedThrough ?? 0 }).length;
-          const ctlLen = Array.isArray(controlAssembled) ? controlAssembled.length - 2 : -1;
-          const yLen = Array.isArray(assembled) ? assembled.length - 2 : -2;
-          const ctlAll = unsummarizedOf(ctl);
-          const yAll = unsummarizedOf(Y);
+          const done = await manualY;
           out.push(
             assert(
-              "★뒤에서 접는 중 요청이 줄을 서면 지금 패스까지만 하고 양보한다(1패스) · 줄이 없으면 여러 패스를 돈다 · 요청은 정상 조립 · 요약 호출이 겹치지 않는다 · ★양보한 쪽도 대조군도 **미요약 턴을 하나도 버리지 않는다**(창 안전망이 중간을 자르지 않는다)",
-              enteredY && controlCalls > 1 && yLen === yAll && ctlLen === ctlAll && yAll > 0 && yieldLines.length === 1 && /\b1\/\d+패스에서 멈춤/.test(yieldLines[0] ?? "") && maxInFlight === 1,
-              { enteredY, controlCalls, yieldLines, assembled: yLen, unsummarized: yAll, controlAssembled: ctlLen, controlUnsummarized: ctlAll, maxInFlight },
+              "★뒤에서 접는 중 /compact 가 줄을 서면 지금 패스까지만 하고 양보한다(1패스) · 줄이 없으면 여러 패스를 돈다 · 요약 호출이 겹치지 않는다 · 양보받은 /compact 는 그 뒤부터 이어 접는다",
+              enteredY && controlCalls > 1 && yieldLines.length === 1 && /\b1\/\d+패스에서 멈춤/.test(yieldLines[0] ?? "") && maxInFlight === 1 &&
+                (done as { ok: boolean }).ok && wmBg > 0 && (getThreadSummary(Y)?.compactedThrough ?? 0) > wmBg,
+              { enteredY, controlCalls, yieldLines, maxInFlight, done, wmBg, wmAfter: getThreadSummary(Y)?.compactedThrough },
             ),
           );
         } finally {
@@ -226,8 +231,9 @@ export const check: RegressionCheck = {
       const D = "dashboard:regr-compact-after-turn-d";
       clearThreadSummary("http-bridge", D);
       seed(D, "regr-cat-d", 60, per);
-      await request(D);
+      await turn(D);
       seed(D, "regr-cat-d", 60, per);
+      await request(D);
       tag = "뒤";
       maxInFlight = 0;
       let gate = hold();
@@ -255,8 +261,9 @@ export const check: RegressionCheck = {
       const E = "dashboard:regr-compact-after-turn-e";
       clearThreadSummary("http-bridge", E);
       seed(E, "regr-cat-e", 60, per);
-      await request(E);
+      await turn(E);
       seed(E, "regr-cat-e", 60, per);
+      await request(E);
       gate = hold();
       const bgE = compactHistoryAfterTurn(E);
       await gate;
@@ -278,8 +285,9 @@ export const check: RegressionCheck = {
       const F = "dashboard:regr-compact-after-turn-f";
       clearThreadSummary("http-bridge", F);
       seed(F, "regr-cat-f", 60, per);
-      await request(F);
+      await turn(F);
       seed(F, "regr-cat-f", 60, per);
+      await request(F);
       gate = hold();
       const bgF = compactHistoryAfterTurn(F);
       await gate;
@@ -297,14 +305,12 @@ export const check: RegressionCheck = {
         ),
       );
 
-      // ⑧ 앞선 요약을 **기다리는 요청**도 자기 취소로 바로 빠진다(아스트라 P2 — 종전엔 취소가 대기에 닿지 않았다).
-      const G = "dashboard:regr-compact-after-turn-g";
+      // ⑧ 앞선 요약을 **기다리는 요청**(파생 스레드 — 사용자의 대화는 기다리지 않는다)도 자기 취소로 바로 빠진다(아스트라 P2 — 종전엔 취소가 대기에 닿지 않았다).
+      const G = "agent:regr-compact-after-turn-g";
       clearThreadSummary("http-bridge", G);
       seed(G, "regr-cat-g", 60, per);
-      await request(G);
-      seed(G, "regr-cat-g", 60, per);
       gate = hold();
-      const bgG = compactHistoryAfterTurn(G);
+      const bgG = request(G);
       await gate;
       const ac = new AbortController();
       let cancelled = "";
@@ -342,16 +348,16 @@ export const check: RegressionCheck = {
       seed(Hs, "regr-cat-h1", 40, Math.ceil(target / 40));
       await compactHistoryAfterTurn(Hs);
       const postFoldedSmall = (getThreadSummary(Hs)?.compactedThrough ?? 0) > 0;
-      calls = 0;
-      const ports: number[] = [];
-      setSummarizerPort(async (_t: string, target2: number) => { ports.push(1); return "약".repeat(Math.min(target2, 400)); });
-      await compactThreadHistory({ channel: "http-bridge", threadKey: Hs, provider: "codex-oauth", adapter: "codex", budget: { instructionsChars: 47_000, promptChars: 8_000 }, summarize: async () => { ports.push(1); return "요".repeat(400); } });
-      const nextSmallCalls = ports.length;
+      const { loadThreadHistoryWithIds } = await import("../../store/memory.js");
+      /** 다음 요청에 실릴 미요약 원문(자). */
+      const rawLeftOf = (tk: string): number =>
+        loadThreadHistoryWithIds("http-bridge", tk, { after: getThreadSummary(tk)?.compactedThrough ?? 0 }).reduce((n, t) => n + t.content.length, 0);
+      const leftSmall = rawLeftOf(Hs);
       out.push(
         assert(
-          "★경량 세션도 뒤에서 접고 다음 요청은 안 접는다(몫 0 으로만 판정하면 두 기준 사이에서 요청 때 접었다)",
-          postFoldedSmall && nextSmallCalls === 0,
-          `기준 ${hiSmall}~${hiZero}자 사이 이력 → 뒤에서 접음=${postFoldedSmall} · 다음 요청 요약=${nextSmallCalls}`,
+          "★경량 세션도 뒤에서 접어 다음 요청이 자기 기준 안이다(몫 0 으로만 판정하면 두 기준 사이에서 안 접었다)",
+          postFoldedSmall && leftSmall > 0 && leftSmall <= hiSmall,
+          `기준 ${hiSmall}~${hiZero}자 사이 이력 → 뒤에서 접음=${postFoldedSmall} · 남은 원문=${leftSmall}`,
         ),
       );
       const Hb = "dashboard:regr-compact-after-turn-h2";
@@ -359,32 +365,26 @@ export const check: RegressionCheck = {
       await reqWith(Hb, 50_000);
       seed(Hb, "regr-cat-h2", 60, 1800);
       await compactHistoryAfterTurn(Hb);
-      ports.length = 0;
-      await compactThreadHistory({ channel: "http-bridge", threadKey: Hb, provider: "codex-oauth", adapter: "codex", budget: { instructionsChars: 47_000, promptChars: 50_000 }, summarize: async () => { ports.push(1); return "요".repeat(400); } });
       // 과잉 접기 제한 — 원문은 **몫 0 기준 저수위 가까이** 남는다(직전 큰 프롬프트 기준 저수위까지 더 깊이 접지 않는다).
-      const { loadThreadHistoryWithIds } = await import("../../store/memory.js");
       const wmB = getThreadSummary(Hb)?.compactedThrough ?? 0;
-      const rawLeft = (loadThreadHistoryWithIds("http-bridge", Hb) as Array<{ id: number; content: string }>)
-        .filter((t) => t.id > wmB)
-        .reduce((n, t) => n + t.content.length, 0);
+      const rawLeft = rawLeftOf(Hb);
+      const hiBig = historyTriggerChars(historyFixedChars(47_000, 50_000)) as number;
       const deepLow = lowWaterMark(historyTriggerChars(historyFixedChars(47_000, 50_000))) as number;
       out.push(
         assert(
-          "★뒤에서 접은 뒤엔 몫 상한(50K) 프롬프트 요청도 다시 접지 않고, 원문은 직전 큰 프롬프트 기준보다 **덜** 접힌다",
-          wmB > 0 && ports.length === 0 && rawLeft > deepLow,
-          `뒤 워터마크=${wmB} · 큰 프롬프트 요청 요약=${ports.length} · 남은 원문=${rawLeft}자 > 깊은 저수위 ${deepLow}자`,
+          "★뒤에서 접은 뒤엔 몫 상한(50K) 프롬프트 요청도 자기 기준 안이고, 원문은 직전 큰 프롬프트 기준보다 **덜** 접힌다",
+          wmB > 0 && rawLeft <= hiBig && rawLeft > deepLow,
+          `뒤 워터마크=${wmB} · 큰 프롬프트 기준=${hiBig} · 남은 원문=${rawLeft}자 > 깊은 저수위 ${deepLow}자`,
         ),
       );
       setSummarizerPort(basePort);
 
       // ⑬ 잠금 우회 — 대기 중 취소된 **마지막** 대기자가 항목을 지워 다음 요청이 잠금을 건너뛰던 것(재검토 P2, 실측 재현).
-      const Lk = "dashboard:regr-compact-after-turn-lock";
+      const Lk = "agent:regr-compact-after-turn-lock";
       clearThreadSummary("http-bridge", Lk);
       seed(Lk, "regr-cat-lock", 60, per);
-      await request(Lk);
-      seed(Lk, "regr-cat-lock", 60, per);
       gate = hold();
-      const bgL = compactHistoryAfterTurn(Lk);
+      const bgL = request(Lk);
       await gate;
       const callsHeld = calls;
       const acL = new AbortController();
@@ -405,7 +405,7 @@ export const check: RegressionCheck = {
       await r2;
       out.push(
         assert(
-          "★대기 중 취소된 마지막 대기자가 잠금을 풀지 않는다 — 뒤 요약이 도는 동안 다음 요청은 요약을 시작하지 않는다 · 미리 취소된 요청은 즉시 빠진다",
+          "★대기 중 취소된 마지막 대기자가 잠금을 풀지 않는다 — 앞선 요약이 도는 동안 다음 요청은 요약을 시작하지 않는다 · 미리 취소된 요청은 즉시 빠진다",
           callsWhileHeld === 0 && preR === "즉시 취소",
           `붙잡힌 동안 다음 요청의 요약 호출=${callsWhileHeld} · 미리 취소=${String(preR)}`,
         ),
@@ -456,8 +456,9 @@ export const check: RegressionCheck = {
       const J = "dashboard:regr-compact-after-turn-j";
       clearThreadSummary("http-bridge", J);
       seed(J, "regr-cat-j", 60, per);
-      await request(J);
+      await turn(J);
       seed(J, "regr-cat-j", 60, per);
+      await request(J);
       const beforeJ = getThreadSummary(J)!;
       gate = hold();
       const bgJ = compactHistoryAfterTurn(J);
@@ -512,8 +513,9 @@ export const check: RegressionCheck = {
       const M = "dashboard:regr-compact-after-turn-m";
       clearThreadSummary("http-bridge", M);
       seed(M, "regr-cat-m", 60, per);
-      await request(M);
+      await turn(M);
       seed(M, "regr-cat-m", 60, per);
+      await request(M);
       maxInFlight = 0;
       gate = hold();
       const bgM = compactHistoryAfterTurn(M);
@@ -574,8 +576,9 @@ export const check: RegressionCheck = {
       const Q = "dashboard:regr-compact-after-turn-q";
       clearThreadSummary("http-bridge", Q);
       seed(Q, "regr-cat-q", 60, per);
-      await request(Q);
+      await turn(Q);
       seed(Q, "regr-cat-q", 60, per);
+      await request(Q);
       gate = hold();
       const bgQ = compactHistoryAfterTurn(Q);
       await gate;

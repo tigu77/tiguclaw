@@ -1,12 +1,10 @@
 /**
- * 회귀: **사람이 답을 기다리는 요청은 «이번 요청이 창에 들어가면» 접지 않는다 — 정리는 답한 뒤에** (2026-10-15 회사돌쇠 압축 인계서).
+ * 회귀: **사용자의 대화는 답이 먼저다 — 요청은 요약을 기다리지 않는다** (2026-10-15 회사돌쇠 · 2026-12-25 집 윈도우).
  *
- * 사고(회사 RPG 세션, Codex): 짧은 메시지에 준비 404초 · 본 응답 18초. 답 앞에서 원문 8패스(기본 3 + 답한 뒤 접기가 양보하며
- *  넘긴 5)를 **저수위까지** 접고, 누적 요약을 두 번 재압축(약 3분)했다. 마지막 요청은 406K자로 안전선 595K자 아래였고
- *  재압축이 줄인 건 26K자뿐이었다 — 들어가는 요청을 붙들고 «한동안 다시 안 접게» 하는 정리를 한 것이다.
- * 처방: 요청 때 접기의 멈춤 조건 = 이번 요청이 창에 들어가는가(`historyFitsCap` — 창 안전망 `recentTurnsAfter` 와 같은 자·같은 상한).
- *  저수위 정리·재압축은 답한 뒤 접기의 몫. 들어가지 않으면 종전대로 접되 들어가는 순간 멈춘다.
- * ★파생 스레드(답한 뒤 접기가 없다)는 종전대로 요청 때 저수위까지 — 여기서 멈추면 매 턴 경계에서 다시 접는다.
+ * 사고: 짧은 메시지에 준비 404초(회사 RPG 세션, 들어가는 요청을 저수위까지 접음) · Claude → Gemini 로 바꾼 첫 답 앞에서 545초(넘치는 요청을
+ *  들어갈 때까지 접고 재압축). 처방: 요청은 저장된 요약 + 들어가는 최근 대화로 바로 답하고, 빠진 것은 모델(요약 끝 한 문장)과 사용자
+ *  (`llm.history_trimmed`)에게 알리고, 정리는 답한 뒤 접기가 한다. 접기가 잠금을 쥐고 도는 중에도 기다리지 않는다.
+ * ★파생 스레드(답한 뒤 접기가 없다)는 종전대로 요청 때 접고 보낸다.
  *
  * 요약 LLM 만 가짜(포트)이고 계획·루프·판정·저장은 전부 제품 코드다. 실제 조립(`buildTurnHistory`)으로 부른다.
  */
@@ -17,7 +15,7 @@ const SRC = "../../core/llm-runtime/adapters/openai-codex-oauth-history.js";
 export const check: RegressionCheck = {
   name: "compaction-answer-first",
   guards:
-    "이미 창에 들어가는 요청을 붙들고 답 앞에서 저수위까지 여러 패스 접고 누적 요약을 재압축해 짧은 메시지에 수 분을 기다리던 것(회사돌쇠 10-15, 준비 404초) — 들어가면 바로 답하고, 버리는 턴은 0",
+    "이미 창에 들어가는 요청을 붙들고 답 앞에서 저수위까지 여러 패스 접고 누적 요약을 재압축해 짧은 메시지에 수 분을 기다리던 것(회사돌쇠 10-15, 준비 404초) · 모델을 바꾼 첫 요청이 답 앞에서 요약을 545초 기다리던 것(집 윈도우 12-25) — 요약 호출·잠금 대기 0, 빠지면 모델과 사용자에게 알린다",
   run: async (): Promise<Assertion[]> => {
     const H = await import(SRC);
     const { initStore } = await import("../../store/sessions.js");
@@ -31,7 +29,7 @@ export const check: RegressionCheck = {
 
     // 가짜 요약기 — 호출 수와 «붙잡기» (첫 패스 도중 요청을 줄 세운다).
     let calls = 0;
-    let summaryLen = 400; // 요약 한 번이 돌려주는 길이 — ⑧ 은 크게 해서 «패스 뒤 늘어난 요약» 을 판정이 세는지 본다
+    const summaryLen = 400; // 요약 한 번이 돌려주는 길이
     let holdNext = false;
     let entered: () => void = () => {};
     let release: () => void = () => {};
@@ -56,25 +54,28 @@ export const check: RegressionCheck = {
         appendTranscript({ claudeSessionId: `${tk}-sid`, role: i % 2 === 0 ? "user" : "assistant", content: `턴${i}@${ts}:` + "가".repeat(PER), ts: (ts += 60_000) });
       }
     };
-    /** 실제 조립 — 조립된 이력 턴 수(요약·현재 턴 제외)를 함께 돌려준다. */
-    const request = async (tk: string, prompt = PROMPT): Promise<{ history: number; unsummarized: number }> => {
+    /** 실제 조립 — 조립된 이력 턴 수(요약·현재 턴 제외)와 보낸 글 전체를 함께 돌려준다. */
+    const request = async (tk: string, prompt = PROMPT): Promise<{ history: number; unsummarized: number; sent: string }> => {
       let history = -1;
-      await H.buildTurnHistory({ threadKey: tk, channel: "http-bridge", provider: "codex-oauth" }, prompt, [], "fake-token", undefined, "fake-model", 0, undefined,
+      const input = await H.buildTurnHistory({ threadKey: tk, channel: "http-bridge", provider: "codex-oauth" }, prompt, [], "fake-token", undefined, "fake-model", 0, undefined,
         (b: { historyCount: number }) => { history = b.historyCount; });
       const wm = getThreadSummary(tk)?.compactedThrough ?? 0;
-      return { history, unsummarized: loadThreadHistoryWithIds("http-bridge", tk, { after: wm }).length };
+      return { history, unsummarized: loadThreadHistoryWithIds("http-bridge", tk, { after: wm }).length, sent: JSON.stringify(input) };
     };
+    const { getEventBus } = await import("../../core/eventbus.js");
+    const trims: { threadKey: string; droppedTurns: number; clippedTurns: number }[] = [];
+    const unwatch = getEventBus().subscribe((e: { type: string; payload: unknown }) => {
+      if (e.type === "llm.history_trimmed") trims.push(e.payload as never);
+    });
+    const trimsOf = (tk: string) => trims.filter((t) => t.threadKey === tk);
+    /** 빠진 수를 모델에게 그대로 말했나. */
+    const noted = (r: { history: number; unsummarized: number; sent: string }): boolean =>
+      r.sent.includes(`앞선 대화 ${r.unsummarized - r.history}개가 길이 때문에`) && r.sent.includes("search_conversations");
     /** 다음 요청이 지금 상태 그대로 창에 들어가는가 — 제품 판정 그대로(전제 확인용). */
     const fitsNow = (tk: string): boolean => {
       const wm = getThreadSummary(tk)?.compactedThrough ?? 0;
       const turns = loadThreadHistoryWithIds("http-bridge", tk, { after: wm }).map((t: { id: number; role: string; content: string }) => t);
       return H.historyFitsCap(turns, wm, PROMPT.length + (getThreadSummary(tk)?.summary.length ?? 0) + H.FOLDED_TOOL_INDEX_MAX_CHARS, 200_000);
-    };
-    /** 창에 «겨우 넘치게» 쌓는다 — 한 패스면 다시 들어가는 크기. */
-    const fillJustOver = (tk: string): number => {
-      let n = 0;
-      while (fitsNow(tk) && n < 400) { addTurns(tk, 2); n += 2; }
-      return n;
     };
 
     const out: Assertion[] = [];
@@ -88,12 +89,11 @@ export const check: RegressionCheck = {
         const fitsBefore = fitsNow(A);
         calls = 0;
         // 요청 구간의 압축 알림 — 접지 않았으면 «압축 중» 도 띄우지 않는다(시작만 내고 끝이 없으면 답하는 내내 ⏳ 가 남는다 · 재검토 G4).
-        const { getEventBus } = await import("../../core/eventbus.js");
         const alerts: string[] = [];
         const unsub = getEventBus().subscribe((e: { type: string; payload: { threadKey?: string } }) => {
           if ((e.type === "llm.compacting" || e.type === "llm.compacted") && e.payload.threadKey === A) alerts.push(e.type);
         });
-        let r = { history: -1, unsummarized: -1 };
+        let r = { history: -1, unsummarized: -1, sent: "" };
         try { r = await request(A); } finally { unsub(); }
         const fg = calls;
         calls = 0;
@@ -106,52 +106,50 @@ export const check: RegressionCheck = {
         ));
       }
 
-      // ② 사고 모양 — 답한 뒤 접기가 1패스에서 양보(남은 몫을 넘김) → 그 한 패스로 이미 들어간다 → 요청 때 요약 0회.
-      //  종전: 이어받은 몫(기본 3 + 남은 8)으로 저수위까지 접었다.
+      // ② 답한 뒤 접기가 잠금을 쥐고 도는 중에 온 다음 메시지 — 기다리지 않고 지금 저장된 것으로 답한다(접기는 끊기지 않고 이어진다).
       {
-        const B = keyOf("yield");
+        const B = keyOf("during");
         clearThreadSummary("http-bridge", B);
-        addTurns(B, 20);
+        addTurns(B, 66); // ≈ 248K — 상한 위
         await request(B); // 설정이 기억된다(답한 뒤 접기의 재료)
-        const added = fillJustOver(B);
-        const overBefore = !fitsNow(B);
         calls = 0;
         const gate = hold();
         const bg = H.compactHistoryAfterTurn(B);
-        const enteredB = await Promise.race([gate.then(() => true), new Promise<false>((r) => setTimeout(() => r(false), 3_000))]);
-        if (!enteredB) holdNext = false;
-        const req = request(B); // 첫 패스 도중 요청이 줄을 선다
-        await new Promise((r) => setTimeout(r, 5));
+        await gate;
+        const r = await Promise.race([request(B), new Promise<null>((ok) => setTimeout(() => ok(null), 3_000))]);
+        const duringCalls = calls;
         release();
         await bg;
-        const bgCalls = calls;
-        const r = await req;
-        const fgCalls = calls - bgCalls;
         out.push(assert(
-          "★★[사고 재현] 답한 뒤 접기가 양보한 뒤 이미 들어가는 요청은 이어받은 몫을 쓰지 않는다(요청 때 요약 0회 · 버린 턴 0)",
-          enteredB && overBefore && added > 0 && bgCalls === 1 && fgCalls === 0 && r.history === r.unsummarized,
-          { enteredB, added, overBefore, postTurnCalls: bgCalls, foregroundCalls: fgCalls, history: r.history, unsummarized: r.unsummarized },
+          "★★접기가 도는 중에 온 다음 메시지도 기다리지 않는다(접기를 붙잡아 둔 채 조립이 끝난다 · 요청이 부른 요약 0) · 접기는 양보로 끊기지 않는다",
+          r !== null && duringCalls === 1 && r.history > 0 && calls > 1,
+          { waited: r === null, duringCalls, history: r?.history, unsummarized: r?.unsummarized, afterRelease: calls },
         ));
       }
 
-      // ③ 넘치는 요청 — 들어가는 순간 멈춘다(파생 스레드 대조군은 저수위까지 더 접는다). 둘 다 버린 턴 0.
+      // ③ 넘치는 요청 — 요약 0회로 바로, 최근 것부터 싣고 모델·사용자에게 알린다. 답한 뒤 접기가 끝나면 다음 요청은 빠짐 0. 파생 스레드는 종전대로 접고 보낸다.
       {
         const M = keyOf("over");
         const D = keyOf("over", true);
-        const res: Record<string, { calls: number; history: number; unsummarized: number }> = {};
-        for (const tk of [M, D]) {
-          clearThreadSummary("http-bridge", tk);
-          addTurns(tk, 66); // ≈ 248K — 상한 위, 두 패스 남짓이면 들어간다
-          calls = 0;
-          const r = await request(tk);
-          res[tk] = { calls, ...r };
-        }
-        const m = res[M]!, d = res[D]!;
+        for (const tk of [M, D]) { clearThreadSummary("http-bridge", tk); addTurns(tk, 66); }
+        calls = 0;
+        const m = await request(M);
+        const mCalls = calls;
+        const told = trimsOf(M);
+        const newest = loadThreadHistoryWithIds("http-bridge", M).at(-1)!.content.slice(0, 20);
+        await H.compactHistoryAfterTurn(M);
+        const next = await request(M);
+        calls = 0;
+        const d = await request(D);
         out.push(assert(
-          "★넘치는 요청은 들어갈 만큼만 접고 멈춘다 — 저수위까지 가는 파생 스레드(답한 뒤 접기가 없다)보다 적게 · 둘 다 버린 턴 0",
-          m.calls > 0 && m.calls < d.calls && m.history === m.unsummarized && d.history === d.unsummarized,
-          { main: m, derived: d },
+          "★★넘치는 요청도 요약 0회로 바로 답한다 — 최근 것부터 실리고, 빠진 수를 모델과 사용자에게 알린다",
+          mCalls === 0 && m.history > 0 && m.history < m.unsummarized && m.sent.includes(newest) && noted(m) && told.length === 1 && told[0]!.droppedTurns === m.unsummarized - m.history,
+          { mCalls, history: m.history, unsummarized: m.unsummarized, told },
         ));
+        out.push(assert("★답한 뒤 접기가 끝나면 다음 요청은 빠짐 0 · 알림 0(모델 문장도 없음)",
+          next.history === next.unsummarized && trimsOf(M).length === 1 && !next.sent.includes("길이 때문에"), { history: next.history, unsummarized: next.unsummarized }));
+        out.push(assert("파생 스레드(답한 뒤 접기가 없다)는 종전대로 요청 때 접고 보낸다 — 버린 턴 0",
+          calls > 0 && d.history === d.unsummarized && trimsOf(D).length === 0, { calls, history: d.history, unsummarized: d.unsummarized }));
       }
 
       // ④ 누적 요약이 요약 상한(2만)을 넘었지만 요청은 들어간다 — 답 앞 재압축 0 · 요약 그대로. 답한 뒤 접기가 줄인다.
@@ -187,42 +185,80 @@ export const check: RegressionCheck = {
         ));
       }
 
-      // ⑤ **요약 때문에** 넘치는 요청 — 원문만 보면 들어가지만 누적 요약을 더하면 넘친다. 판정이 요약을 안 세면 접기를 건너뛰고
-      //  창 안전망이 옛 턴을 버린다. 줄이는 작업을 하고(요약 호출 > 0) 버린 턴 0.
+      // ⑤ 요약 때문에·이번 프롬프트 때문에 넘치는 요청 — 판정이 둘 다 센다(안 세면 창을 넘긴 채 보낸다).
       {
         const T = keyOf("summary-tips");
         clearThreadSummary("http-bridge", T);
         addTurns(T, 2);
-        const first = loadThreadHistoryWithIds("http-bridge", T);
-        upsertThreadSummary({ threadKey: T, summary: "요".repeat(30_000), compactedThrough: first[1]!.id });
-        addTurns(T, 46); // 원문 ≈ 173K + 목록 몫 4K — 요약(30K)을 더해야 넘친다
-        const wm = getThreadSummary(T)?.compactedThrough ?? 0;
-        const raw = loadThreadHistoryWithIds("http-bridge", T, { after: wm });
-        const rawOnlyFits = H.historyFitsCap(raw, wm, PROMPT.length + H.FOLDED_TOOL_INDEX_MAX_CHARS, 200_000);
-        const overWithSummary = !fitsNow(T);
-        calls = 0;
-        const r = await request(T);
-        out.push(assert(
-          "★요약 때문에 넘치는 요청은 줄이는 작업을 한다(판정이 누적 요약 길이를 센다) · 버린 턴 0",
-          rawOnlyFits && overWithSummary && calls > 0 && r.history === r.unsummarized,
-          { rawOnlyFits, overWithSummary, calls, history: r.history, unsummarized: r.unsummarized },
-        ));
-      }
-
-      // ⑥ **이번 프롬프트 때문에** 넘치는 요청(긴 붙여넣기) — 판정은 프롬프트 전체 길이를 센다(요약 기준의 5만 자 몫 상한과 다르다).
-      {
+        upsertThreadSummary({ threadKey: T, summary: "요".repeat(30_000), compactedThrough: loadThreadHistoryWithIds("http-bridge", T)[1]!.id });
+        addTurns(T, 46); // 원문 ≈ 173K — 요약(30K)을 더해야 넘친다
         const P = keyOf("prompt-tips");
         clearThreadSummary("http-bridge", P);
-        addTurns(P, 37); // 원문 ≈ 140K — 짧은 프롬프트면 들어가고, 프롬프트를 5만 자로 깎아 세도 들어간다(실제 7만 자면 넘친다)
-        const bigPrompt = "붙여넣기 " + "로".repeat(70_000);
+        addTurns(P, 37); // 원문 ≈ 140K — 프롬프트 7만 자를 더해야 넘친다
         const shortFits = fitsNow(P);
         calls = 0;
-        const r = await request(P, bigPrompt);
-        out.push(assert(
-          "★긴 프롬프트 때문에 넘치는 요청은 줄이는 작업을 한다(판정이 이번 프롬프트 길이를 센다) · 버린 턴 0",
-          shortFits && calls > 0 && r.history === r.unsummarized,
-          { shortFits, calls, history: r.history, unsummarized: r.unsummarized },
-        ));
+        const t = await request(T);
+        const p = await request(P, "붙여넣기 " + "로".repeat(70_000));
+        out.push(assert("★요약·이번 프롬프트 때문에 넘쳐도 요약 0회로 바로 답하고 빠진 것을 알린다(판정이 둘 다 센다)",
+          shortFits && calls === 0 && t.history < t.unsummarized && noted(t) && p.history > 0 && p.history < p.unsummarized && noted(p),
+          { shortFits, calls, t: [t.history, t.unsummarized], p: [p.history, p.unsummarized] }));
+      }
+
+      // ⑥ 작은 창(bounded) — 사용자 대화는 거절하지 않고 최근 것부터 · 요약이 최신 턴을 밀어내지 않는다 · 혼자 넘는 최신 턴은 앞·뒤를 남긴다 · 파생은 종전 거절.
+      {
+        const turn = (id: number, content: string) => ({ id, role: id % 2 === 1 ? "user" : "assistant", content });
+        const opt = (tk: string, capChars: number) => ({ threadKey: tk, fixedChars: 500, capChars, bounded: true });
+        const S = keyOf("bounded");
+        const stored = { allTurns: [turn(1, "옛".repeat(3_000)), turn(2, "중".repeat(900)), turn(3, "최신질문")], watermark: 0, summary: "요약머리" + "요".repeat(6_000) + "요약꼬리" };
+        const b = H.historyForRequest(stored, opt(S, 5_000));
+        const size = b.summary.length + b.turns.reduce((n: number, x: { content: string }) => n + x.content.length, 0);
+        out.push(assert("★작은 창: 거절하지 않고 최근 턴부터 싣는다 · 요약은 앞·뒤를 남기고 줄어 최신 턴을 밀어내지 않는다 · 한계 안",
+          b.turns.length === 2 && b.turns[1].content === "최신질문" && b.summary.startsWith("요약머리") && b.summary.includes("요약꼬리") && b.summary.includes("앞선 대화 1개") && size + 500 <= 5_000,
+          { turns: b.turns.length, summary: b.summary.length, size }));
+        const L = keyOf("bounded-one");
+        const one = H.historyForRequest({ allTurns: [turn(1, "앞" + "가".repeat(20_000) + "뒤")], watermark: 0, summary: "" }, opt(L, 5_000));
+        out.push(assert("★혼자 자리를 넘는 최신 턴은 버리지 않고 앞·뒤를 남긴다 · 생략도 사용자에게 알린다",
+          one.turns.length === 1 && one.turns[0].content.startsWith("앞") && one.turns[0].content.endsWith("뒤") && one.turns[0].content.length <= 4_500 && trimsOf(L)[0]?.clippedTurns === 1,
+          { len: one.turns[0]?.content.length, trims: trimsOf(L) }));
+        let refused = "";
+        try { H.historyForRequest(stored, opt(keyOf("bounded", true), 5_000)); } catch (e) { refused = String(e); }
+        const fit = H.historyForRequest({ ...stored, summary: "짧은 요약" }, opt(keyOf("bounded", true), 9_000));
+        out.push(assert("파생 스레드는 작은 창에서 안 들어가면 종전처럼 보내지 않는다 · 들어가면 그대로",
+          refused.includes("Cannot fit required history") && fit.turns.length === 3 && fit.summary === "짧은 요약", { refused, fit: fit.turns.length }));
+        // 작은 창이 아니면 상한은 안전 여유다 — 아주 긴 붙여넣기가 자리를 어디까지 쓰든 요약과 바로 앞 문답이 함께 실린다(넘는 양은 요약 상한 2만 자까지).
+        const near = { allTurns: [turn(1, "옛".repeat(6_000)), turn(2, "중".repeat(6_000)), turn(3, "직전질문"), turn(4, "직전답")], watermark: 0, summary: "요약머리" + "요".repeat(19_990) + "요약꼬리" };
+        const soft = [150_000, 170_000, 178_000, 182_000, 185_000, 199_990, 200_500, 260_000].map((fixedChars) => {
+          const r = H.historyForRequest(near, { threadKey: keyOf(`soft-${fixedChars}`), fixedChars, capChars: 200_000 });
+          return { fixedChars, turns: r.turns.map((x: { content: string }) => x.content.slice(0, 4)), summary: r.summary.length, ends: r.summary.startsWith("요약머리") && r.summary.includes("요약꼬리"),
+            size: r.summary.length + r.turns.reduce((n: number, x: { content: string }) => n + x.content.length, 0) };
+        });
+        out.push(assert("★보통 창에서 긴 붙여넣기가 자리를 얼마나 쓰든 요약의 앞·뒤와 바로 앞 문답이 함께 실리고 · 넘는 양은 묶여 있다",
+          soft.every((x) => x.ends && x.turns.slice(-2).join() === "직전질문,직전답" && x.size <= Math.max(200_000 - x.fixedChars, 20_100)) && soft[0]!.turns.length === 4 && soft.at(-1)!.turns.length < 4, soft));
+        // 직전 문답 중 하나가 아주 길어도 둘 다 받는다 — 긴 것은 앞·뒤를 남긴다(외부 실행기와 같은 약속).
+        const big = "머리" + "붙".repeat(250_000) + "꼬리";
+        const pair = [[big, "짧은답"], ["짧은질문", big], [big, big]].flatMap(([q, a]) => [[200_000, false], [30_000, true]].map(([capChars, bounded]) => {
+          const r = H.historyForRequest({ allTurns: [turn(1, "옛말"), turn(2, "옛답"), turn(3, q!), turn(4, a!)], watermark: 0, summary: "요".repeat(300) }, { threadKey: keyOf(`pair-${capChars}-${q!.length}-${a!.length}`), fixedChars: 1_000, capChars: capChars as number, bounded: bounded as boolean });
+          const last2 = r.turns.slice(-2).map((x: { content: string }) => x.content);
+          return last2.length === 2 && [q!, a!].every((s, i) => last2[i] === s || (last2[i]!.startsWith("머리") && last2[i]!.endsWith("꼬리"))) && last2.join("").length <= (capChars as number);
+        }));
+        out.push(assert("★바로 앞 질문이나 답이 아주 길어도 둘 다 앞·뒤가 실린다", pair.length === 6 && pair.every(Boolean), pair));
+        // 요약만 줄었을 때 — 원문은 다 실렸어도 알린다 · 요약은 남는 자리를 다 쓴다.
+        const K = keyOf("summary-only");
+        const only = H.historyForRequest({ allTurns: [turn(1, "질문"), turn(2, "답")], watermark: 0, summary: "요".repeat(9_000) }, opt(K, 5_000));
+        out.push(assert("★요약만 줄어도 사용자에게 알린다 · 최근 글이 짧으면 요약이 남는 자리를 쓴다", only.turns.length === 2 && trimsOf(K).length === 1 && trimsOf(K)[0]!.clippedTurns === 1 && only.summary.length > 4_000, { summary: only.summary.length, trims: trimsOf(K) }));
+        // 답 전에 접는 것은 기다리는 사람이 없는 대화뿐이고, 어댑터를 가리지 않는다.
+        const folds: Record<string, number> = {};
+        for (const [tk, adapter] of [...["codex", "openai", "plugin:x"].map((a) => ["dashboard", a]), ...["worker", "agent", "scheduler", "endpoint", "gateway", "plugin"].map((k) => [k, "codex"])] as [string, string][]) {
+          const threadKey = `${tk}:regr-answer-first-who-${adapter}-${run}`;
+          addTurns(threadKey, 66);
+          let asked = 0;
+          await H.compactThreadHistory({ channel: "http-bridge", threadKey, provider: `who-${tk}-${adapter}`, adapter, budget: { instructionsChars: 0, promptChars: 0 }, summarize: async () => { asked += 1; return `요약 ${"정리했다 ".repeat(30)}`; } });
+          folds[`${tk}/${adapter}`] = asked;
+        }
+        out.push(assert("★사용자 대화는 어느 어댑터든 답 전에 요약하지 않고, 파생 대화는 종류를 가리지 않고 종전처럼 먼저 접는다",
+          Object.entries(folds).every(([k, v]) => k.startsWith("dashboard/") ? v === 0 : v > 0), folds));
+        const emoji = [0, 1, 2, 3].map((n) => H.historyForRequest({ allTurns: [turn(1, "가".repeat(n) + "😀".repeat(9_000))], watermark: 0, summary: "" }, opt(keyOf(`emoji-${n}`), 5_000)).turns[0].content as string);
+        out.push(assert("가운데를 뺄 때 이모지를 반으로 자르지 않는다", emoji.every((s) => s.includes("생략") && !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s)), emoji.map((s) => s.length)));
       }
 
       // ⑦ 그래도 잘리면 **남긴다** — 종전 창 안전망은 조용히 버렸다(버린 턴은 요약에도 원문에도 없어 모델이 못 본다). 아주 긴 붙여넣기는
@@ -234,7 +270,7 @@ export const check: RegressionCheck = {
         const warns: string[] = [];
         const realWarn = console.warn;
         console.warn = (...a: unknown[]): void => { warns.push(a.map(String).join(" ")); };
-        let r = { history: -1, unsummarized: -1 };
+        let r = { history: -1, unsummarized: -1, sent: "" };
         try {
           r = await request(Q, "붙여넣기 " + "로".repeat(185_000));
         } finally {
@@ -249,16 +285,14 @@ export const check: RegressionCheck = {
         ));
       }
 
-      // ⑧ **경계 훑기 — 접힌 도구 목록이 실제로 붙는 대화** (재검토 G1·G2·G3). 보내는 요약 뒤엔 접힌 긴 도구 결과 목록이 붙는데,
-      //  목록이 빈 픽스처로는 판정이 그 몫을 빼먹어도·상한을 4천 자 느슨히 봐도·패스 뒤 늘어난 요약 대신 처음 길이를 써도 초록이었다.
-      //  경계 근처를 1천 자 간격으로 훑어 **어느 크기에서도** 버린 턴 0 — 그리고 훑기가 «바로 답» 과 «접고 답» 을 둘 다 지났는지.
+      // ⑧ **경계 훑기 — 접힌 도구 목록이 실제로 붙는 대화** (재검토 G1·G2·G3). 보내는 요약 뒤엔 접힌 긴 도구 결과 목록이 붙는데, 목록이 빈
+      //  픽스처로는 판정이 그 몫을 빼먹어도 초록이었다. 1천 자 간격으로 훑어 **어느 크기에서도** 한계를 넘기지 않고, 빠졌으면 반드시 알린다.
       {
         const { appendApiTurn } = await import("../../store/memory.js");
         const call = (id: string, args: unknown) => ({ type: "function_call" as const, call_id: id, name: "Read", arguments: JSON.stringify(args) });
         const res = (id: string, output: string) => ({ type: "function_call_output" as const, call_id: id, output });
         const S0 = 6_000;
-        summaryLen = 3_000;
-        const rows: { k: number; calls: number; dropped: number; index: number }[] = [];
+        const rows: { k: number; calls: number; dropped: number; index: number; told: boolean; size: number }[] = [];
         for (let k = 0; k < 56; k++) {
           const W = keyOf(`edge-${k}`);
           clearThreadSummary("http-bridge", W);
@@ -277,17 +311,18 @@ export const check: RegressionCheck = {
           }
           calls = 0;
           const r = await request(W);
-          rows.push({ k, calls, dropped: r.unsummarized - r.history, index });
+          const dropped = r.unsummarized - r.history;
+          rows.push({ k, calls, dropped, index, told: trimsOf(W).length === 1 && noted(r), size: r.history * 1_003 + S0 + index + PROMPT.length });
         }
-        summaryLen = 400;
-        const dropped = rows.filter((x) => x.dropped !== 0);
+        const wrong = rows.filter((x) => x.calls !== 0 || (x.dropped > 0) !== x.told || x.size > 201_000);
         out.push(assert(
-          "★접힌 도구 목록이 붙는 대화의 경계 근처 어느 크기에서도 버린 턴 0(판정이 목록 몫·실제 상한·패스 뒤 요약 길이를 센다) · 훑기가 «바로 답» 과 «접고 답» 을 둘 다 지났다",
-          rows[0]!.index > 0 && dropped.length === 0 && rows.some((x) => x.calls === 0) && rows.some((x) => x.calls > 0),
-          { index: rows[0]!.index, dropped, firstFold: rows.find((x) => x.calls > 0)?.k, multi: rows.filter((x) => x.calls > 1).map((x) => x.k) },
+          "★접힌 도구 목록이 붙는 대화의 경계 근처 어느 크기에서도 요약 0회 · 상한 안 · 빠졌을 때만 알린다 · 훑기가 «전부» 와 «일부» 를 둘 다 지났다",
+          rows[0]!.index > 0 && wrong.length === 0 && rows[0]!.dropped === 0 && rows.at(-1)!.dropped > 0,
+          { index: rows[0]!.index, wrong, firstDrop: rows.find((x) => x.dropped > 0)?.k },
         ));
       }
     } finally {
+      unwatch();
       H.setSummarizerPort(null);
     }
     return out;

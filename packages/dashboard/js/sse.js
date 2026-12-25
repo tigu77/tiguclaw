@@ -156,10 +156,10 @@
         const tools = Number(p.toolsOmittedTurns || 0);
         if (turns > 0 && tools > 0) return i18n("sys.history.trimmedWithTools", { turns, tools });
         if (turns > 0) return i18n("sys.history.trimmed", { turns });
-        if (tools > 0) return i18n("sys.history.toolsOmitted", { tools });
-        // 외부 실행기 — 통째로 빠진 턴은 없고 긴 턴·요약의 가운데만 생략됐다.
+        // 통째로 빠진 턴은 없고 긴 턴·요약의 가운데가 생략됐다. ★도구 기록보다 먼저 — 그 문구는 «대화 글은 실렸다» 고 말한다.
         const clipped = Number(p.clippedTurns || 0);
         if (clipped > 0) return i18n("sys.history.clipped", { clipped });
+        if (tools > 0) return i18n("sys.history.toolsOmitted", { tools });
         return "";
       };
       /**

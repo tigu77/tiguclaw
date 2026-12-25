@@ -1,10 +1,10 @@
 /**
- * `compaction-wait-progress` 의 자식 — 요약 대기 안내의 받는 곳을 **진짜 `route` → Codex 어댑터 → 요약 드라이버 → 안내** 로 본다. 네트워크 0.
+ * `compaction-wait-progress` 의 자식 — «앞선 대화가 다 실리지 못했다» 안내의 받는 곳을 **진짜 `route` → Codex 어댑터 → 이력 조립 → 안내** 로 본다. 네트워크 0.
  *
  * ★왜 라우터부터인가: «이 턴의 채널·주소가 사용자 것인가» 는 라우터가 정한다(`userWaiting` — 세션 메타 캡처와 같은 판정). 어댑터 입력을
  *  손으로 만들면 그 판정을 재는 게 아니라 우리가 넣은 표식을 재게 된다(2026-11-19 GPT delta R2 F2: 잔여 재주입이 `synthetic-other` 로 넘어가
  *  사람 요청의 안내가 빠졌다).
- * 구성: 요약 잠금을 2.2초 쥐어(안내 문턱 1.5초) 요청이 기다리게 한다 · 텔레그램 채널 스텁(실제 발송 0) · 세션 메타는 직전 사람 인입 그대로.
+ * 구성: 상한을 넘는 이력을 심어 이번 요청에서 일부가 빠지게 한다(정리하는 요약은 가짜) · 텔레그램 채널 스텁(실제 발송 0) · 세션 메타는 직전 사람 인입 그대로.
  * 출력: `WAIT_NOTICE_ROUTE <JSON>` 한 줄(턴 뒤 로그가 뒤에 섞일 수 있어 접두로 찾는다).
  */
 import { initStore } from "../../store/sessions.js";
@@ -31,7 +31,9 @@ const { route } = await import("../../core/router.js");
 const { saveSession, setSessionChannelMeta, SESSION_STORAGE_CHANNEL } = await import("../../store/sessions.js");
 const { registerChannelOutbound } = await import("../../core/channel-outbound.js");
 const { registerWorkerHandler } = await import("../../core/worker-jobs.js");
-const { withThreadCompactionLock } = await import("../../core/llm-runtime/adapters/openai-codex-oauth-history.js");
+const { setSummarizerPort } = await import("../../core/llm-runtime/adapters/openai-codex-oauth-history.js");
+const { appendApiTurn } = await import("../../store/memory.js");
+setSummarizerPort(async () => "요약본 ".repeat(20));
 
 const sent: Array<{ sid: string; target: string }> = [];
 let current = "";
@@ -47,7 +49,7 @@ const mkMsg = (sid: string, address: string, extra: Partial<Msg> = {}): Msg =>
   ({ channel: "telegram", channelUserId: "u", threadKey: sid, text: "안녕", receivedAt: Date.now(), reply: async () => {}, channelAddress: address,
      session: { explicitSessionId: sid, channelAddress: address }, ...extra }) as Msg;
 
-/** 세션 메타를 심고 요약 잠금을 쥔 채 `msg(sid)` 를 진짜 `route` 로 태운다 — 그 세션의 텔레그램 안내 목적지를 돌려준다. */
+/** 세션 메타와 넘치는 이력을 심고 `msg(sid)` 를 진짜 `route` 로 태운다 — 그 세션의 텔레그램 안내 목적지를 돌려준다. */
 const run = async (name: string, metaCh: string, metaTarget: string, msg: (sid: string) => Msg | null): Promise<string[] | string> => {
   const sid = `dashboard:regr-wn-route-${name}-${Date.now()}`;
   current = sid;
@@ -55,11 +57,11 @@ const run = async (name: string, metaCh: string, metaTarget: string, msg: (sid: 
   setSessionChannelMeta({ channel: SESSION_STORAGE_CHANNEL, threadKey: sid, lastChannel: metaCh as never, lastChannelTarget: metaTarget });
   const m = msg(sid);
   if (m === null) return "no-message";
-  const held = withThreadCompactionLock(sid, () => sleep(2_200));
-  await sleep(20);
+  for (let i = 0; i < 40; i++) {
+    appendApiTurn({ channel: SESSION_STORAGE_CHANNEL, threadKey: sid, claudeSessionId: `codex-${sid}-${i}`, userContent: `질문 ${i} ${"가".repeat(3_000)}`, assistantContent: `답 ${i} ${"나".repeat(3_000)}` });
+  }
   // 진입점과 같은 모양 — 메시지가 지정한 세션 그대로(`src/index.ts` 의 route 호출).
   await route(m, m.session !== undefined ? { session: m.session } : {});
-  await held;
   await sleep(50);
   return sent.filter((s) => s.sid === sid).map((s) => s.target);
 };

@@ -430,12 +430,14 @@ const sseRaces = async (): Promise<Assertion[]> => {
     const local = (): El[] => vtItems.map((i) => i.node).filter((n) => n.classList.contains("local") && !n.classList.contains("channel-chat"));
     const bodyOf = (n: El): string => n.querySelector(":scope .chat-message")?.textContent ?? "";
     const base = local().length;
-    const trim = (t: number, droppedTurns: number, toolsOmittedTurns: number, threadKey = "A"): void =>
-      renderEvent({ type: "llm.history_trimmed", ts: t, payload: { threadKey, droppedTurns, toolsOmittedTurns, unsummarizedTurns: 9 } });
+    const trim = (t: number, droppedTurns: number, toolsOmittedTurns: number, threadKey = "A", clippedTurns = 0): void =>
+      renderEvent({ type: "llm.history_trimmed", ts: t, payload: { threadKey, droppedTurns, toolsOmittedTurns, clippedTurns, unsummarizedTurns: 9 } });
     trim(U, 3, 0);
     const first = local().slice(base).map(bodyOf);
     trim(U + 1, 0, 2);
     const toolsOnly = local().slice(base).map(bodyOf);
+    trim(U + 1, 0, 2, "A", 1); // 도구 기록과 요약 가운데가 같이 빠졌다 — «대화 글은 실렸다» 고 말하면 거짓이다
+    const both = local().slice(base).map(bodyOf);
     trim(U + 2, 2, 1);
     trim(U + 3, 0, 0); // 빈 안내는 그리지 않는다
     trim(U + 4, 5, 0, "B"); // 보고 있지 않은 세션
@@ -461,11 +463,11 @@ const sseRaces = async (): Promise<Assertion[]> => {
     const failLine = 'sys.compact.failed{"reason":"server_is_overloaded"}';
     out.push(assert(
       "★실제 이력 제외 안내는 서버가 센 수 그대로(턴/도구 기록/둘 다를 구분) 스레드당 한 줄로 고쳐 쓰고 · 압축 실패 줄과 섞이지 않으며 · 다른 세션·빈 안내는 그리지 않고 · 이력 창에선 판정째 미뤘다가 같은 줄을 고친다(첫 안내가 창 안에서 와도)",
-      first.join() === 'sys.history.trimmed{"turns":3}' && toolsOnly.join() === 'sys.history.toolsOmitted{"tools":2}' &&
+      first.join() === 'sys.history.trimmed{"turns":3}' && toolsOnly.join() === 'sys.history.toolsOmitted{"tools":2}' && both.join() === 'sys.history.clipped{"clipped":1}' &&
         mixed.join("|") === `sys.history.trimmedWithTools{"turns":2,"tools":1}|${failLine}` &&
         held === 2 && flushed.join("|") === `sys.history.trimmed{"turns":4}|${failLine}` &&
         firstInWindow.join("|") === 'sys.history.trimmed{"turns":2}',
-      { first, toolsOnly, mixed, held, flushed, firstInWindow },
+      { first, toolsOnly, both, mixed, held, flushed, firstInWindow },
     ));
   }
   return out;

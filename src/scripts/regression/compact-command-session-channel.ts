@@ -34,7 +34,7 @@ export const check: RegressionCheck = {
     setSummarizerPort(async () => { summarized += 1; return "요약본 ".repeat(20); });
     // 외부 실행기의 상대 대화도 같은 세션 키로 버린다 — 안 버리면 줄이라고 한 뒤에도 긴 대화를 그대로 잇는다(2026-12-24).
     const { __resumeForTest, takeConversation } = await import("../../core/llm-runtime/adapters/_executor-resume.js");
-    const dropped = (): unknown => takeConversation(sid, TK, {} as never, {} as never);
+    const dropped = (): unknown => takeConversation(sid, TK, {} as never, {} as never, () => 0);
     __resumeForTest.clear();
     const keptBefore = dropped();
     let droppedAfter: unknown;

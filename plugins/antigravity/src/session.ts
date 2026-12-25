@@ -25,7 +25,19 @@ const harmless = (name: string, raw: Json): boolean => (name === "list_resources
 
 interface OurTool { kind: ExecutorToolKind; name: string; input: Record<string, unknown> }
 const str = (v: unknown): v is string => typeof v === "string";
-/** 상대의 도구 → 우리 이름과 모양. 필요한 필드가 없거나 모르는 도구면 `other`(코어가 거부한다). */
+/**
+ * `edit_file` 은 한 곳이면 `Target`·`Replacement`, 여러 곳이면 그 대신 `Edits: [{ Target, Replacement }]` 로 온다(1.6.4 실측). 여러 곳은
+ * **한 곳짜리 여럿**으로 푼다 — 승인·훅·카드·기록이 아는 모양 그대로 모든 내용을 본다. 하나라도 어긋나거나 두 모양이 섞이면 undefined.
+ */
+const ourEdits = (raw: Json): OurTool[] | undefined => {
+  const many = raw.Edits !== undefined;
+  if (many && (!Array.isArray(raw.Edits) || raw.Edits.length === 0 || raw.Target !== undefined || raw.Replacement !== undefined)) return undefined;
+  const edits = many ? (raw.Edits as unknown[]).map(asObject) : [raw];
+  if (!str(raw.Path) || !edits.every((e) => str(e.Target) && str(e.Replacement) && !(many && e.Target === ""))) return undefined;
+  return edits.map((e) => ({ kind: "edit", name: "Edit", input: { file_path: raw.Path, old_string: e.Target, new_string: e.Replacement } }));
+};
+/** 상대의 도구 → 우리 이름과 모양(여러 곳 수정만 여럿이다). 필요한 필드가 없거나 모르는 도구면 `other`(코어가 거부한다). */
+const ourTools = (name: string, raw: Json): OurTool[] => (name === "edit_file" ? ourEdits(raw) : undefined) ?? [ourTool(name, raw)];
 const ourTool = (name: string, raw: Json): OurTool => {
   const other: OurTool = { kind: "other", name, input: raw };
   switch (name) {
@@ -33,10 +45,6 @@ const ourTool = (name: string, raw: Json): OurTool => {
       return str(raw.Path) ? { kind: "read", name: "Read", input: { file_path: raw.Path } } : other;
     case "write_file":
       return str(raw.Path) && str(raw.Content) ? { kind: "write", name: "Write", input: { file_path: raw.Path, content: raw.Content } } : other;
-    case "edit_file":
-      return str(raw.Path) && str(raw.Target) && str(raw.Replacement)
-        ? { kind: "edit", name: "Edit", input: { file_path: raw.Path, old_string: raw.Target, new_string: raw.Replacement } }
-        : other;
     case "call_mcp_tool":
       return raw.ServerName === BRIDGE_NAME && str(raw.ToolName) ? { kind: "session-tool", name: raw.ToolName, input: asObject(raw.Arguments) } : { ...other, name: `${String(raw.ServerName)}:${String(raw.ToolName)}` };
     case "search_web":
@@ -80,7 +88,7 @@ export class AgySession implements ExecutorSession {
   #images = false;
   readonly #onFailure: () => Promise<{ resetAtMs?: number } | undefined>;
 
-  readonly #tools = new Map<string, { name: string; ours: OurTool; reported: boolean; asked: boolean; allowed: boolean }>();
+  readonly #tools = new Map<string, { name: string; ours: OurTool[]; reported: boolean; asked: boolean; allowed: boolean }>();
   readonly #openAsks = new Set<() => void>();
   #commands: string[] | undefined;
   #onCommands: (() => void) | undefined;
@@ -180,14 +188,16 @@ export class AgySession implements ExecutorSession {
     // 같은 id 로 다른 도구가 오면 새 호출로 본다 — 앞 호출의 허용을 물려받지 않는다.
     if (have !== undefined && (!str(u.name) || u.name === have.name)) return { id, t: have };
     const name = String(u.name ?? "");
-    const t = { name, ours: ourTool(name, asObject(u.rawInput)), reported: false, asked: false, allowed: false };
+    const t = { name, ours: ourTools(name, asObject(u.rawInput)), reported: false, asked: false, allowed: false };
     this.#tools.set(id, t);
     return { id, t };
   }
-  #reportStart(id: string, t: { ours: OurTool; reported: boolean }): void {
-    if (t.reported || t.ours.kind === "session-tool") return; // 우리 MCP 도구는 다리가 스스로 기록한다.
+  /** 한 호출의 몇 번째 도구인가 → 보고 id. 기록에 남아 다른 모델의 요청에도 실리므로 영문·숫자·밑줄만 쓴다. */
+  #partId(id: string, i: number): string { return i === 0 ? id : `${id}_${i + 1}`; }
+  #reportStart(id: string, t: { ours: OurTool[]; reported: boolean }): void {
+    if (t.reported || t.ours[0]!.kind === "session-tool") return; // 우리 MCP 도구는 다리가 스스로 기록한다.
     t.reported = true;
-    this.#io.report({ type: "tool", id, name: t.ours.name, phase: "start", input: t.ours.input });
+    for (const [i, o] of t.ours.entries()) this.#io.report({ type: "tool", id: this.#partId(id, i), name: o.name, phase: "start", input: o.input });
   }
   #onTool(u: Json): void {
     const { id, t } = this.#tool(u);
@@ -197,7 +207,7 @@ export class AgySession implements ExecutorSession {
     if (u.status !== "completed" && u.status !== "failed") return;
     if (u.status === "completed" && ASKING.has(t.name) && !t.allowed && !harmless(t.name, asObject(u.rawInput))) return this.#breach(t.name);
     this.#reportStart(id, t);
-    if (t.reported) this.#io.report({ type: "tool", id, name: t.ours.name, phase: "end", ok: u.status === "completed", output: outputOf(u) });
+    if (t.reported) for (const [i, o] of t.ours.entries()) this.#io.report({ type: "tool", id: this.#partId(id, i), name: o.name, phase: "end", ok: u.status === "completed", output: outputOf(u) });
   }
   #breach(name: string): void {
     this.#fail({ detail: `unapproved tool ran: ${name}`, auth: false, ours: true });
@@ -209,24 +219,38 @@ export class AgySession implements ExecutorSession {
     if (this.#replaying) return cancelled;
     const call = asObject(params.toolCall);
     const { id, t } = this.#tool(call);
-    t.ours = ourTool(t.name, asObject(call.rawInput)); // 승인은 **물어 온 그 인자**로 판정한다.
+    const raw = asObject(call.rawInput);
+    const parts = ourTools(t.name, raw); // 승인은 **물어 온 그 인자**로 판정한다.
+    // 여러 곳 수정은 전부 허용되기 전까지 한 건으로 둔다 — 거부되거나 끊기면 아무것도 실행되지 않았으므로, 먼저 허용된 곳의 «끝난 도구» 훅이 돌면 안 된다.
+    t.ours = parts.length === 1 ? parts : [{ ...parts[0]!, input: { file_path: raw.Path, edits: raw.Edits } }];
     if (this.#closing !== undefined || this.#over) return cancelled;
     let cancel: () => void = () => {};
     const gone = new Promise<"gone">((resolve) => { cancel = () => resolve("gone"); });
     this.#openAsks.add(cancel);
     try {
-      const answer = this.#withTools && (FREE.has(t.name) || harmless(t.name, asObject(call.rawInput))) ? ({ allow: true } as const) : await Promise.race([this.#io.approve(t.ours), gone]);
+      const answer = this.#withTools && (FREE.has(t.name) || harmless(t.name, raw)) ? ({ allow: true } as const) : await Promise.race([this.#approveAll(parts), gone]);
       if (answer === "gone" || this.#closing !== undefined) return cancelled;
       const want = answer.allow ? "allow_once" : "reject_once";
       const option = (Array.isArray(params.options) ? params.options : []).map(asObject).find((x) => x.kind === want);
       if (option === undefined) return cancelled;
       t.allowed = answer.allow;
-      if (!answer.allow) this.#silentDenial = { name: t.ours.name, reason: answer.reason };
+      if (answer.allow) t.ours = parts;
+      else this.#silentDenial = { name: parts[0]!.name, reason: answer.reason };
       this.#reportStart(id, t);
       return { outcome: { outcome: "selected", optionId: option.optionId } };
     } finally {
       this.#openAsks.delete(cancel);
     }
+  }
+
+  /** 전부 허용돼야 허용이다 — 상대는 한 호출을 통째로 적용한다. */
+  async #approveAll(parts: OurTool[]): ReturnType<ExecutorIO["approve"]> {
+    for (const o of parts) {
+      if (this.#over) return { allow: false, reason: "The turn was stopped." };
+      const answer = await this.#io.approve(o);
+      if (!answer.allow) return answer;
+    }
+    return { allow: true };
   }
 
   #fail(f: { detail: string; auth: boolean; ours: boolean }): void {

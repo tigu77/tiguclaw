@@ -121,6 +121,37 @@ export const check: RegressionCheck = {
         JSON.stringify(as) === JSON.stringify([{ "data-file-path": "/a/보고.md", role: "button", tabindex: "0" }, { href: "https://e.com/x", target: "_blank", rel: "noopener noreferrer" }, {}, { href: "https://e.com", target: "_blank", rel: "noopener noreferrer" }, {}]), as);
       const told = t.say("[a](</a b/보고 (1).md>) [b](<C:/내 문서/표 (최종).xlsx>) [c](</a/(b.md>)").querySelectorAll("a").map((a) => a.getAttribute("data-file-path"));
       add("★비서 지침이 알려 준 꺾쇠 표기 — 공백·괄호·Windows 경로도 파일 링크가 된다", JSON.stringify(told) === JSON.stringify(["/a b/보고 (1).md", "C:/내 문서/표 (최종).xlsx", "/a/(b.md"]), told);
+
+      // 역슬래시로 쓴 Windows 경로(2026-12-25) — 마크다운이 «\.»·«\_»·«\(» 를 이스케이프로 풀어 다른 경로가 됐다.
+      const paths = (md: string): Array<string | null> => t.say(md).querySelectorAll("a").map((a) => a.getAttribute("data-file-path"));
+      const W = "C:\\Users\\me\\.tiguclaw\\workspace\\";
+      const win: Array<[string, Array<string | null>]> = [
+        ["[a](" + W + "a.pptx)", [W + "a.pptx"]], ["[a](<" + W + "보고 서 (1).pptx>)", [W + "보고 서 (1).pptx"]], ["[a](" + W + "(1).md)", [W + "(1).md"]],
+        ["[a](c:\\_x\\#y\\-z\\!k\\[1]\\a.md)", ["c:\\_x\\#y\\-z\\!k\\[1]\\a.md"]], ["[a](<" + W + ">)", [W]], ["[a](" + W + "a.md \"제목\")", [W + "a.md"]], ["[a](" + W + "b.ts:12-20)", [W + "b.ts"]],
+        ["[a](file:///" + W + "a%20b.md)", [W + "a b.md"]], ["[a](C:\\Users\\me\\\\.x\\a.md)", ["C:\\Users\\me\\.x\\a.md"]],
+        ["[a][1] 그리고 [b]\n\n[1]: " + W + "a.md\n[b]: <" + W + "b c.md> \"제목\"", [W + "a.md", W + "b c.md"]],
+        ["- **[a](" + W + "a.md)**, [b](" + W + "b.md)와 (c)\n\n| x |\n|---|\n| [t](" + W + "_t.md) |", [W + "a.md", W + "b.md", W + "_t.md"]], ["[" + W + "a.md](" + W + "a.md)", [W + "a.md"]],
+        // 바르게 이스케이프한 것·«/» 로 쓴 것·다른 경로는 마크다운 규칙 그대로.
+        ["[a](C:\\\\Users\\\\me\\\\.x\\\\\\(1\\).md)", ["C:\\Users\\me\\.x\\(1).md"]], ["[a](C:/a\\_b/\\(1\\).md) C:\\x", ["C:/a_b/(1).md"]], ["[a](/a/\\(1\\)\\_b.md) C:\\x", ["/a/(1)_b.md"]],
+        // 다른 서버·상대 경로는 그대로 링크가 아니다.
+        ["[a](\\\\host\\share\\.x) [b](\\\\\\\\host\\share) [c](<\\\\\\\\host\\.x>) [d](.\\a\\.b) C:\\x", [null, null, null, null]],
+      ];
+      const winBad = win.filter(([md, want]) => JSON.stringify(paths(md)) !== JSON.stringify(want)).map(([md]) => [md, paths(md)]);
+      add("★★역슬래시로 쓴 Windows 링크가 적은 경로 그대로다 — «\\.»·«\\_»·«\\(»·«\\#»·공백·괄호·꺾쇠·제목·줄 번호·\`file:///\`·표·목록·\`[1]:\` 정의 · 바른 이스케이프와 «/» 경로는 종전대로 · 다른 서버는 여전히 거절", winBad.length === 0, winBad);
+      // 링크가 아닌 글은 한 글자도 안 바뀐다 — 같은 글에 Windows 링크가 섞여 있어도.
+      const L = "[a](" + W + "a.md)";
+      const around = "글 C:\\a\\.b \\*별\\* \\[x\\](C:\\a\\.b) \x60[c](C:\\a\\.b)\x60 정규식 \x60\\d+\\.\\w\x60 [웹](https://e.com/a\\_b?q=C:\\a) [나쁨](javascript:alert\\(1\\)) [나쁨2](JAVASCRIPT:C:\\a)\n\n\x60\x60\x60\n[d](C:\\a\\.b)\n\x60\x60\x60\n";
+      const plain = t.say(around.replace(/C:/g, "Ç;")).querySelector(".chat-message") as MElement;
+      const mixed = t.say(L + "\n\n" + around).querySelector(".chat-message") as MElement;
+      const links = mixed.querySelectorAll("a").map((a) => [a.getAttribute("href"), a.getAttribute("data-file-path")]);
+      add("★★같은 글의 코드·한 줄 코드·이스케이프한 글·정규식·웹 주소는 그대로이고 스크립트 주소는 여전히 죽는다",
+        mixed.textContent.replace(/\s+/g, " ").trim() === ("a " + plain.textContent.replace(/Ç;/g, "C:")).replace(/\s+/g, " ").trim() && mixed.textContent.includes("[d](C:\\a\\.b)") &&
+          JSON.stringify(links) === JSON.stringify([[null, W + "a.md"], ["https://e.com/a_b?q=C:%5Ca", null], [null, null], [null, null]]), { links, text: mixed.textContent });
+      const item = t.say("- 글\n  [1]: " + W + "a.md\n").querySelector("li") as MElement;
+      add("링크가 되지 못한 주소 정의도 적은 글자 그대로 보인다(«/» 로 바뀌지 않는다)", !item.textContent.includes("/") && item.textContent.includes("workspace\\a.md"), item.textContent);
+      // 스트리밍 — 어디서 끊겨도 반쯤 온 링크가 다른 경로를 가리키지 않는다.
+      const streamed = [L, "[a](<" + W + "보 고.md>)"].flatMap((s) => [...s].map((_, i) => paths(s.slice(0, i + 1)))).filter((g) => g.length > 0);
+      add("★반쯤 온 링크는 링크가 아니고, 다 온 순간 그 경로다", JSON.stringify(streamed) === JSON.stringify([[W + "a.md"], [W + "보 고.md"]]), streamed);
     }
 
     // ── ② 보기 창 ────────────────────────────────────────────────────────

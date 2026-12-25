@@ -51,7 +51,8 @@ export const check: RegressionCheck = {
     const count = (type: string, tk: string, from = 0): Ev[] =>
       events.slice(from).filter((e) => e.type === type && e.payload.threadKey === tk);
 
-    const keyOf = (name: string): string => `dashboard:regr-fail-recovery-${name}-${run}`;
+    /** 요청 때 접는 것은 파생 스레드뿐이라(2026-12-25) 요청 때 실패를 보는 시나리오는 파생 키로 부른다. */
+    const keyOf = (name: string, derived = true): string => `${derived ? "agent:" : "dashboard:"}regr-fail-recovery-${name}-${run}`;
     const addTurns = (tk: string, n: number): void => {
       indexCodexTurn({ channel: "http-bridge", threadKey: tk, claudeSessionId: `${tk}-sid` });
       for (let i = 0; i < n; i++) {
@@ -142,7 +143,7 @@ export const check: RegressionCheck = {
 
       // ③ 답한 뒤 접기가 실패했지만 다음 요청은 창에 들어간다 — 요약을 기다리지 않고(호출 0) 그대로 진행 · 제외 0 · 안내 0.
       {
-        const F = keyOf("fits");
+        const F = keyOf("fits", false);
         clearThreadSummary("http-bridge", F);
         addTurns(F, 44); // ≈ 165K — 요약 기준 위, 상한 아래
         mode = "fail";
@@ -221,10 +222,10 @@ export const check: RegressionCheck = {
           },
         });
         const failed = count("llm.compact_failed", O, from);
-        const kept = H.recentTurnsAfter(r.allTurns, r.watermark, { budgetUsedChars: 10 + r.summary.length, charCap: 200_000, threadKey: O }) as unknown[];
+        const kept = H.historyForRequest(r, { threadKey: O, fixedChars: 10, capChars: 200_000 }).turns as unknown[];
         const trimmed = count("llm.history_trimmed", O, from);
         const openaiSrc = await readFile(new URL("../../core/llm-runtime/adapters/openai-agents-sdk.ts", import.meta.url), "utf8");
-        const at = openaiSrc.indexOf("recentTurnsAfter(allTurns, watermark, {");
+        const at = openaiSrc.indexOf("historyForRequest(compacted, {");
         const wired = at >= 0 && /threadKey: input\.threadKey/.test(openaiSrc.slice(at, at + 300));
         out.push(assert(
           "★OpenAI 경로도 실패 시 경계 보존 · 끝 신호에 adapter=openai · 같은 공유 함수가 실제 제외를 안내 · 어댑터가 threadKey 를 넘긴다",
@@ -234,7 +235,7 @@ export const check: RegressionCheck = {
         ));
       }
 
-      // ⑦ 화면 문구 — 실패·연속 실패는 손실을 단정하지 않고, 제외 안내는 «이번 요청 입력» 과 «원문 보존» 을 구분한다(양문).
+      // ⑦ 화면 문구 — 실패·연속 실패는 손실을 단정하지 않고, 제외 안내는 «이번 답» 과 «기록 보존» 을 구분한다(양문).
       {
         const ko = JSON.parse(await readFile(new URL("../../../locales/ko.json", import.meta.url), "utf8")) as Record<string, string>;
         const en = JSON.parse(await readFile(new URL("../../../locales/en.json", import.meta.url), "utf8")) as Record<string, string>;
@@ -249,12 +250,12 @@ export const check: RegressionCheck = {
           ["sys.history.toolsOmitted", ["{tools}"]],
         ];
         for (const [k, ph] of need) {
-          for (const [l, cat, input, orig] of [["ko", ko, /이번 요청의 모델 입력/, /원문/], ["en", en, /model input for this request/, /original/i]] as const) {
+          for (const [l, cat, input, orig] of [["ko", ko, /이번 답/, /기록은 그대로/], ["en", en, /this reply/, /history is intact/]] as const) {
             const v = cat[k] ?? "";
             if (!ph.every((p) => v.includes(p)) || !input.test(v) || !orig.test(v)) bad.push(`${l}:${k}`);
           }
         }
-        out.push(assert("★실패 문구는 손실을 단정하지 않고, 제외 안내는 «이번 요청 입력» 과 «원문 보존» 을 양문으로 구분한다", bad.length === 0, bad));
+        out.push(assert("★실패 문구는 손실을 단정하지 않고, 제외 안내는 «이번 답» 과 «기록 보존» 을 양문으로 구분한다", bad.length === 0, bad));
       }
     } finally {
       H.setSummarizerPort(null);

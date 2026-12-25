@@ -5,9 +5,10 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { check, done, home, run, rt, settings, sleep, until, wireFrom, work } from "./_executor-harness.js";
+import { check, done, getEventBus, home, run, rt, settings, sleep, until, wireFrom, work } from "./_executor-harness.js";
 import type { ExecutorFailure, ExecutorOpenOptions, ExecutorSession } from "../../core/llm-runtime/executor-registry.js";
 import { getExecutor } from "../../core/llm-runtime/executor-registry.js";
+import { nodeCommand } from "./_shell-fixture.js";
 import { getAuthProvider } from "../../core/llm-runtime/auth-registry.js";
 import { translate } from "../../core/i18n.js";
 
@@ -348,6 +349,18 @@ const said = (x: { reports: Opened["reports"] }): string => x.reports.map((e) =>
   const others = await turn({ turns: [[...odd.map(([name, rawInput], i) => ["ask", { id: `o${i}`, name, rawInput }]), ["say", "끝"], ["end"]]] });
   check("17 다른 MCP 서버·리소스·모양이 어긋난 인자는 `other` 로 물어 거부된다", others.res.ok && others.asked.length === odd.length && others.asked.every((t) => t.kind === "other"), others.asked);
 
+  // 여러 곳 수정(1.6.4 실측 모양) — 한 곳짜리 여럿으로 묻고 보고한다. 하나라도 어긋나면 통째로 `other` 다.
+  const [e1, e2] = [{ Target: "t1", Replacement: "r1" }, { Target: "t2", Replacement: "" }];
+  const many = await turn({ turns: [[["ask", { id: "m", name: "edit_file", rawInput: { Path: "/a", Edits: [e1, e2] } }], ["say", "끝"], ["end"]]] });
+  const ours = [["t1", "r1"], ["t2", ""]].map(([old_string, new_string]) => ({ file_path: "/a", old_string, new_string }));
+  const parts = many.reports.filter((e) => e.type === "tool");
+  check("17 여러 곳 수정은 곳마다 빠짐없이 묻고, 시작·끝을 서로 다른 id 의 쌍으로 보고한다", many.res.ok && JSON.stringify(many.asked) === JSON.stringify(ours.map((input) => ({ kind: "edit", name: "Edit", input })))
+    && JSON.stringify(parts.filter((e) => e.phase === "start").map((e) => e.input)) === JSON.stringify(ours) && parts.map((e) => `${e.id}:${e.phase}`).join() === "m:start,m_2:start,m:end,m_2:end" && parts.every((e) => e.phase === "start" || e.ok), { asked: many.asked, parts });
+  const bad: [string, unknown][] = [["빈 목록", []], ["목록이 아님", { 0: e1 }], ["빈 항목", [e1, {}]], ["null 항목", [e1, null]], ["Target 없음", [{ Replacement: "r" }, e2]], ["빈 Target", [e1, { Target: "", Replacement: "r" }]], ["Replacement 가 글이 아님", [e1, { Target: "t", Replacement: 3 }]]];
+  const badRaw = [...bad.map(([, Edits]) => ({ Path: "/a", Edits })), { Path: "/a", Target: "t", Replacement: "r", Edits: [e1] }, { Edits: [e1, e2] }];
+  const refused = await turn({ turns: [[...badRaw.map((rawInput, i) => ["ask", { id: `b${i}`, name: "edit_file", rawInput }]), ["say", "끝"], ["end"]]] });
+  check("17 항목이 비었거나 모양이 틀리거나 두 모양이 섞인 여러 곳 수정은 온 그대로 `other` 로 한 번만 물어 거부된다", refused.res.ok && JSON.stringify(refused.asked) === JSON.stringify(badRaw.map((input) => ({ kind: "other", name: "edit_file", input }))), refused.asked);
+
   const wrong: unknown[] = [];
   const breach = async (name: string, steps: unknown[], o: Partial<ExecutorOpenOptions> = {}): Promise<void> => {
     const b = await turn({ turns: [[...steps, ["wait", 60], ["say", "계속"], ["end"]]], onCancel: [["end"]] }, o);
@@ -371,6 +384,20 @@ const said = (x: { reports: Opened["reports"] }): string => x.reports.map((e) =>
 
 // ── 18. 종료와 실패 ───────────────────────────────────────────────────────────
 {
+  // 여러 곳 수정을 묻는 도중 닫힘 — 남은 곳은 묻지 않고, 먼저 허용된 곳을 실행한 것처럼 보고하지 않는다.
+  const Edits = ["a", "b", "c"].map((Target) => ({ Target, Replacement: "z" }));
+  const mid = await open({ turns: [[["ask", { id: "m", name: "edit_file", rawInput: { Path: "/a", Edits } }], ["end"]]], onCancel: [["wait", 100], ["end"]] });
+  if (!mid.r.ok) throw new Error(mid.r.detail);
+  approve = async () => { if (mid.asked.length === 2) await sleep(200); return { allow: true }; };
+  const midSend = mid.r.session.send({ text: "q" });
+  await until(() => mid.asked.length === 2);
+  await mid.r.session.close();
+  await midSend;
+  await sleep(300);
+  const midEdits = mid.reports.filter((e) => e.type === "tool" && e.phase === "start").map((e) => (e as { input: { edits?: unknown[] } }).input.edits?.length);
+  check("18 여러 곳 수정을 묻는 도중 닫히면 남은 곳은 묻지 않고, 부분을 실행한 것으로 보고하지 않는다", mid.asked.length === 2 && midEdits.every((n) => n === 3), { asked: mid.asked, reports: mid.reports });
+  approve = async () => ({ allow: true });
+
   const x = await open({ ignoreTerm: true, grandchild: true, turns: [[["say", "하던 중"], ["ask", { id: "a", name: "read_file", rawInput: { Path: "/a" } }]]], onCancel: [["end"]] });
   if (!x.r.ok) throw new Error(x.r.detail);
   approve = () => new Promise(() => {}); // 답이 안 오는 승인
@@ -445,6 +472,38 @@ const said = (x: { reports: Opened["reports"] }): string => x.reports.map((e) =>
   writeFileSync(path.join(user, "scenario.json"), JSON.stringify({ turns: [[["ask", { id: "r", name: "read_file", rawInput: { Path: file } }], ["say", "읽었습니다"], ["end"]]] }));
   const r = await run({ text: "읽어 줘", threadKey: "dashboard:agy" }, { chain: [rt.parseModelSpecList("ag:gemini-4-neon")] });
   check("실제 턴: 코어를 거쳐 답하고 요청은 한 번", r.out?.text === "읽었습니다" && got("session/prompt").length === 1 && promptTexts()[0]!.includes("읽어 줘") && (await leftovers()).length === 0, { r, n: got("session/prompt").length });
+
+  // 여러 곳 수정 — 실제 훅이 곳마다 내용을 보고, 한 곳이라도 막으면 전체가 거부된다.
+  const hookLog = path.join(work, "hooks.jsonl");
+  const hook = (when: string) => ({ matcher: "Edit", hooks: [{ type: "command", command: nodeCommand(`const p=JSON.parse(require("fs").readFileSync(0,"utf8"));require("fs").appendFileSync(${JSON.stringify(hookLog)},JSON.stringify([${JSON.stringify(when)},p.tool_input])+"\\n");if(${when === "pre"}&&(p.tool_input.new_string.includes("금지글")||p.tool_input.file_path.includes("보호"))){console.error("정책");process.exitCode=2}`) }] });
+  const conf = path.join(home, "settings.json");
+  const before = readFileSync(conf, "utf8");
+  writeFileSync(conf, JSON.stringify({ ...JSON.parse(before), hooks: { PreToolUse: [hook("pre")], PostToolUse: [hook("post")] } }));
+  const cards: { label?: string; detail?: string; phase?: string; diff?: { removed: number; lines: { text: string }[] } }[] = [];
+  const off = getEventBus().subscribe((e) => { if (e.type === "llm.activity" && (e.payload as { kind?: string }).kind === "tool") cards.push(e.payload as never); });
+  const edits = async (tk: string, Path: string, second: string) => {
+    rmSync(logFile, { force: true });
+    rmSync(hookLog, { force: true });
+    cards.length = 0;
+    writeFileSync(path.join(user, "scenario.json"), JSON.stringify({ turns: [[["ask", { id: "m", name: "edit_file", rawInput: { Path, Edits: [{ Target: "하나", Replacement: "일" }, { Target: "둘", Replacement: second }] } }], ["say", "끝"], ["end"]]] }));
+    const out = await run({ text: "고쳐 줘", threadKey: tk }, { chain: [rt.parseModelSpecList("ag:gemini-4-neon")] });
+    const seen = (): [string, Record<string, string>][] => (existsSync(hookLog) ? readFileSync(hookLog, "utf8").trim().split("\n").map((l) => JSON.parse(l) as [string, Record<string, string>]) : []);
+    await until(() => seen().filter(([w]) => w === "post").length >= 2, 1_500);
+    const reply = lines().find((l) => (l.got as { id?: string } | undefined)?.id === "ask-1")?.got?.result as { outcome: { optionId?: string } } | undefined;
+    const calls = (out.out?.turnItems ?? []).filter((i) => (i as { type?: string }).type === "function_call") as { name: string; arguments: string }[];
+    return { answer: reply?.outcome.optionId, hooks: seen().map(([w, i]) => `${w}:${i.old_string}>${i.new_string}`), calls, cards: [...cards], e: out.error?.message };
+  };
+  const good = await edits("dashboard:agy-many", file, "이");
+  check("실제 턴: 여러 곳 수정이 허용되고 훅·화면 카드·기록이 모든 곳을 본다", good.answer === "allow" && good.hooks.slice(0, 2).join() === "pre:하나>일,pre:둘>이" && good.hooks.slice(2).sort().join() === ["post:하나>일", "post:둘>이"].sort().join()
+    && good.calls.map((c) => c.name + c.arguments).join() === [["하나", "일"], ["둘", "이"]].map(([old_string, new_string]) => "Edit" + JSON.stringify({ file_path: file, old_string, new_string })).join()
+    && good.cards.filter((c) => c.diff !== undefined).map((c) => c.diff!.lines.map((l) => l.text).join(">")).join() === "하나>일,둘>이" && good.cards.filter((c) => c.phase === "end").length === 2, good);
+  const second = await edits("dashboard:agy-many-2", file, "금지글");
+  const guarded = await edits("dashboard:agy-many-3", path.join(work, "보호.txt"), "이");
+  check("실제 턴: 한 곳이라도 훅이 막으면 전체 거부 — 끝난 도구 훅은 돌지 않고 기록에는 요청 전체가 남는다", second.answer === "deny" && second.hooks.join() === "pre:하나>일,pre:둘>금지글" && second.calls.length === 1 && ["하나", "일", "둘", "금지글"].every((w) => second.calls[0]!.arguments.includes(w)) && second.cards[0]?.detail?.includes(file) === true, second);
+  check("실제 턴: 막힌 경로의 여러 곳 수정은 거부된다", guarded.answer === "deny" && guarded.hooks.join() === "pre:하나>일", guarded);
+  off();
+  writeFileSync(conf, before);
+
   rmSync(logFile, { force: true });
   await run({ text: "안녕", threadKey: "dashboard:other" }, { chain: [rt.parseModelSpecList("anthropic:x")] });
   check("다른 모델로 도는 턴은 agy 를 띄우지 않는다", lines().length === 0, lines().length);

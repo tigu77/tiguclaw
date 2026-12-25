@@ -28,6 +28,7 @@ const main = async (): Promise<void> => {
   // 이 프로세스만의 홈 — 뒤 검사에 저장소가 새지 않게.
   process.env.TIGUCLAW_HOME = mkdtempSync(path.join(process.env.TIGUCLAW_HOME!, "openai-run-"));
   // ★표식 없는 차단 — 주입이 안 닿은 경로가 실제 네트워크로 나가면 여기서 터진다.
+  const realFetch = globalThis.fetch;
   (globalThis as unknown as { fetch: unknown }).fetch = async () => {
     throw new Error("REGRESSION_NETWORK_BLOCKED");
   };
@@ -50,12 +51,15 @@ const main = async (): Promise<void> => {
 
   // 시나리오별 가짜 Model — SDK 의 `getStreamedResponse` 계약 그대로(텍스트 델타 → response_done).
   type Req = { signal?: AbortSignal; input?: unknown };
+  let noticed: unknown;
   const behave: (req: Req, n: number) => AsyncGenerator<unknown> = {
     complete: async function* () {
       yield { type: "output_text_delta", delta: "끝" };
       yield { type: "response_done", response: { id: "r", usage, output: [message("끝")] } };
     },
-    "wait-notice-tg-dash": async function* () {
+    "wait-notice-tg-dash": async function* (req: Req) {
+      const said = JSON.stringify(req.input);
+      noticed = [/앞선 대화 (\d+)개가 길이 때문에/.exec(said)?.[1], said.includes("search_conversations")];
       yield { type: "response_done", response: { id: "r", usage, output: [message("끝")] } };
     },
     "wait-notice-dash-tg": async function* () {
@@ -140,6 +144,7 @@ const main = async (): Promise<void> => {
       }
       yield { type: "response_done", response: { id: "r", usage, output: [message("본 턴 답")] } };
     },
+    "tool-room": async function* () { throw new Error("실제 SDK 모델을 쓴다"); },
   }[scenario] as never;
   if (behave === undefined) throw new Error(`unknown scenario ${scenario}`);
   injectRegressionModel({
@@ -172,35 +177,80 @@ const main = async (): Promise<void> => {
     process.exit(0);
   }
   if (scenario.startsWith("wait-notice-")) {
-    // ★요약 대기 안내의 받는 곳 — 실제 OpenAI 어댑터가 **이 사람 턴의 좌표**를 드라이버에 넘기나(2026-11-19 GPT delta R1 T1).
-    //  앞선 요약 잠금을 2.2초 쥐어(문턱 1.5초) 이 요청이 기다리게 한다. 세션 메타는 직전 사람 인입 그대로(라우터는 턴 뒤 갱신).
+    // ★«앞선 대화가 다 실리지 못했다» 안내의 받는 곳 — 실제 OpenAI 어댑터가 **이 사람 턴의 좌표**를 싣나(2026-11-19 GPT delta R1 T1).
+    //  상한을 넘는 이력을 심어 이 요청에서 일부가 빠지게 한다. 세션 메타는 직전 사람 인입 그대로(라우터는 턴 뒤 갱신).
     const tk = `dashboard:openai-${scenario}`;
     const toDash = scenario === "wait-notice-tg-dash";
     const { saveSession, setSessionChannelMeta, SESSION_STORAGE_CHANNEL } = await import("../../store/sessions.js");
     const { registerChannelOutbound } = await import("../../core/channel-outbound.js");
     const { registerWorkerHandler } = await import("../../core/worker-jobs.js");
-    const { withThreadCompactionLock } = await import("../../core/llm-runtime/adapters/openai-codex-oauth-history.js");
     saveSession({ channel: SESSION_STORAGE_CHANNEL, threadKey: tk, claudeSessionId: `seed-${tk}`, model: null, systemPromptHash: null });
     setSessionChannelMeta({ channel: SESSION_STORAGE_CHANNEL, threadKey: tk, lastChannel: (toDash ? "telegram" : "http-bridge") as never, lastChannelTarget: toDash ? "4242" : tk });
     const sent: string[] = [];
     registerChannelOutbound("telegram", { deliver: async (target: string) => { sent.push(target); }, defaultOutboundTarget: async () => "owner-default" } as never);
     registerWorkerHandler((async () => undefined) as never);
-    const waiting: Array<[unknown, unknown]> = [];
+    let dropped: unknown;
+    const to: Array<[unknown, unknown]> = [];
     getEventBus().subscribe((ev) => {
       const p = ev.payload as Record<string, unknown>;
-      if (ev.type === "llm.compacting" && p.threadKey === tk && p.waiting === true) waiting.push([p.waiterChannel, p.waiterAddress]);
+      if (ev.type === "llm.history_trimmed" && p.threadKey === tk) { to.push([p.waiterChannel, p.waiterAddress]); dropped = p.droppedTurns; }
     });
-    const held = withThreadCompactionLock(tk, () => sleep(2_200));
-    await sleep(20);
+    for (let i = 0; i < 40; i++) {
+      appendApiTurn({ channel: SESSION_STORAGE_CHANNEL, threadKey: tk, claudeSessionId: `seed-${i}`, userContent: `질문 ${i} ${"가".repeat(3_000)}`, assistantContent: `답 ${i} ${"나".repeat(3_000)}` });
+    }
     const r = await runOpenAi({
       text: "안녕", threadKey: tk, sessionChannel: SESSION_STORAGE_CHANNEL, cwd: process.env.TIGUCLAW_HOME, model: "gpt-regression", provider: "openai",
       ...(toDash
         ? { channel: "http-bridge", channelAddress: tk, userWaiting: { channel: "http-bridge", address: tk } }
         : { channel: "telegram", channelAddress: "777", userWaiting: { channel: "telegram", address: "777" } }),
     } as never);
-    await held;
     await sleep(50);
-    process.stdout.write(JSON.stringify({ outcome: "returned", text: r.text, sent, waiting }) + "\n");
+    process.stdout.write(JSON.stringify({ outcome: "returned", text: r.text, sent, to, noticed, dropped }) + "\n");
+    process.exit(0);
+  }
+  if (scenario === "tool-room") {
+    // 도구 결과가 쌓여 요청 전체 상한을 넘는다 — 실제 SDK 가 만든 본문을 로컬 서버가 받는다(모델 호출 0).
+    const { createServer } = await import("node:http");
+    const { writeFileSync } = await import("node:fs");
+    const { openAiModelForTurn } = await import("../../core/llm-runtime/adapters/openai-agents-sdk.js");
+    const { turnCompaction } = await import("../../core/llm-runtime/adapters/openai-codex-oauth-history.js");
+    const home = process.env.TIGUCLAW_HOME!;
+    const cap = 300_000;
+    writeFileSync(path.join(home, "settings.json"), JSON.stringify({ models: { limits: { "openai:gpt-regression": { maxInputChars: cap } } } }));
+    const file = path.join(home, "t.txt");
+    writeFileSync(file, ("도".repeat(99) + "\n").repeat(120));
+    let bodies: string[] = [], steps = 0;
+    const server = createServer(async (req, res) => {
+      let raw = "";
+      req.setEncoding("utf8");
+      for await (const part of req) raw += part;
+      bodies.push(raw);
+      const n = bodies.length;
+      const delta = n <= steps
+        ? { role: "assistant", tool_calls: [{ index: 0, id: `c${n}`, type: "function", function: { name: "Bash", arguments: JSON.stringify({ command: `cat ${file}` }) } }] }
+        : { role: "assistant", content: "끝까지 답함" };
+      res.setHeader("Content-Type", "text/event-stream");
+      for (const c of [{ index: 0, delta, finish_reason: null }, { index: 0, delta: {}, finish_reason: n <= steps ? "tool_calls" : "stop" }]) {
+        res.write(`data: ${JSON.stringify({ id: `r${n}`, object: "chat.completion.chunk", created: 1, model: "gpt-regression", choices: [c] })}\n\n`);
+      }
+      res.end("data: [DONE]\n\n");
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    (globalThis as unknown as { fetch: unknown }).fetch = realFetch;
+    const baseURL = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
+    const got: unknown[] = [];
+    for (const [paste, times] of [[1_000, 1], [205_000, 1], [180_000, 3], [240_000, 3]] as const) {
+      const tk = `dashboard:openai-room-${paste}`;
+      for (let i = 0; i < 15; i++) appendApiTurn({ channel: "cli", threadKey: tk, claudeSessionId: tk, userContent: `질문${i}\n${"가".repeat(2_000)}`, assistantContent: `답${i}\n${"나".repeat(2_000)}` });
+      bodies = []; steps = times;
+      injectRegressionModel(await openAiModelForTurn("gpt-regression", "k", baseURL, turnCompaction("openai", "openai", "gpt-regression", tk)));
+      const r = await runOpenAi({ text: "로".repeat(paste), threadKey: tk, channel: "cli", cwd: home, model: "gpt-regression", provider: "openai" } as never)
+        .then((o) => o.text, (e: unknown) => `ERR ${String((e as Error).message)}`);
+      const last = bodies.at(-1) ?? "";
+      got.push({ paste, text: r.slice(0, 300), calls: bodies.length, max: Math.max(...bodies.map((b) => b.length)), sizes: bodies.map((b) => b.length), prev: last.includes("답14\\n"), first: last.includes("질문0\\n"),
+        told: last.includes("길이 때문에 이번 입력에서"), outs: (last.match(/"role":"tool"/g) ?? []).length, asked: last.split("로".repeat(1_000)).length > 1 });
+    }
+    process.stdout.write(JSON.stringify({ outcome: "returned", got }) + "\n");
     process.exit(0);
   }
   if (scenario === "pre-aborted") turnAc.abort(new UserCancelledError());

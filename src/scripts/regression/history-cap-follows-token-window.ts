@@ -108,8 +108,8 @@ export const check: RegressionCheck = {
       try { return await fn(); } finally { H.setSummarizerPort(null); }
     };
     const req = (tk: string) => H.buildTurnHistory({ threadKey: tk, channel: "http-bridge", provider: "codex-oauth" } as never, "지금 질문", [], "t", undefined, M, 47_000);
-    seed("regr:cap-drv-none");
-    const noneIn = await withPort("regr:cap-drv-none", () => req("regr:cap-drv-none"));
+    seed("agent:regr-cap-drv-none");
+    const noneIn = await withPort("agent:regr-cap-drv-none", () => req("agent:regr-cap-drv-none"));
     seed("regr:cap-drv-23");
     recordTokenDensity("regr:cap-drv-23", 230_000, 100_000);
     const in23 = await withPort("regr:cap-drv-23", () => req("regr:cap-drv-23"));
@@ -143,7 +143,7 @@ export const check: RegressionCheck = {
     const oaCap = /const policy = turnCompaction\("openai", input\.provider \?\? "openai", model, input\.threadKey, input\.cwd\)/.test(oa) &&
       /capFor = policy\.withFixed\(instructions\.length \+ promptWithMemory\.length, toolChars\);[^]*?const capChars = capFor\(\);/.test(oa) &&
       /budget: policy\.noteBudget\(\{ \.\.\.policy\.budget, instructionsChars: instructions\.length, promptChars: promptWithMemory\.length, capChars \}\),\s*capFor,/.test(oa) &&
-      /budgetUsedChars: instructions\.length \+ promptWithMemory\.length \+ summary\.length,\s*charCap: capChars,/.test(oa);
+      /fixedChars: instructions\.length \+ promptWithMemory\.length,\s*capChars,/.test(oa);
     const facade = await src("../../core/llm-runtime/index.ts");
     const blendBeforePersist = /blendTokenDensity\(input\.threadKey, input\.text\.length \+ output\.text\.length \+ turnItemsReplayedChars\(output\.turnItems\)\);[^]*?\}\s*persistOutput\(spec, input, output\);/.test(facade);
     const cx = await src("../../core/llm-runtime/adapters/openai-codex-oauth.ts");
@@ -183,7 +183,7 @@ export const check: RegressionCheck = {
       assert("★그림·PDF base64 글자를 센다(글·도구 결과 안의 같은 문자열은 아님)", media === 1_000 + 22 + 2_000 + 28, media),
       assert("★설정된 모델 입력 상한이 실제 요청 조립까지 간다(비율 5 · 설정 40만 → 이력 34만)", D.limitCap === 340_000, D.limitCap),
       assert("★모델 창: 실사용 모델 전부 27.2만(과대 추정은 곧 창 초과)", Object.values(windows).every((w) => w === 272_000), windows),
-      assert("★실제 드라이버: 같은 20만 자 이력 — 실측이 없으면(오늘 값) 접는다", (calls["regr:cap-drv-none"] ?? 0) > 0 && noneIn.length > 0, calls),
+      assert("★실제 드라이버: 같은 20만 자 이력 — 실측이 없으면(오늘 값) 접는다", (calls["agent:regr-cap-drv-none"] ?? 0) > 0 && noneIn.length > 0, calls),
       assert("★실제 드라이버: 실측 2.3 이면 접지 않고 **맨 앞 턴까지** 원문으로 보낸다(창 안전망이 같은 상한 — 오래된 턴을 안 민다)",
         (calls["regr:cap-drv-23"] ?? 0) === 0 && in23Text.includes("FIRST-0") && in23Text.includes("FIRST-19") && usedCap === 298_762, { calls: calls["regr:cap-drv-23"], first: in23Text.includes("FIRST-0"), usedCap }),
       assert("대조: 기본 상한(20만)이면 같은 이력의 앞 턴이 밀린다 — 상한을 창 안전망에 넘기지 않으면 이렇게 된다", !JSON.stringify(H0).includes("FIRST-0"), H0.length),

@@ -33,16 +33,11 @@ export const check: RegressionCheck = {
       let firstKey: string | undefined;
       let summarizeCalls = 0;
       for (let step = 0; step < steps; step++) {
-        for (const role of ["user", "assistant"] as const) {
-          appendTranscript({ claudeSessionId: sid, role, content: `t${turns++}:` + "나".repeat(turnChars - 10), ts: (ts += 1_000) });
-        }
         const r = await H.compactThreadHistory({
           channel: "http-bridge", threadKey: TK, provider: `regr-hws-${label}`, adapter: "codex",
           summarize: async (_t: string, target: number) => { summarizeCalls += 1; return "요약:" + "약".repeat(Math.max(0, Math.min(target, 2_000) - 3)); },
           budget: { instructionsChars: FIXED, promptChars: 0 },
         });
-        // 실제처럼 턴이 저장된 뒤 공통 경로가 답한 뒤 접기를 건다(2026-10-15 — 요청 때 접기는 창에 들어가면 멈추고, 저수위 정리는 여기서 한다).
-        await H.compactHistoryAfterTurn(TK);
         const unsummarized = r.allTurns.filter((t) => t.id > r.watermark);
         maxUnsummarized = Math.max(maxUnsummarized, unsummarized.reduce((n, t) => n + t.content.length, 0));
         const win = H.recentTurnsAfter(r.allTurns, r.watermark, { budgetUsedChars: FIXED + r.summary.length });
@@ -51,6 +46,11 @@ export const check: RegressionCheck = {
         if (r.watermark !== lastWatermark) { if (lastWatermark >= 0) folds += 1; lastWatermark = r.watermark; }
         else if (firstKey !== undefined && key !== firstKey) slidWithoutFold += 1;
         firstKey = key;
+        // 실제 순서 그대로 — 요청을 보내고 → 턴이 저장되고 → 공통 경로가 답한 뒤 접기를 건다(사용자의 대화는 요청 때 접지 않는다, 2026-12-25).
+        for (const role of ["user", "assistant"] as const) {
+          appendTranscript({ claudeSessionId: sid, role, content: `t${turns++}:` + "나".repeat(turnChars - 10), ts: (ts += 1_000) });
+        }
+        await H.compactHistoryAfterTurn(TK);
       }
       return { turns, steps, slidWithoutFold, dropped, folds, summarizeCalls, maxUnsummarized, trigger: H.historyTriggerChars(FIXED) };
     };

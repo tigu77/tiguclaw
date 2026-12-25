@@ -94,6 +94,9 @@ import {
   compactThreadHistory,
   historyHighWaterChars,
   isUsableSummary,
+  publishHistoryTrimmed,
+  storedThreadHistory,
+  type CompactedThreadHistory,
   preservedToolOutputItem,
   summarizeInstructions,
   type ResponseInputItem,
@@ -542,39 +545,31 @@ export const runPluginExecutor = async (adapter: ExecutorId, input: RegionASdkIn
     budget,
     capFor: () => budget.capChars,
     signal: input.abortSignal,
-    waiter: input.userWaiting,
     summarize,
   };
-  /** 새 상대 대화에 보낼 글 — 요약(필요하면 여기서 접는다)과 이력까지 전부. */
-  const freshPrompt = async (): Promise<{ text: string; after: number; rows: string; blocked?: string }> => {
-    const { allTurns, summary, watermark } = await compactThreadHistory(compactArgs);
-    if (input.abortSignal?.aborted === true) throw input.abortSignal.reason;
+  const assemble = ({ allTurns, summary, watermark }: CompactedThreadHistory) => {
     const turns = allTurns.filter((t) => t.id > watermark);
     const assembled = assembleExecutorPrompt({ current, summary, turns, promptBytes });
+    const omitted = assembled === undefined ? 2 : assembled.droppedTurns > 0 || assembled.summaryClipped ? 2 : assembled.clippedTurns > 0 ? 1 : 0;
+    return { turns, watermark, assembled, omitted };
+  };
+  /** 새 상대 대화에 보낼 글 — 요약과 이력까지 전부(파생 스레드는 필요하면 여기서 접는다). */
+  const freshPrompt = async (): Promise<{ text: string; after: number; rows: string; omitted: number }> => {
+    const stored = await compactThreadHistory(compactArgs);
+    if (input.abortSignal?.aborted === true) throw input.abortSignal.reason;
+    const { turns, watermark, assembled, omitted } = assemble(stored);
     if (assembled === undefined) throw new Error(translate("srv.executor.tooLong", { name: provider }));
-    const trimmed = assembled.droppedTurns > 0 || assembled.clippedTurns > 0 || assembled.summaryClipped;
-    if (trimmed) {
+    if (omitted > 0) {
       console.warn(
         `[history] ★요청 한계로 이력을 줄였다 — ${assembled.droppedTurns}턴 버림 · ${assembled.clippedTurns}턴 가운데 생략 · 요약 생략=${assembled.summaryClipped} ` +
           `(상한 ${promptBytes}바이트) threadKey=${input.threadKey}`,
       );
-      try {
-        getEventBus().publish({
-          type: "llm.history_trimmed",
-          ts: Date.now(),
-          payload: {
-            threadKey: input.threadKey,
-            droppedTurns: assembled.droppedTurns,
-            toolsOmittedTurns: 0,
-            clippedTurns: assembled.clippedTurns + (assembled.summaryClipped ? 1 : 0),
-            unsummarizedTurns: turns.length,
-          },
-        });
-      } catch {
-        /* 관측 발행 실패가 턴을 무르지 않는다. */
-      }
+      publishHistoryTrimmed(input.threadKey, {
+        droppedTurns: assembled.droppedTurns, toolsOmittedTurns: 0,
+        clippedTurns: assembled.clippedTurns + (assembled.summaryClipped ? 1 : 0), unsummarizedTurns: turns.length,
+      }, input.userWaiting);
     }
-    return { text: assembled.text, after: watermark, rows: conversationRows(turns), ...(trimmed ? { blocked: "이력이 길이 때문에 빠진 채 열림" } : {}) };
+    return { text: assembled.text, after: watermark, rows: conversationRows(turns), omitted };
   };
   /** 상대 대화를 이어 쓰는 것은 사용자의 대화뿐이다 — 매니저·서브에이전트·내부 호출은 뒤이어 말할 사람이 없다. */
   const continues = depth === 0 && (input.workerDepth ?? 0) === 0 && withTools && input.systemPromptOverride === undefined && !isDerivedThread(input.threadKey);
@@ -630,7 +625,7 @@ export const runPluginExecutor = async (adapter: ExecutorId, input: RegionASdkIn
     }
     const live = bridge;
     const setup = continues ? resumeSetup({ model: `${provider}:${model}`, reasoning, cwd, trustedCwd, system, tools: live?.list, memories }) : undefined;
-    const found = setup !== undefined ? takeConversation(idChannel, input.threadKey, executor, setup) : undefined;
+    const found = setup !== undefined ? takeConversation(idChannel, input.threadKey, executor, setup, () => assemble(storedThreadHistory(compactArgs)).omitted) : undefined;
     let prior: { held: HeldConversation; rows: string } | undefined = found !== undefined && "held" in found ? found : undefined;
     let sent: Awaited<ReturnType<typeof freshPrompt>> | undefined;
     const freshLog = (why: string): void => console.log(`[executor] ${provider} 새 상대 대화로 시작합니다(${why}) threadKey=${input.threadKey}`);
@@ -667,7 +662,7 @@ export const runPluginExecutor = async (adapter: ExecutorId, input: RegionASdkIn
     let r: ExecutorResult;
     if (prior === undefined) r = await fresh();
     else {
-      // 이력을 보내지 않으므로 뒤에서 도는 요약을 기다리지 않는다 — 이번 턴이 끝난 뒤의 접기만 걸어 둔다.
+      // 이력을 보내지 않는다 — 이번 턴이 끝난 뒤의 접기만 걸어 둔다.
       compactAfterThisTurn(compactArgs);
       try {
         r = await attempt(resumedPrompt(current), prior.held.ticket);
@@ -686,8 +681,8 @@ export const runPluginExecutor = async (adapter: ExecutorId, input: RegionASdkIn
     const notice = steered.unknown > 0 ? translate("srv.executor.steerUnknown", { n: steered.unknown }) : undefined;
     const sessionId = `executor-${randomUUID()}`;
     const base = prior !== undefined
-      ? { after: prior.held.after, rows: prior.rows, turns: prior.held.turns + 1, prior: prior.held }
-      : sent !== undefined ? { after: sent.after, rows: sent.rows, turns: 1, ...(sent.blocked !== undefined ? { blocked: sent.blocked } : {}) } : undefined;
+      ? { after: prior.held.after, rows: prior.rows, turns: prior.held.turns + 1, omitted: prior.held.omitted, prior: prior.held }
+      : sent !== undefined ? { after: sent.after, rows: sent.rows, turns: 1, omitted: sent.omitted } : undefined;
     if (setup !== undefined && found !== undefined && base !== undefined) {
       keepConversation(idChannel, input.threadKey, r, {
         executor, setup, savedAs: sessionId, mark: found.mark, ...base,

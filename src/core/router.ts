@@ -153,7 +153,7 @@ export const route = async (
       ? resolveModelChain(opts.modelProfile, process.cwd())
       : [];
 
-  // 이 턴의 채널·주소가 사용자 것인가 — 세션 메타 캡처(아래)와 요약 대기 안내의 받는 곳이 **같은 판정**을 쓴다(2026-11-19).
+  // 이 턴의 채널·주소가 사용자 것인가 — 세션 메타 캡처(아래)와 빠진 이력 안내의 받는 곳이 **같은 판정**을 쓴다(2026-11-19).
   const userTurn = normalize && capturesSessionChannelMeta(msg);
   // 이 턴을 기다리는 사용자의 좌표 — 잔여 재주입이면 남은 사람 입력의 좌표(`waiterReach`, 그 턴을 연 메시지가 합성 턴이어도), 사람 턴이면 이 턴의 것.
   const waiting = msg.waiterReach ?? (userTurn ? { channel: msg.channel, ...(channelAddress !== undefined ? { address: channelAddress } : {}) } : undefined);
@@ -181,7 +181,7 @@ export const route = async (
       turnOrigin: msg.turnOrigin ?? (msg.synthetic === true ? "synthetic-other" : "inbound"),
       // 보고 기본 생략 허용 — 메시지의 필드 하나로만(notify-owner-report-contract §3-1). 출처 표식(`turnOrigin`)으로 만들지 않는다.
       ...(msg.reportDefault === "omit" ? { reportOmittable: true as const } : {}),
-      // 기다리는 사용자의 좌표 — 요약 대기 안내의 받는 곳(`RegionASdkInput.userWaiting`). 합성 턴은 없음.
+      // 기다리는 사용자의 좌표 — «앞선 대화가 다 실리지 못했다» 안내의 받는 곳(`RegionASdkInput.userWaiting`). 합성 턴은 없음.
       ...(waiting !== undefined ? { userWaiting: waiting } : {}),
       // 트리거가 사람의 대화에 넣은 턴(만든 대화에서 처리되는 파일 감시)의 표식 — 모델 컨텍스트의 «감시(#id)의 실행» 줄(2026-10-20).
       ...(msg.triggerRun !== undefined ? { triggerRun: msg.triggerRun } : {}),

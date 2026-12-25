@@ -91,8 +91,8 @@ export const check: RegressionCheck = {
       ),
       assert(
         "★남길 턴 고르기도 한 곳이다 — 어댑터가 자기 꼬리 자르기를 다시 적지 않는다",
-        /recentTurnsAfter\(/.test(src.openai) && /recentTurnsAfter\(/.test(src.codex),
-        `openai ${/recentTurnsAfter\(/.test(src.openai)} · codex ${/recentTurnsAfter\(/.test(src.codex)}`,
+        /historyForRequest\(/.test(src.openai) && !/recentTurnsAfter\(/.test(src.openai) && /= historyForRequest\(stored/.test(src.codex) && [src.openai, src.codex].every((s) => /const firstRoom = policy\.historyRoom\(/.test(s) && /historyShrinker\(input\.threadKey, firstRoom/.test(s)),
+        `openai ${/historyForRequest\(/.test(src.openai)} · codex ${/= historyForRequest\(stored/.test(src.codex)}`,
       ),
     );
 
@@ -128,7 +128,7 @@ export const check: RegressionCheck = {
     const { clearThreadSummary } = await import("../../store/thread-summaries.js");
 
     initStore();
-    const TK = "regr:every-adapter-compacts";
+    const TK = "agent:regr-every-adapter-compacts";
     clearThreadSummary("http-bridge", TK);
     indexCodexTurn({ channel: "http-bridge", threadKey: TK, claudeSessionId: "regr-eac-sid" });
     const turnCount = 200;

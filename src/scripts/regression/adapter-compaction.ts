@@ -70,7 +70,8 @@ export const check: RegressionCheck = {
         for (const keepPercent of [30, 60]) {
           settings({ ...a, compactWindowTokens: null, keepPercent });
           const p = policy("local-a");
-          const threadKey = `regr-compact-${postTurn}-${keepPercent}`;
+          // 요청 때 접는 것은 파생 스레드뿐이다 — 사용자의 대화는 답한 뒤에 접는다(2026-12-25).
+          const threadKey = `${postTurn ? "" : "agent:"}regr-compact-${postTurn}-${keepPercent}`;
           const channel = "http-bridge" as const;
           const sid = threadKey + "-sid";
           indexCodexTurn({ channel, threadKey, claudeSessionId: sid });
@@ -101,9 +102,9 @@ export const check: RegressionCheck = {
           const response = await send(0, p, text);
           const cached = response.usage?.prompt_tokens_details?.cached_tokens ?? 0;
           const total = Math.ceil((input + 90 * calls) / 1.4) + response.usage!.prompt_tokens + response.usage!.completion_tokens;
-          results.push(assert("요약 포함 모의 총량과 후속 턴", text.endsWith("next") && bodies[0]!.at(-1)!.includes("next") && total === (keepPercent === 60 ? 6359 : postTurn ? 6553 : 6398) && calls === (postTurn && keepPercent === 30 ? 2 : 1) && cached === 0 && next.allTurns.at(-1)?.content === "next", [total, cached]));
+          results.push(assert("요약 포함 모의 총량과 후속 턴", text.endsWith("next") && bodies[0]!.at(-1)!.includes("next") && total === (keepPercent === 60 ? 6359 : 6553) && calls === (keepPercent === 30 ? 2 : 1) && cached === 0 && next.allTurns.at(-1)?.content === "next", [total, cached]));
           console.log("[compact-fixture]", JSON.stringify({ total, cached, postTurn, keepPercent, high, goal, chars, calls, input, elapsed: Date.now() - start, usage: response.usage }));
-          results.push(assert(`post=${postTurn} ${keepPercent}% 잔량·다음 턴·수정/근거 보존`, before > 0 && calls === before && next.watermark === r.watermark && (postTurn ? Math.abs(chars - goal) <= 250 : chars === (keepPercent === 30 ? 1700 : 2700)) && text.includes("decision-A") && text.includes("correction-B") && text.split("lookup done #42").length === 2 && response.choices[0]?.message.content === "done", [chars, goal, calls, text.slice(0, 20)]));
+          results.push(assert(`post=${postTurn} ${keepPercent}% 잔량·다음 턴·수정/근거 보존`, before > 0 && calls === before && next.watermark === r.watermark && Math.abs(chars - goal) <= 250 && text.includes("decision-A") && text.includes("correction-B") && text.split("lookup done #42").length === 2 && response.choices[0]?.message.content === "done", [chars, goal, calls, text.slice(0, 20)]));
         }
         results.push(assert("30%가 60%보다 더 접고 복원량은 유지", left[0]! < left[1]! && turnItemsReplayChars() === replay, left));
       }

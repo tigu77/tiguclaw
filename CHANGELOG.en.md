@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.94.0] - Unreleased candidate
+## [0.94.0] - 2026-12-26
 
 ### Added
 
@@ -22,11 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Switching to another AI model no longer makes you wait while the earlier conversation is summarized. If a conversation is too long to send in full, the model gets the most recent part, you're told that some was left out, and the summarizing happens after the reply. Summaries Claude makes when it compacts a conversation now carry over to other models.
-- Clicking an attachment card or a file link in a dashboard reply now opens the file. Formatted Markdown, text, PDFs, images, video, and audio open in a new tab. Documents such as PowerPoint are downloaded, except that a link in a reply opens its default app when you're on the computer running tiguclaw and the file is in a registered project or the `workspace` folder in your tiguclaw home. Links to Windows paths work when written as `C:\…`, too. [What happens for each file type](docs/features.en.md#opening-files-and-the-file-menu)
+- Switching to another AI model no longer makes you wait while the earlier conversation is summarized. If a conversation is too long to send in full, the model gets the most recent part, you're told that some was left out, and the summarizing happens after the reply. Switching to Claude works as before: it gets up to 40 of the most recent messages it hasn't seen (fewer if they're long), and you aren't told if anything was left out. Summaries Claude makes when it compacts a conversation now carry over to other models.
+- Clicking an attachment card or a file link in a dashboard reply now opens the file. Formatted Markdown, text, PDFs, images, video, and audio open in a new tab. Documents such as PowerPoint are downloaded, except that a link in a reply opens the document in its default app when you're on the computer running tiguclaw and the file is in a registered project or the `workspace` folder in your tiguclaw home. Links to Windows paths work when written as `C:\…`, too. [What happens for each file type](docs/features.en.md#opening-files-and-the-file-menu)
 - In dashboard conversations, the assistant now writes files it mentions as links you can click. When the same reply also goes to Telegram, it shows the file name and path as text.
 - The dashboard now shows a small `#number` before each scheduled item's name, so you can find the one the assistant refers to.
-- Schedule lists now describe how often something repeats in plain words, such as «Daily at 09:00». The next run and end time are shown in the schedule's own time zone. Patterns that are hard to put into words still appear as the original Cron expression.
+- Schedule lists now describe how often something repeats in plain words, such as «Daily at 9:00 AM». The next run and end time are shown in the schedule's own time zone. Patterns that are hard to put into words still appear as the original Cron expression.
 - Automatic resume after usage limits is no longer capped at three times per conversation without a message from you.
 - If tiguclaw restarts during an automatic resume, that work is not resumed again, so it can't run twice.
 - Right-clicking a web link in a reply now shows the browser's own menu instead of the message menu.
@@ -43,7 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Timers missed by more than 24 hours while tiguclaw was off were deleted without notice. You are now told that they did not run, and they stay in the list, turned off.
 - Recurring schedules tied to an archived conversation kept failing on every run. They are now turned off. Changing a schedule to a channel that doesn't exist is now rejected with an explanation.
 - When a job was stopped and some of its usage couldn't be confirmed, its total still looked complete. Usage confirmed before a job failed or was stopped is now added, and the rest is marked as unknown.
-- When a connection problem cut off a reply after a tool such as a file edit had run, the assistant might not know about that request in your next message. It now knows the request and which tools had already started.
+- When a connection problem cut off a reply after a tool such as a file edit had run, the assistant might not know about that request in your next message. It now knows the request and the first such tool that started, but not every tool that started after it.
 - Error responses from custom HTTP endpoints could include secret values such as API keys. Known secret values and token formats are now hidden.
 - On macOS and Linux, re-running the one-line installer after an interrupted install no longer stops with «already installed». It now finishes the remaining steps and keeps your settings and files. If it can’t tell whether a folder is safe to continue, it changes nothing and tells you what to do next. On systems such as Debian and Ubuntu, running it without a terminal no longer ends without showing the next step.
 - When the installer downloaded a private Node, the end of setup now shows commands you can paste into a new terminal instead of `tiguclaw` commands that don’t work there.

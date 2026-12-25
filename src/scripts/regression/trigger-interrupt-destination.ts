@@ -49,8 +49,8 @@ export const check: RegressionCheck = {
           const requireFixture = (name: string): any => {
             if (name.endsWith("/entry/reply-command.js")) return replyCommand;
             if (name === "node:path") return path;
-            // 콜백 없는 Cron 은 놓친 실행 보충의 시각 계산용(2026-10-20) — 발화 콜백을 덮지 않는다.
-            if (name === "croner") return { Cron: class { constructor(_expr: unknown, _opts: unknown, cb?: () => void) { if (cb !== undefined) fire = cb; } stop() {} previousRuns() { return []; } } };
+            // Cron 은 시각 계산용(2026-12-25) — 첫 회차는 1ms 뒤, 그 뒤는 없음. 기다림은 스케줄러의 setTimeout 이라 아래에서 잡는다.
+            if (name === "croner") return { Cron: class { private left = 1; nextRun(from: Date) { return this.left-- > 0 ? new Date(from.getTime() + 1) : null; } stop() {} previousRuns() { return []; } } };
             if (name === "chokidar") return { watch: () => {
               const watcher = { on: (event: string, cb: (...args: string[]) => void) => { if (event === "all") fire = () => cb("change", "/fixture/file.txt"); return watcher; }, close: async () => {} };
               return watcher;
@@ -85,7 +85,10 @@ export const check: RegressionCheck = {
             throw new Error(`모의하지 않은 import: ${name}`);
           };
           const code = ts.transpileModule(fs.readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
-          vm.runInNewContext(code, { exports, require: requireFixture, AbortController, process: { cwd: () => "/fixture" }, console: { log() {}, warn() {}, error() {} }, setTimeout, clearTimeout, setInterval, clearInterval }, { filename });
+          vm.runInNewContext(code, { exports, require: requireFixture, AbortController, process: { cwd: () => "/fixture" }, console: { log() {}, warn() {}, error() {} }, setTimeout: (fn: () => void, ms?: number) => {
+            if (kind === "scheduler" && fire === undefined) { fire = fn; return undefined; } // 첫 타이머 = 반복 예약의 시계
+            return setTimeout(fn, ms);
+          }, clearTimeout, setInterval, clearInterval }, { filename });
           return exports;
         };
         const Plugin = load(path.join(repo, "plugins", kind, "src/index.ts")).default;
@@ -94,6 +97,7 @@ export const check: RegressionCheck = {
           // runClaude 주입을 하지 않아 실제 플러그인의 기본 실행 배선을 거친다.
           await plugin.startTrigger(bus, { cwd: "/fixture" });
           if (!fire) throw new Error(`${kind} 발화 콜백 미등록`);
+          await new Promise<void>((resolve) => setTimeout(resolve, 5)); // 위 회차가 온 뒤에 깨운다
           fire();
           // 스레드 줄에 선 뒤에야 진행 중으로 등록된다(2026-10-14 `external-turn.ts`) — 한 틈 기다린다.
           await new Promise<void>((resolve) => setImmediate(resolve));

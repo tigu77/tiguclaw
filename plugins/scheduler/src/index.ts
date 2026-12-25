@@ -2,8 +2,8 @@
  * scheduler plugin entry — trigger capability.
  *
  * lifecycle:
- *  - startTrigger(bus, deps?) — listSchedules({onlyEnabled:true}) → 각 row 마다 new Cron(...)
- *    + Map<id, Cron> 캐시. add_schedule MCP 호출 → onScheduleAdded hook 으로 동적 등록.
+ *  - startTrigger(bus, deps?) — listSchedules({onlyEnabled:true}) → 각 row 마다 시계(startCronClock)
+ *    + Map<id, 시계> 캐시. add_schedule MCP 호출 → onScheduleAdded hook 으로 동적 등록.
  *    delete → onScheduleDeleted 로 stop+삭제.
  *    + `scheduler.toggle` EventBus subscribe (daemon-engineer 합의) — action=enable|disable|delete.
  *  - stop() — 모든 cron 객체 stop + bus unsubscribe.
@@ -73,6 +73,51 @@ const LATE_MS = 60 * 1000;
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 /** 살아 있음을 적는 주기 — 갑자기 죽었을 때 보충 구간의 시작이 이만큼 이르다(그 사이 시각은 «살아 있던 동안» 으로 친다). */
 const ALIVE_BEAT_MS = 30_000;
+/** 반복 예약이 한 번에 기다리는 상한 — 잠자기·시계 변경 뒤에도 이 안에 다시 본다(`croner` 자체 타이머와 같은 값). */
+const CRON_WAIT_MS = 30_000;
+/** 지난 후보를 건너뛰는 상한 — 겹치는 한 시간을 초 단위 식으로 덮는다(`schedule-timing` 과 같은 값). */
+const MAX_PAST_CANDIDATES = 4000;
+
+/**
+ * 반복 예약의 시계 (2026-12-25) — `croner` 는 **다음 시각 계산**만 하고, 기다림과 «왔는가» 판정은 여기서 한다.
+ *  `croner` 10 의 자체 타이머는 첫 실행 전에 깰 때마다 목표를 «지금» 부터 다시 구한다. 조금 일찍 깨 «아직» 이라 한 뒤 다시 구하는 사이
+ *  정각이 지나면 그 회차를 말없이 건너뛰었다(매일 예약이면 하루). ★그래서 목표를 한 번 정하면 **올 때까지 붙잡는다**.
+ *  다시 정하는 때는 둘뿐이다 — 돌고 난 뒤(그 시각부터 · 시계가 뒤로 가도 같은 회차를 다시 돌지 않는다), 첫 실행 전에 시계가 뒤로 갔을 때.
+ *  목표는 늘 기준 시각보다 뒤다 — `croner` 10 은 DST 로 겹치는 시간 안에서 지난 시각을 돌려준다(그대로 쓰면 그 시간 내내 연달아 돈다).
+ *  식·시간대가 잘못됐으면 던진다(호출부가 등록 실패로 알린다).
+ */
+const startCronClock = (expr: string, timezone: string, onDue: () => void): { stop(): void } => {
+  const cron = new Cron(expr, { timezone, paused: true });
+  const nextAfter = (from: number): number | null => {
+    let t = cron.nextRun(new Date(from))?.getTime();
+    for (let i = 0; t !== undefined && t <= from && i < MAX_PAST_CANDIDATES; i++) t = cron.nextRun(new Date(t))?.getTime();
+    return t !== undefined && t > from ? t : null;
+  };
+  let from = Date.now();
+  let target = nextAfter(from);
+  let ran = false;
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const wait = (now: number): void => {
+    if (target !== null) timer = setTimeout(wake, Math.min(Math.max(0, target - now), CRON_WAIT_MS));
+  };
+  const wake = (): void => {
+    const now = Date.now();
+    const due = target !== null && now >= target;
+    if (due || (!ran && now < from)) {
+      from = now;
+      target = nextAfter(from);
+    }
+    if (due) {
+      ran = true;
+      onDue();
+      if (stopped) return;
+    }
+    wait(now);
+  };
+  wait(from);
+  return { stop: () => { stopped = true; clearTimeout(timer); } };
+};
 
 class SchedulerPlugin {
   readonly name = "scheduler";
@@ -80,7 +125,7 @@ class SchedulerPlugin {
   private bus: EventBus | null = null;
   private busUnsubscribe: (() => void) | null = null;
   private deps: SchedulerPluginDeps = {};
-  private readonly crons = new Map<number, Cron>();
+  private readonly crons = new Map<number, { stop(): void }>();
   /** 한 번 타이머(`once`) — 울릴 시각까지 setTimeout 하나. 재시작하면 저장된 `run_at` 으로 다시 건다. */
   private readonly timers = new Map<number, ReturnType<typeof setTimeout>>();
   /** 놓친 실행 보충은 시작마다 한 번 — 부팅(`daemon.boot`)과 플러그인 재시작 두 길이 있어 겹치지 않게. */
@@ -162,7 +207,7 @@ class SchedulerPlugin {
     // 끝난 반복 예약은 걸지도 않는다 — 크론 등록 전에 내린다(만료 실패가 시작을 막지 않는다).
     try { this.expireEnded(); } catch (e) { console.error("scheduler: 종료 시각 정리 실패", e); }
     // 부팅 시 활성 schedule 분기:
-    //   triggerType='cron'   → registerCron (croner 객체 생성)
+    //   triggerType='cron'   → registerCron (반복 예약의 시계 시작)
     //   triggerType='reboot' → cron 객체 0 — daemon.boot subscribe 가 발화 담당
     const rows = listSchedules({ onlyEnabled: true });
     let cronCount = 0;
@@ -295,14 +340,10 @@ class SchedulerPlugin {
       return;
     }
     try {
-      const cron = new Cron(
-        row.cronExpr,
-        { timezone: row.timezone, paused: false },
-        () => {
-          void runScheduleFiring(row, bus, this.firingDeps());
-        },
-      );
-      this.crons.set(row.id, cron);
+      const clock = startCronClock(row.cronExpr, row.timezone, () => {
+        void runScheduleFiring(row, bus, this.firingDeps());
+      });
+      this.crons.set(row.id, clock);
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
       console.error(

@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When you download a file from the dashboard, the browser now receives its full size.
 - When several pieces of work in one conversation stopped at usage limits, they all waited for the latest reset. Each one now resumes when its own limit resets.
 - Timer times given without a time zone were read in the time zone of the computer running tiguclaw instead of the schedule's own.
+- The first run of a recurring schedule could occasionally be skipped without notice after you created or edited the schedule, or after tiguclaw restarted. On days when daylight saving time changes, that first run could also be skipped, or the schedule could run over and over. Both are fixed.
 - Timers missed by more than 24 hours while tiguclaw was off were deleted without notice. You are now told that they did not run, and they stay in the list, turned off.
 - Recurring schedules tied to an archived conversation kept failing on every run. They are now turned off. Changing a schedule to a channel that doesn't exist is now rejected with an explanation.
 - When a job was stopped and some of its usage couldn't be confirmed, its total still looked complete. Usage confirmed before a job failed or was stopped is now added, and the rest is marked as unknown.

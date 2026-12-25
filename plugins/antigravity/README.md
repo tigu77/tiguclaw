@@ -25,4 +25,4 @@ What makes `agy` ask first is the `force_ask` hook in `agent-root/.agents/hooks.
 tiguclaw starts; your own `agy` settings (approval mode, credits) are neither changed nor required. Because `agy` lets a call through when a hook
 fails to run, the turn is stopped as soon as a tool finishes without having asked. What it already did can't be undone.
 
-Not verified yet: real Windows and Linux machines, completing a Google sign-in from another device by pasting the code, a locked keychain, and whether extra charges are really blocked after the quota runs out.
+Not verified yet: the real `agy` on Windows and Linux (on Windows, only a stand-in for `agy` was tested), completing a Google sign-in from another device by pasting the code, a locked keychain, and whether extra charges are really blocked after the quota runs out.

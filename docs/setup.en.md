@@ -147,7 +147,7 @@ Good to know:
 - If you have global hooks in `~/.gemini/config/hooks.json`, they also run in the `agy` that tiguclaw starts.
 - **Data:** your conversation goes to Google, which may use it to improve its products; you can turn that off in Antigravity's settings (Enable Telemetry). `agy` also keeps conversations in its own folder.
 - **Terms:** Google allows wrapping `agy` in another interface or calling it as a subagent. It prohibits using it as a bare model backend for other programs, and sharing it between people ([terms](https://antigravity.google/terms) · [FAQ](https://antigravity.google/docs/faq/), checked 2026-12-23). Google doesn't say which side short tool-free calls, such as classification and summaries, fall on. If it becomes a problem, your Antigravity access could be suspended. This is also why the gateway and restricted endpoints refuse this model.
-- On a **Mac**, the user account needs a login keychain; without one, `agy` isn't started. We haven't tested **Windows** or **Linux** yet.
+- On a **Mac**, the user account needs a login keychain; without one, `agy` isn't started. On **Windows** we've only tested with a stand-in for `agy`; we haven't tested the real `agy` on **Windows** or **Linux** yet.
 - **Not confirmed yet:** completing a Google sign-in from a phone or another computer by pasting the code (we did confirm that the sign-in button and code box appear, and that a wrong code is rejected with a reason; signing in on the Mac that runs tiguclaw works all the way through), and whether extra charges are really blocked after your quota runs out when credits are turned off in `agy`.
 
 ### Before you use a subscription token

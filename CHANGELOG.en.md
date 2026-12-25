@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- You can now run the assistant on Gemini through a Google Antigravity subscription. Press connect under Plugins → antigravity in the dashboard: it installs Google's Antigravity CLI (`agy`) and adds the model, and you only sign in to Google (from a phone or another computer, you paste the code Google shows you). Follow-up messages continue the same conversation instead of resending everything before them. We haven't yet tested it on real Windows or Linux machines, or completed a sign-in from another device by pasting the code. [Setup and what to know](docs/setup.en.md#gemini-google-antigravity-subscription)
+- You can now run the assistant on Gemini through a Google Antigravity subscription. Press connect under Plugins → antigravity in the dashboard: it installs Google's Antigravity CLI (`agy`) and adds the model, and you only sign in to Google (from a phone or another computer, you paste the code Google shows you). Follow-up messages continue the same conversation instead of resending everything before them. On Windows we've only tested it with a stand-in for `agy`. We haven't yet tested the real `agy` on Windows or Linux, or completed a sign-in from another device by pasting the code. [Setup and what to know](docs/setup.en.md#gemini-google-antigravity-subscription)
 - In the setup wizard, choose `later` to connect an AI account from the dashboard afterwards.
 - Plugins can now connect another AI program as the assistant's executor. [Plugin docs](docs/plugins.en.md)
 - Dashboard attachment cards and file links in replies now have a file menu. Right-click or long-press to open it, or use ⋯ on attachment cards. It offers Preview, Open, Show in Finder (File Explorer on Windows), Download, Copy contents (the full original text of a text file), and Copy path, whichever work for that file on your device.
@@ -34,9 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The model profile menu in the dashboard chat could show «Default» when a different profile was in use. It now shows the choice saved on the server, including a model set directly with `/model`. Until it can confirm that choice, it says it’s checking or couldn’t check.
-- On Windows, using the dashboard's open button (↗) on a file such as a `.bat`, an `.exe`, or a shortcut inside a registered project could run it. These files are no longer opened, and you're told why. The same goes for scripts such as `.js` and `.py`, which opening can also run on Windows. We haven't confirmed this on Windows itself.
+- On Windows, using the dashboard's open button (↗) on a file such as a `.bat`, an `.exe`, or a shortcut inside a registered project could run it. These files are no longer opened, and you're told why. The same goes for scripts such as `.js` and `.py`, which opening can also run on Windows. We confirmed on Windows that these files are refused, using a stand-in for File Explorer; we haven't yet tested with the real File Explorer.
 - On GPT and OpenAI-compatible models with a request size limit you set yourself, a reply could be refused partway through when you pasted a long text and tool results piled up. The assistant now trims the earlier conversation and keeps going, and tells you why if the pasted text and tool results alone exceed the limit.
-- Fixed Gemini being refused when it tried to change several places in one file at once. Each change is shown separately.
 - When you download a file from the dashboard, the browser now receives its full size.
 - When several pieces of work in one conversation stopped at usage limits, they all waited for the latest reset. Each one now resumes when its own limit resets.
 - Timer times given without a time zone were read in the time zone of the computer running tiguclaw instead of the schedule's own.

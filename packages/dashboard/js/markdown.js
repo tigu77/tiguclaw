@@ -333,19 +333,7 @@
             btn.classList.toggle("ok", ok);
             setTimeout(() => { btn.textContent = i18n("common.copy"); btn.classList.remove("ok"); }, 1400);
           };
-          const fallback = () => {
-            try {
-              const ta = document.createElement("textarea");
-              ta.value = text;
-              ta.setAttribute("readonly", "");
-              ta.style.cssText = "position:fixed;top:-1000px;opacity:0";
-              document.body.appendChild(ta);
-              ta.select();
-              const ok = document.execCommand("copy");
-              document.body.removeChild(ta);
-              done(ok);
-            } catch { done(false); }
-          };
+          const fallback = () => done(copyTextBySelection(text));
           if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(text).then(() => done(true), fallback);
           } else {

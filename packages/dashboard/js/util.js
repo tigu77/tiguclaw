@@ -713,6 +713,29 @@
         toastTimer = setTimeout(() => { el.className = el.className.replace("show", "").trim(); }, 4200);
       };
 
+      /**
+       * `navigator.clipboard` 이 없거나(비보안 접속 — LAN 의 http) 막혔을 때의 복사 — 됐으면 true. 코드 블록과 파일 «내용 복사» 가 같이 쓴다.
+       * ★글은 `copy` 이벤트에서 직접 싣는다 — 입력칸을 거친 값은 줄 끝(CRLF)이 LF 로 바뀐다.
+       */
+      const copyTextBySelection = (text) => {
+        const had = document.activeElement;
+        const ta = document.createElement("textarea");
+        const put = (ev) => { ev.preventDefault(); ev.stopPropagation(); ev.clipboardData.setData("text/plain", text); };
+        try {
+          ta.value = text;
+          ta.setAttribute("readonly", "");
+          ta.style.cssText = "position:fixed;top:-1000px;opacity:0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.addEventListener("copy", put, true);
+          return document.execCommand("copy") === true;
+        } catch { return false; } finally {
+          document.removeEventListener("copy", put, true);
+          ta.remove();
+          if (had && had.focus) had.focus({ preventScroll: true });
+        }
+      };
+
       // 데몬 재시작 — POST /api/restart (bridge POST /restart, admin 토큰 server-side 주입).
       // 메시지 큐를 타지 않는 아웃오브밴드 제어라 턴이 멈춰도 동작. 오발 방지 확인 다이얼로그.
       let restartInFlight = false;

@@ -6,6 +6,7 @@
  *  ③ 메뉴 진입(우클릭·⋯·키보드·길게 누르기) — 같은 항목 · 웹 링크·그 밖의 글은 종전 메뉴 ④ 길게 누르기 상태(합성 이벤트)
  *  ⑤ 외부 기여(ext·실행 제한·children) ⑥ 스킬로 보내기(대상 재확인·대화 귀속·데이터 한 줄·발신 안내) ⑦ 첨부 카드 · 승격 · 다운로드 · 복사
  *  ⑧ 누르기 = 열기(2026-12-24 §14) — 형식 × 보고 있는 기기 · 막힌 팝업 · 거절 뒤의 다음 길 · 메뉴의 «열기»·«Finder에서 보기»
+ *  ⑨ 내용 복사(2026-12-25 §14.3) — 누른 순간 시작 · 원문 그대로 · 비보안 접속 · 거절·실패면 이유와 클립보드 그대로 ⑩ 이미 연 화면의 메뉴·안내 줄(§14.4)
  * 등급: **동작** — 진짜 대시보드 파일을 미니 DOM 에서 돌린다. 실제 브라우저·실기기의 길게 누르기는 여기서 못 본다(설계 §7 후속 확인).
  */
 import { readFileSync } from "node:fs";
@@ -130,15 +131,15 @@ export const check: RegressionCheck = {
       await t.preview(link);
       const view = () => t.doc.querySelector(".fv-back") as MElement | null;
       const body = view()!.querySelector(".fv-md");
-      const first = { title: view()!.querySelector(".fv-title")?.textContent, note: view()!.querySelector(".fv-note")?.textContent, h1: body?.querySelectorAll("h1").length, bad: body?.querySelectorAll("img, script").length, badText: body?.textContent.includes("BAD"), focus: t.doc.activeElement?.className };
+      const first = { title: view()!.querySelector(".fv-title")?.textContent, note: (view()!.querySelector(".fv-note") as MElement).hidden, h1: body?.querySelectorAll("h1").length, bad: body?.querySelectorAll("img, script").length, badText: body?.textContent.includes("BAD"), focus: t.doc.activeElement?.className };
       const raw = view()!.querySelector(".fv-raw") as MElement;
       raw.click();
       const rawText = view()!.querySelector(".fv-code")?.textContent ?? "";
       const rawMd = view()!.querySelectorAll(".fv-md").length;
       raw.click();
       const back = view()!.querySelectorAll(".fv-md").length === 1 && view()!.querySelectorAll(".fv-code").length === 0;
-      add("★★경로 링크의 «미리 보기» 는 창에 **서식 있는 글**(정화됨) · 원문 전환과 되돌리기 · 머리에 실제 경로 · «지금 디스크» 안내 · ✕ 에 포커스",
-        first.title === "/a/r.md" && first.h1 === 1 && first.bad === 0 && first.badText === false && first.note === t.i18n("fv.currentLink") && first.focus === "fv-close" &&
+      add("★★경로 링크의 «미리 보기» 는 창에 **서식 있는 글**(정화됨) · 원문 전환과 되돌리기 · 머리에 실제 경로 · 할 말이 없으니 안내 줄은 숨는다 · ✕ 에 포커스",
+        first.title === "/a/r.md" && first.h1 === 1 && first.bad === 0 && first.badText === false && first.note === true && first.focus === "fv-close" &&
           rawText.startsWith("# 제목") && rawMd === 0 && back && t.urls("/api/file-view").join() === "/api/file-view?path=%2Fa%2Fr.md", { first, rawText: rawText.slice(0, 30), rawMd, back });
 
       // 창 안 링크 — 누르면 새 탭, 미리 보기는 같은 창에서 · 닫으면 처음 연 곳으로
@@ -159,10 +160,10 @@ export const check: RegressionCheck = {
 
       // 첨부 사본
       await t.preview(ev.querySelector(".att-chip") as MElement);
-      const att = { title: view()?.querySelector(".fv-title")?.textContent, note: view()?.querySelector(".fv-note")?.textContent, md: view()?.querySelectorAll(".fv-md").length };
+      const att = { title: view()?.querySelector(".fv-title")?.textContent, note: view()?.querySelector(".fv-note")?.textContent, noteHidden: view()?.querySelector(".fv-note")?.hidden, md: view()?.querySelectorAll(".fv-md").length };
       t.closeView();
       const attBack = t.doc.activeElement === ev.querySelector(".att-more");
-      add("★글 첨부 카드의 «미리 보기» — «보낸 시점의 사본» 안내 · `rel` 로 읽는다 · 닫으면 그 카드의 ⋯ 로 포커스", attBack && att.title === "주간보고.md" && att.note === t.i18n("fv.sentCopy") && att.md === 1 && t.urls("/api/file-view?rel=").join() === "/api/file-view?rel=" + encodeURIComponent(MD.rel), att);
+      add("★글 첨부 카드의 «미리 보기» — «보낸 시점의 사본» 안내 · `rel` 로 읽는다 · 닫으면 그 카드의 ⋯ 로 포커스", attBack && att.title === "주간보고.md" && att.note === t.i18n("fv.sentCopy") && att.noteHidden === false && att.md === 1 && t.urls("/api/file-view?rel=").join() === "/api/file-view?rel=" + encodeURIComponent(MD.rel), att);
 
       // 미리 볼 수 없는 형식 — 버튼 창 없이 바로 받기(2026-12-23)
       const n = t.requests.length;
@@ -192,8 +193,8 @@ export const check: RegressionCheck = {
         t.closeView();
       }
       add("★★받기가 거절되거나 연결이 안 되면 이유를 화면에 말하고 **받기를 시작하지 않는다**(오류 응답이 파일로 저장되지 않게)", none === 0 && refused === "비밀이유" && down === t.i18n("fv.failed"), { none, refused, down });
-      add("★미리 보기가 크기·바이너리로 안 되면 이유 아래에 «다운로드» 가 있고 눌러 받는다(방금 안 된 미리 보기와 새 탭은 빠진다) · 없는 파일엔 이유만",
-        seen.big.note.includes("큼이유") && seen.bin.note.includes("바이너리이유") && [seen.big, seen.bin].every((v: R) => v.acts.some((l: string) => l.includes(t.i18n("file.menu.download"))) && !v.acts.some((l: string) => l.includes(t.i18n("file.menu.preview")) || l.includes(t.i18n("file.menu.open")))) &&
+      add("★미리 보기가 크기·바이너리로 안 되면 이유 아래에 «다운로드» 가 있고 눌러 받는다(방금 안 된 미리 보기·새 탭·내용 복사는 빠진다) · 없는 파일엔 이유만",
+        seen.big.note.includes("큼이유") && seen.bin.note.includes("바이너리이유") && [seen.big, seen.bin].every((v: R) => v.acts.some((l: string) => l.includes(t.i18n("file.menu.download"))) && !v.acts.some((l: string) => l.includes(t.i18n("file.menu.preview")) || l.includes(t.i18n("file.menu.open")) || l.includes(t.i18n("file.menu.copyContents")))) &&
           seen.gone.note.includes("없음이유") && seen.gone.acts.length === 0 && t.saved.join() === "/api/file-download?path=%2Fa%2Fbig.txt|big.txt,/api/file-download?path=%2Fa%2Fbin|bin", { seen, saved: t.saved });
     }
     {
@@ -512,12 +513,12 @@ export const check: RegressionCheck = {
       const away = await run({ sameComputer: false, platform: "darwin" });
       add("★★누르기 — 글·HTML·SVG 는 글로 그리는 새 탭, PDF·이미지·영상·음악은 새 탭, 문서는 같은 컴퓨터면 기본 앱·아니면 다운로드, 압축·실행·모르는 형식은 언제나 다운로드(기본 앱 0) · 새 탭이 아니면 안내가 있다 · 새 탭은 이 화면을 되짚지 못한다",
         here.bad.length === 0 && away.bad.length === 0, { here: here.bad, away: away.bad });
-      const labels = Object.fromEntries(["preview", "open", "revealFinder", "revealExplorer", "revealFolder", "download", "copyPath"].map((k) => [k, i18nForContext("file.menu." + k)])) as Record<string, string>;
-      const hostAll = [labels.open, labels.revealFinder, labels.download, labels.copyPath];
+      const labels = Object.fromEntries(["preview", "open", "revealFinder", "revealExplorer", "revealFolder", "download", "copyContents", "copyPath"].map((k) => [k, i18nForContext("file.menu." + k)])) as Record<string, string>;
+      const isText = (k: string): string[] => (k === "tab" ? [labels.copyContents!] : []);
       const eq = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
-      add("★★메뉴 — 같은 컴퓨터: (글이면 미리 보기) · 열기 · Finder에서 보기 · 다운로드 · 경로 복사 / 다른 기기: 새 탭에서 볼 수 있는 것만 «열기», 폴더에서 보기는 없다 · «첨부로 받기» 는 어디에도 없다",
-        files.every(([n, k]) => eq(here.menus[n], [...(k === "tab" ? [labels.preview] : []), ...hostAll]) &&
-          eq(away.menus[n], [...(k === "tab" ? [labels.preview] : []), ...(k === "tab" || k === "media" ? [labels.open] : []), labels.download, labels.copyPath])), { here: here.menus, away: away.menus });
+      add("★★메뉴 — 같은 컴퓨터: (글이면 미리 보기) · 열기 · Finder에서 보기 · 다운로드 · (글이면 내용 복사) · 경로 복사 / 다른 기기: 새 탭에서 볼 수 있는 것만 «열기», 폴더에서 보기는 없다 · «첨부로 받기» 는 어디에도 없다",
+        files.every(([n, k]) => eq(here.menus[n], [...(k === "tab" ? [labels.preview] : []), labels.open, labels.revealFinder, labels.download, ...isText(k), labels.copyPath]) &&
+          eq(away.menus[n], [...(k === "tab" ? [labels.preview] : []), ...(k === "tab" || k === "media" ? [labels.open] : []), labels.download, ...isText(k), labels.copyPath])), { here: here.menus, away: away.menus });
 
       const names: Record<string, string | undefined> = {};
       for (const platform of ["win32", "linux"]) { const t = await boot({ place: { sameComputer: true, platform } }); t.rightClick(t.say("[x](/a/p.pptx)").querySelector("a") as MElement); names[platform] = t.menu()?.[2]; }
@@ -566,6 +567,110 @@ export const check: RegressionCheck = {
         page.querySelectorAll(".fv-md h1").length === 1 && (page.querySelector(".fv-close") as MElement).hidden === true && two === 2 && page.isConnected && t.doc.querySelectorAll(".fv-back").length === 1 && pageMenu !== null && !pageMenu.includes("모든 파일"), { two, pageMenu });
     }
 
+    // ── ⑨ 내용 복사 (§14.3) ───────────────────────────────────────────────
+    {
+      const RAW = "# 제목 **굵게**\r\n\r\n<b>태그</b>\t끝  \n";
+      let view: Reply | "hold" = { status: 200, body: { content: RAW } };
+      let hold = deferred<{ status: number; body?: unknown }>();
+      const t = await boot({ view: () => (view === "hold" ? hold.promise : view) });
+      const ev = t.say("[글](/a/r.md) ```\nx\n```", [MD, { ...MD, rel: "x/big.md", bytes: 2 * 1024 * 1024 + 1 }]);
+      const link = ev.querySelector("a[data-file-path]") as MElement;
+      const [card, bigCard] = ev.querySelectorAll(".att-chip") as [MElement, MElement];
+      const label = t.i18n("file.menu.copyContents");
+      t.rightClick(card); const cardHas = t.menu()?.includes(label); t.closeMenu();
+      t.rightClick(bigCard); const bigHas = t.menu()?.includes(label); t.closeMenu();
+      add("첨부 글 카드에도 «내용 복사» 가 있고, 서버가 읽어 주지 않는 크기로 알려진 카드에는 없다", cardHas === true && bigHas === false, { cardHas, bigHas });
+
+      // 가짜 클립보드 — 브라우저처럼 약속이 이루어졌을 때만 바뀐다. `execCommand` 는 `copy` 이벤트를 쏘고, 싣지 않으면 입력칸 값(줄 끝이 LF)이 담긴다.
+      const c = { board: "처음", writes: 0, execs: 0, deny: false, execOk: true, execThrow: false };
+      t.dash.ctx.Blob = Blob;
+      t.dash.ctx.ClipboardItem = class { constructor(public data: Record<string, Promise<Blob>>) {} };
+      const secure = { write: async ([it]: [{ data: Record<string, Promise<Blob>> }]) => { c.writes += 1; if (c.deny) throw new Error("NotAllowedError"); const b = await it.data["text/plain"]!; if (b.type !== "text/plain") throw new Error("형식"); c.board = await b.text(); } };
+      (t.doc as unknown as R).execCommand = (cmd: string): boolean => {
+        c.execs += 1;
+        if (c.execThrow) throw new Error("막힘");
+        if (cmd !== "copy" || !c.execOk) return false;
+        const e = makeEvent("copy", { bubbles: true, clipboardData: { setData: (_k: string, v: string) => { e.put = v; } } });
+        const ta = t.doc.activeElement as unknown as { value?: string } & MElement;
+        ta.dispatchEvent(e);
+        c.board = e.defaultPrevented ? (e.put as string) : String(ta.value).replace(/\r\n/g, "\n");
+        return true;
+      };
+      const nav = t.dash.ctx.navigator as R;
+      const settle = async (): Promise<void> => { for (let i = 0; i < 5; i += 1) { await new Promise((r) => setImmediate(r)); await t.clock.advance(1); } };
+      const start = (el: MElement): void => { t.$("toast").textContent = ""; c.writes = c.execs = 0; c.board = "처음"; t.rightClick(el); t.item(label).click(); };
+      const pick = async (el: MElement): Promise<R> => { start(el); await settle(); return { board: c.board, toast: t.toast(), execs: c.execs }; };
+      const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+      const done = (name: string): string => t.i18n("file.contents.copied", { name });
+
+      nav.clipboard = secure;
+      view = "hold"; start(link); const early = { writes: c.writes, board: c.board, toast: t.toast() };
+      hold.resolve({ status: 200, body: { content: RAW } }); await settle();
+      add("★★내용 복사는 **누른 순간** 시작한다(파일을 읽기 전 — 기다린 뒤 쓰면 Safari 가 막는다) · 다 읽으면 원문이 글자 그대로 담기고 알린다",
+        same(early, { writes: 1, board: "처음", toast: "" }) && c.board === RAW && t.toast() === done("r.md") && c.execs === 0 && t.urls("/api/file-view").at(-1) === "/api/file-view?path=%2Fa%2Fr.md", { early, c, toast: t.toast() });
+      view = { status: 200, body: { content: RAW } };
+      const att = await pick(card);
+      add("★첨부 사본도 그 사본의 원문을 복사한다", same(att, { board: RAW, toast: done(MD.name), execs: 0 }) && t.urls("/api/file-view").at(-1) === "/api/file-view?rel=" + encodeURIComponent(MD.rel), att);
+
+      const refusals: Array<[Reply, string]> = [[{ status: 403, body: { error: "비밀이유" } }, "비밀이유"], [{ status: 413, body: { error: "큼이유" } }, "큼이유"], [{ status: 415, body: { error: "바이너리이유" } }, "바이너리이유"], [{ status: 404, body: { error: "없음이유" } }, "없음이유"], ["throw", t.i18n("fv.failed")]];
+      const bad: unknown[] = [];
+      for (const clip of [secure, undefined]) {
+        nav.clipboard = clip;
+        for (const [reply, why] of refusals) { view = reply; const got = await pick(link); if (!same(got, { board: "처음", toast: why, execs: 0 })) bad.push([clip ? "보안" : "비보안", why, got]); }
+      }
+      add("★★비밀·2MB 초과·바이너리·없는 파일·연결 실패면 서버의 이유를 말하고 클립보드는 그대로다(보안·비보안 접속 모두)", bad.length === 0, bad);
+
+      view = { status: 200, body: { content: RAW } };
+      nav.clipboard = undefined;
+      const lan = await pick(link); const focusBack = t.doc.activeElement === link; const left = t.doc.querySelectorAll("textarea").filter((e) => e.getAttribute("readonly") !== null).length;
+      c.execThrow = true; const lanThrow = await pick(link); c.execThrow = false;
+      c.execOk = false; const lanNo = await pick(link);
+      nav.clipboard = secure; c.deny = true; const both = await pick(link);
+      c.execOk = true; const denied = await pick(link); c.deny = false;
+      add("★★`clipboard` 이 없는 비보안 접속이나 막힌 복사는 다른 길로 한 번 더 — 원문(CRLF 포함) 그대로 · 그것도 안 되면 못 했다고 말한다(성공이라 하지 않는다) · 임시 입력칸이 남지 않고 포커스가 돌아온다",
+        same(lan, { board: RAW, toast: done("r.md"), execs: 1 }) && same(denied, lan) && [lanNo, lanThrow, both].every((g) => same(g, { board: "처음", toast: t.i18n("common.copyFailed"), execs: 1 })) && left === 0 && focusBack, { lan, lanNo, lanThrow, both, denied, left, focusBack });
+
+      // 코드 블록의 «복사» 도 같은 길을 쓴다
+      nav.clipboard = undefined; c.board = "처음";
+      const pre = t.dash.run('(() => { installCodeCopy(); const p = document.createElement("pre"); const k = document.createElement("code"); k.textContent = "npm i"; p.appendChild(k); const d = document.createElement("div"); d.appendChild(p); document.body.appendChild(d); decorateCodeBlocks(d); return p; })()') as MElement;
+      const btn = pre.querySelector(".code-copy") as MElement;
+      btn.click(); const okSay = [c.board, btn.textContent]; c.execOk = false; btn.click();
+      add("비보안 접속의 코드 블록 복사 — 되면 복사했다고, 안 되면 실패라고 단추가 말한다", same(okSay, ["npm i", t.i18n("md.copied")]) && btn.textContent === t.i18n("md.failed"), { okSay, after: btn.textContent });
+    }
+
+    // ── ⑩ 이미 연 화면의 메뉴와 안내 줄 (§14.4) ─────────────────────────────
+    for (const same of [true, false]) {
+      let view: Reply | "hold" = { status: 200, body: { content: "# 글\n\n[다음](/docs/next.md)" } };
+      const hold = deferred<{ status: number; body?: unknown }>();
+      const t = await boot({ place: { sameComputer: same, platform: "darwin" }, view: () => (view === "hold" ? hold.promise : view) });
+      const L = (...ks: string[]): string[] => ks.map((k) => t.i18n("file.menu." + k));
+      const reveal = same ? ["revealFinder"] : [];
+      const full = L("preview", "open", ...reveal, "download", "copyContents", "copyPath");
+      const shown = L(...reveal, "download", "copyContents", "copyPath");
+      const failed = L(...(same ? ["open"] : []), ...reveal, "download", "copyPath");
+      const names = (m: string[] | null): string[] => (m ?? []).slice(1).filter((l) => !/슬라이드|모든 파일|나쁜/.test(l));
+      const menuOf = (open: () => void): string[] => { open(); const m = names(t.menu()); t.closeMenu(); return m; };
+      const back = (): MElement => t.doc.querySelectorAll(".fv-back").at(-1) as MElement;
+      const dots = (): string[] => menuOf(() => (back().querySelector(".fv-more") as MElement).click());
+      const note = (): { hidden: boolean; text: string } => { const n = back().querySelector(".fv-note") as MElement; return { hidden: n.hidden === true, text: n.textContent }; };
+      const link = t.say("[글](/a/r.md)").querySelector("a") as MElement;
+      const got: R = {}; const want: R = {};
+      got.link = menuOf(() => t.rightClick(link)); want.link = full;
+      for (const asPage of [false, true]) {
+        const at = asPage ? "새 탭" : "창";
+        const open = async (): Promise<void> => { t.closeView(); t.doc.querySelectorAll(".fv-back").forEach((e) => e.remove()); t.dash.run(`void openFileView(null, { path: "/a/r.md", name: "r.md", mime: "", bytes: 0, origin: "dashboard:A", opener: null }, ${asPage})`); await t.clock.advance(5); };
+        view = { status: 200, body: { content: "# 글\n\n[다음](/docs/next.md)" } };
+        await open(); got[at] = [dots(), note().hidden, menuOf(() => t.rightClick(back().querySelector(".fv-md a[data-file-path]") as MElement))]; want[at] = [shown, true, full];
+        view = { status: 200, body: { content: "# 긴\n" + "가".repeat(200_001) } };
+        await open(); got[at + " 긴 글"] = note(); want[at + " 긴 글"] = { hidden: false, text: t.i18n("fv.mdTooLong") };
+        view = { status: 413, body: { error: "큼이유" } };
+        await open(); got[at + " 실패"] = [dots(), t.doc.querySelectorAll(".fv-action").map((b) => b.textContent).filter((l) => !/슬라이드|모든 파일|나쁜/.test(l)).map((l) => l.replace(/^\S+ /, "")), note().hidden, note().text.includes("큼이유")]; want[at + " 실패"] = [failed, failed, false, true];
+      }
+      t.doc.querySelectorAll(".fv-back").forEach((e) => e.remove());
+      view = "hold"; await t.preview(link); got.읽는중 = note(); want.읽는중 = { hidden: false, text: t.i18n("fv.loading") };
+      add(`★★이미 연 화면(창·새 탭)의 ⋯ 에는 «미리 보기»·«열기» 가 없다 — 대화 속 링크와 본문 속 다른 링크에는 그대로 · 글로 못 보여 줬으면 다음 길로 «열기»(기본 앱)가 남는다 · 안내 줄은 할 말이 있을 때만(${same ? "같은 컴퓨터" : "다른 기기"})`, JSON.stringify(got) === JSON.stringify(want), { got, want });
+    }
+
     {
       // `file.html` 그대로 — 그 화면이 적은 스크립트를 적힌 순서대로 싣고 인라인을 돌린다. 하나라도 빠지면 새 탭이 빈 화면이다.
       const html = readFileSync(path.join(DASH_JS, "../file.html"), "utf8").replace(/<!--[\s\S]*?-->/g, "");
@@ -580,11 +685,11 @@ export const check: RegressionCheck = {
       page.run([...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)?.[1] ?? "");
       (page.document.querySelector(".fv-more") as MElement).click(); await clock.advance(5);
       const labels = page.document.querySelectorAll(".ctx-menu .cm-label").map((e: MElement) => e.textContent);
-      page.document.querySelectorAll(".ctx-menu .cm-item").find((e: MElement) => e.textContent.includes(i18nForContext("file.menu.preview")))?.click(); await clock.advance(5); // 읽는 중에 그 위로 창을 연다
+      page.run('closeMenu(); void openFileView(null, { path: "/a/둘.md", name: "둘.md", mime: "", bytes: 0, origin: "", opener: null })'); await clock.advance(5); // 읽는 중에 그 위로 창을 연다
       answer.resolve(jsonResponse({ content: "# 큰 제목" })); await clock.advance(5);
       const title = page.run("document.title") as string;
       add("★★`file.html` 을 그대로 실으면 — 주소의 파일을 읽어 서식으로 그리고 제목은 이름 · 서버가 적은 «같은 컴퓨터» 가 메뉴에 닿는다 · 읽는 중에 위에 창을 열어도 그린다",
-        html.includes('<script src="/marked.min.js"></script>') && asked[0] === "/api/file-view?path=" + encodeURIComponent("/a/새 글 (1).md") && title === "새 글 (1).md" && page.document.querySelector(".fv-md h1")?.textContent === "큰 제목" && labels.includes(i18nForContext("file.menu.revealFinder")),
+        html.includes('<script src="/marked.min.js"></script>') && asked[0] === "/api/file-view?path=" + encodeURIComponent("/a/새 글 (1).md") && title === "새 글 (1).md" && page.document.querySelector(".fv-md h1")?.textContent === "큰 제목" && labels.includes(i18nForContext("file.menu.revealFinder")) && !labels.includes(i18nForContext("file.menu.open")),
         { asked, title, labels, errors: clock.errors });
     }
     return out;

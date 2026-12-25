@@ -319,6 +319,7 @@ export class MElement extends MNode {
   getBoundingClientRect(): any { return { ...this.rect, x: this.rect.left, y: this.rect.top }; }
   focus(): void { this.ownerDocument.activeElement = this; }
   blur(): void { if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = null; }
+  select(): void { this.focus(); }
   scrollIntoView(): void {}
   click(): void { this.dispatchEvent(makeEvent("click", { bubbles: true, detail: 1 })); }
   dispatchEvent(ev: any): boolean { return dispatch(this, ev); }

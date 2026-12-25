@@ -5,6 +5,7 @@
       // 누르면 = 열기: 글·PDF·이미지·영상·음악은 새 탭, 문서는 기본 앱(다른 기기면 다운로드), 그 밖은 다운로드(2026-12-24 §14).
       // ★`origin` = 그 파일이 보인 대화. 여러 대화가 섞이거나 대화가 없는 화면(전체 활동·프로젝트)에서 연 것은 비어 있고, 그러면 비서에게 보내는
       //  항목을 내지 않는다 — 지금 열려 있는 엉뚱한 대화로 보내지 않게.
+      // `view` = 그 파일을 이미 연 화면(미리 보기 창·새 탭) 자신의 메뉴일 때만 — `shown`(읽는 중 포함) · `failed`(글로 못 보여 줬다). 창 본문 속 링크엔 없다.
 
       /** 서버가 읽어 주는 크기(`routes-files.ts FILE_VIEW_MAX_BYTES`) — 넘는 것으로 알려진 첨부는 메뉴에 «미리 보기» 가 없다. */
       const FILE_PREVIEW_MAX = 2 * 1024 * 1024;
@@ -135,17 +136,42 @@
         } catch { showToast(i18n("common.copyFailed"), "bad"); }
       });
 
+      /**
+       * 원문 전체를 복사한다(2026-12-25 §14.3) — 미리 보기와 같은 읽기(`/file-view`)라 거절 규칙도 같다. 못 읽으면 이유만 말하고 클립보드는 그대로다.
+       * ★복사를 **누른 순간** 시작하고 글은 약속으로 넘긴다 — 읽고 나서 쓰면 Safari 가 사용자가 누른 것이 아니라며 막는다.
+       *  그렇게 못 하는 곳(비보안 접속·옛 브라우저)은 다 읽은 뒤 `copyTextBySelection` 으로 한 번 더 한다.
+       */
+      registerBuiltinHandler("file.copyContents", async (ctx) => {
+        let refused = "";
+        const text = fetch("/api/file-view?" + fileTargetQuery(ctx.file)).then(async (r) => {
+          const d = await r.json();
+          if (r.ok && typeof d.content === "string") return d.content;
+          refused = d.error || "";
+          throw new Error("file-view " + r.status);
+        });
+        try {
+          await navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then((s) => new Blob([s], { type: "text/plain" })) })]);
+        } catch {
+          let body;
+          try { body = await text; } catch { showToast(refused || i18n("fv.failed"), refused ? "warn" : "bad"); return; }
+          if (!copyTextBySelection(body)) { showToast(i18n("common.copyFailed"), "bad"); return; }
+        }
+        showToast(i18n("file.contents.copied", { name: ctx.file.name }), "good");
+      });
+
       registerMenuItems("file", (ctx) => {
         const f = ctx.file;
         const isCopy = f.rel !== undefined;
         const builtin = (id, label, icon) => ({ id, label, icon, action: { kind: "builtin", handler: "file." + id } });
         const items = [{ id: "title", header: true, label: isCopy ? i18n("file.menu.copyTitle", { name: f.name }) : f.path }];
-        if (filePreviewable(f)) items.push(builtin("preview", i18n("file.menu.preview"), "👁"));
+        if (filePreviewable(f) && !f.view) items.push(builtin("preview", i18n("file.menu.preview"), "👁"));
         if (canLaunch(f)) {
           const where = { darwin: "file.menu.revealFinder", win32: "file.menu.revealExplorer" }[viewerPlace.platform] || "file.menu.revealFolder";
-          items.push(builtin("openApp", i18n("file.menu.open"), "↗"), builtin("reveal", i18n(where), "📂"));
-        } else if (opensInTab(f)) items.push(builtin("openTab", i18n("file.menu.open"), "↗"));
+          if (f.view !== "shown") items.push(builtin("openApp", i18n("file.menu.open"), "↗")); // 글로 못 보여 줬으면 기본 앱이 다음 길이다
+          items.push(builtin("reveal", i18n(where), "📂"));
+        } else if (opensInTab(f) && !f.view) items.push(builtin("openTab", i18n("file.menu.open"), "↗"));
         items.push(builtin("download", i18n("file.menu.download"), "⬇"));
+        if (filePreviewable(f) && f.view !== "failed") items.push(builtin("copyContents", i18n("file.menu.copyContents"), "📄"));
         if (!isCopy) items.push(builtin("copyPath", i18n("file.menu.copyPath"), "📋"));
         // 스킬 항목(외부 기여)은 비서에게 보낸다 — 그 위에 답이 함께 갈 곳을 알린다.
         // ★켜진 채널 이름은 적지 않는다 — 서버가 정하는 값이라 화면이 틀린 목적지를 알릴 수 있다. 상태와 무관하게 참인 말만 한다.

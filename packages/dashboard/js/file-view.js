@@ -147,13 +147,13 @@
       const fillFileTarget = (f, ui) => {
         const gen = fvGen;
         const stale = () => !ui.asPage && gen !== fvGen; // 닫았거나 다른 파일을 열었다(새 탭의 화면은 그 위에 창을 열어도 그대로다)
-        const unavailable = (reason) => { ui.note.textContent = reason; ui.file.hidden = true; };
+        const unavailable = (reason) => { f.view = "failed"; ui.note.textContent = reason; ui.file.hidden = true; };
         const showActions = () => {
           const ctx = fileMenuCtx(f);
           const acts = document.createElement("div");
           acts.className = "fv-actions";
           for (const it of collectMenuItems("file", ctx)) {
-            if (["title", "preview", "openTab"].includes(it.id)) continue; // 이름은 창 머리에 있고, 글로 보기는 방금 안 됐다
+            if (it.id === "title") continue; // 이름은 창 머리에 있다
             const el = document.createElement(it.header ? "div" : "button");
             el.className = it.header ? "fv-actions-note" : "fv-action";
             el.textContent = (it.icon ? it.icon + " " : "") + (it.label || "");
@@ -172,7 +172,6 @@
               if (status === 413 || status === 415) showActions();
               return;
             }
-            const about = i18n(f.rel !== undefined ? "fv.sentCopy" : "fv.currentLink");
             const tooLong = fvIsMarkdown(f) && d.content.length > FV_HL_MAX;
             const draw = (formatted) => {
               ui.file.textContent = "";
@@ -185,7 +184,8 @@
               } else renderFileBody(ui.file, d.content, null, f.name, null);
               ui.raw.textContent = i18n(formatted ? "fv.showRaw" : "fv.showFormatted");
             };
-            ui.note.textContent = about + (tooLong ? " · " + i18n("fv.mdTooLong") : "");
+            ui.note.textContent = [f.rel !== undefined ? i18n("fv.sentCopy") : "", tooLong ? i18n("fv.mdTooLong") : ""].filter(Boolean).join(" · ");
+            ui.note.hidden = ui.note.textContent === ""; // 할 말이 없으면 빈 띠를 남기지 않는다
             let formatted = fvIsMarkdown(f) && !tooLong;
             if (formatted) {
               ui.raw.hidden = false;
@@ -239,6 +239,7 @@
         head.append(title, jump, close);
         const raw = document.createElement("button");
         const more = document.createElement("button");
+        const own = fileTarget ? { ...fileTarget, view: "shown" } : null; // 이 화면이 연 파일 — 메뉴에서 «미리 보기»·«열기» 가 빠진다
         if (fileTarget) {
           title.title = title.textContent;
           raw.type = "button";
@@ -250,7 +251,7 @@
           more.title = i18n("file.menu");
           more.setAttribute("aria-label", i18n("file.menu"));
           more.setAttribute("aria-haspopup", "menu");
-          more.addEventListener("click", () => openMenu("file", fileMenuCtx(fileTarget), { anchor: more, align: "end", returnFocus: more }));
+          more.addEventListener("click", () => openMenu("file", fileMenuCtx(own), { anchor: more, align: "end", returnFocus: more }));
           head.insertBefore(raw, close);
           head.insertBefore(more, close);
         }
@@ -272,7 +273,7 @@
         }
         if (fileTarget) {
           if (!asPage) close.focus();
-          return fillFileTarget(fileTarget, { note, file, raw, asPage });
+          return fillFileTarget(own, { note, file, raw, asPage });
         }
         // 지금 파일을 못 보여 줄 때 — 이유를 말하고 빈 파일 칸은 접는다(조각은 위에 그대로 있다).
         const unavailable = (reason) => {

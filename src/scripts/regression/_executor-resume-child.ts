@@ -34,6 +34,7 @@ interface Hooks {
   before?: (t: Turn) => Promise<ExecutorResult | void>;
   summary?: (p: ExecutorPrompt) => Promise<ExecutorResult>;
   ticket?: boolean;
+  applied?: { model?: string; reasoning?: string };
   stale?: boolean;
   steer?: () => Promise<"sent" | "ended">;
 }
@@ -42,6 +43,7 @@ const SUMMARY = `요약입니다. ${"지금까지의 진행 상황을 정리했�
 const convOf = new WeakMap<ExecutorOpenOptions, string>();
 let made = 0;
 use(EX, mock({
+  applied: () => h.applied,
   open: async (o) => {
     if (o.resume !== undefined) {
       const [conv, n] = o.resume.split(":") as [string, string];
@@ -100,6 +102,18 @@ const count = (texts: string[] | undefined, s: string): number => (texts ?? []).
   check("1 이어진 턴이 도는 중에도 앞 턴의 다리에는 붙을 수 없다", late !== "붙음", late);
   check("1 이어 썼는지와 새로 연 까닭이 본문 없이 로그에 남는다", whyFirst.includes("새 상대 대화로 시작합니다(이을 대화 없음)") && lastWhy().includes("상대 대화를 이어 썼습니다(앞선 2턴)") && !infos.some((l) => /물음|옛/.test(l)), infos);
   check("1 요청은 «/» 로 시작하지 않고, 앞선 상황과 사용자의 말을 가르는 문장이 앞에 있다", b.text.startsWith("〔이어지는 대화입니다.") && b.text.includes("아래에 없는 것은 끝났거나 해제된 것") && b.text.includes("부탁한 것은 그대로 이어집니다"), b.text.slice(0, 300));
+}
+
+{
+  // 상대가 알려 준 강도를 기억해도(프로필 화면용) 다음 턴의 구성은 그대로다 — 새 대화가 되지 않고 `open` 에도 실리지 않는다.
+  const tk = thread();
+  h = { applied: { model: "m1", reasoning: "high" } };
+  const a = await say(tk, "강도-1");
+  const { modelCapsFor } = await import("../../core/llm-runtime/model-catalog.js");
+  const kept = modelCapsFor("ex:m1")?.reasoning;
+  const b = await say(tk, "강도-2");
+  h = {};
+  check("1 기억한 강도는 이어 열기 판정을 바꾸지 않고 요청에도 실리지 않는다", kept === "high" && !a.resumed && b.resumed && a.conv === b.conv && !("reasoning" in b.opts), { kept, conv: [a.conv, b.conv], reasoning: b.opts.reasoning ?? null, why: lastWhy() });
 }
 
 // ── 2. 두 번 실리지 않음 ───────────────────────────────────────────────────────

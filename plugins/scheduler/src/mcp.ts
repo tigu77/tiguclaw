@@ -14,6 +14,7 @@
  * cron 객체 생성·취소는 plugin entry (index.ts) 의 startSchedule/stopSchedule 가 담당.
  * 본 모듈은 *등록·조회·삭제* + 새 schedule 활성 시 cron 등록 trigger 만.
  */
+import { isAbsolute, resolve } from "node:path";
 import { z } from "zod";
 import { listOutboundChannels } from "../../../src/core/channel-outbound.js";
 import { onDemand } from "../../../src/core/llm-runtime/tool-load-policy.js";
@@ -28,6 +29,7 @@ import {
   KEEP_RUNS_MAX,
   addSchedule,
   deleteSchedule,
+  endWait,
   getSchedule,
   isTimer,
   listSchedules,
@@ -36,6 +38,7 @@ import {
 } from "../../../src/store/schedules.js";
 import type { PluginHost } from "../../../src/core/plugins/host.js";
 import { enableBlock, parseScheduleTime, scheduleTiming } from "../../../src/core/schedule-timing.js";
+import { waitPathState } from "../../../src/core/wait-path.js";
 import { moveLimitResumeWith } from "../../../src/core/limit-resume.js";
 
 const okJson = (
@@ -84,6 +87,23 @@ export const TIMER_MIN_MS = 60 * 1000;
 const TIMER_MAX_MS = 365 * 24 * 60 * 60 * 1000;
 /** 이 턴의 사람 대화(서버 판정 — 호스트 턴 좌표). 감시와 같은 기준. */
 type TurnSession = () => string | null;
+
+const waitRefused = (error: string, detail: string, extra: Record<string, unknown> = {}) => okJson({ ok: false, error, detail, ...extra });
+const NOT_THE_CONVERSATION = "사용자와 직접 말하는 대화에서만 쓸 수 있습니다(매니저·전용 세션 제외).";
+
+/** 대기를 걸 수 있나 — 정규화한 경로, 아니면 거절 응답. 거절이면 행을 만들지 않는다. `self` = 이 턴이 직접 도는 사람 대화(매니저 턴이면 null). */
+const checkWaitPath = (input: string, self: string | null): { path: string } | { reply: ReturnType<typeof okJson> } => {
+  if (self === null) return { reply: waitRefused("no_conversation", NOT_THE_CONVERSATION) };
+  const path = resolve(input);
+  // Windows 네트워크 경로 — 없는 서버를 볼 때마다 데몬이 멈춘다.
+  if (!isAbsolute(input) || path.startsWith("\\\\")) return { reply: waitRefused("invalid_wait_path", "이 컴퓨터의 절대 경로를 주세요(네트워크 경로 제외).") };
+  const state = waitPathState(path);
+  if (state === "present") return { reply: waitRefused("already_exists", "이미 있는 경로라 새로 끝난 것인지 알 수 없습니다 — 상태를 직접 확인하거나 prompt_options 로 «다 했어요 / 그만하기»를 주세요.") };
+  if (state === "unknown") return { reply: waitRefused("cannot_check", "이 경로를 볼 수 없습니다(권한 등) — prompt_options 로 «다 했어요 / 그만하기»를 주세요.") };
+  const same = listSchedules({ onlyEnabled: true, triggerType: "once" }).find((r) => r.waitPath === path && r.originThreadKey === self);
+  if (same !== undefined) return { reply: waitRefused("already_waiting", `이 대화가 이미 기다리는 경로입니다(#${same.id}).`, { id: same.id }) };
+  return { path };
+};
 
 const isoOrNull = (ms: number | null): string | null => (ms === null ? null : new Date(ms).toISOString());
 
@@ -137,7 +157,7 @@ const ENDS_AT_DESCRIBE =
   "cron 전용 — 기간이 정해진 반복의 종료(이 시각부터는 실행하지 않음). 날짜만(YYYY-MM-DD)이면 그날 포함(예약 시간대의 다음 날 00:00), " +
   "오프셋 없는 날짜·시각은 예약 timezone 기준, 오프셋 있는 ISO 시각은 그 순간. 끝난 예약은 지워지지 않고 꺼진 채 남는다(ended:true).";
 
-const addScheduleTool = (turnSession: TurnSession) => tool(
+const addScheduleTool = (turnSession: TurnSession, selfSession: TurnSession) => tool(
   "add_schedule",
   "새 schedule·타이머 등록. trigger_type 'cron' (default — cron 표현식 5/6 필드 또는 @daily/@hourly 매크로) · 'reboot' (데몬 부팅 때마다 발화, cron_expr 무시) · " +
     "**'once' = 한 번 울리는 타이머**(«10분 뒤 확인해 줘», «3시에 알려 줘») — `in_minutes`(1 이상) 또는 `run_at`(ISO 시각, 지금부터 1분 이상 뒤). 울리면 지워진다. " +
@@ -151,6 +171,10 @@ const addScheduleTool = (turnSession: TurnSession) => tool(
     cron_expr: z.string().max(120).optional(),
     in_minutes: z.number().int().min(1).max(TIMER_MAX_MS / 60000).optional().describe("once 전용 — 지금부터 몇 분 뒤(1 이상)."),
     run_at: z.string().max(64).optional().describe("once 전용 — 울릴 시각(ISO 8601). 오프셋이 없으면 timezone 기준, 날짜만은 거절. 지금부터 1분 이상 뒤."),
+    wait_path: z.string().min(1).max(1024).optional().describe(
+      "once 전용 — 사용자가 직접 할 일(설치·내려받기 등)을 부탁하고 **끝난 것을 새 파일·폴더가 생기는 것으로 알 수 있을 때** 그 경로(이 컴퓨터의 절대 경로 — 네트워크 드라이브 제외). «끝나면 말해 주세요» 로 멈추지 않아도 된다: 모델 없이 30초마다 존재만 보고, 생기면 이 대화를 한 번 이어 간다. " +
+        "in_minutes/run_at 은 시한 — 그때까지 안 보이면 한 번 안내한다. 끝날 때 마지막에 생기는 경로를 고르고 prompt 엔 이어서 할 일을 적는다. " +
+        "로그인·권한 허용·이미 있는 파일의 갱신처럼 이렇게 알 수 없는 일에는 쓰지 말고 prompt_options 만 쓴다(둘을 같이 쓰지 않는다)."),
     ends_at: z.string().max(64).optional().describe(ENDS_AT_DESCRIBE),
     timezone: z.string().min(1).max(64).optional(),
     prompt: z.string().min(1).max(4096),
@@ -181,6 +205,15 @@ const addScheduleTool = (turnSession: TurnSession) => tool(
     if (badChannel !== null) return badChannel;
     if (args.ends_at !== undefined && triggerType !== "cron") {
       return okJson({ ok: false, error: "ends_at_not_allowed", detail: "ends_at 은 반복 예약(cron)에만 줄 수 있습니다." });
+    }
+
+    let waitPath: string | null = null;
+    if (args.wait_path !== undefined) {
+      if (triggerType !== "once") return waitRefused("wait_path_not_allowed", "wait_path 는 once 에만 줄 수 있습니다(in_minutes/run_at 이 시한).");
+      if (args.report_default === "omit" || args.prompt.startsWith("!say ")) return waitRefused("wait_path_not_allowed", "대기는 이 대화를 이어 가는 실행이라 omit·!say 와 함께 쓸 수 없습니다.");
+      const checked = checkWaitPath(args.wait_path, selfSession());
+      if ("reply" in checked) return checked.reply;
+      waitPath = checked.path;
     }
 
     let nextRunIso: string | null;
@@ -257,6 +290,7 @@ const addScheduleTool = (turnSession: TurnSession) => tool(
       originThreadKey: origin,
       reportDefault: args.report_default,
       endAt,
+      waitPath,
     });
     console.log(`[scheduler:${row.id}] '${row.label}' 등록 — ${triggerType}${runAt !== null ? ` ${new Date(runAt).toISOString()}` : ""} · 처리: ${origin ?? `전용 세션 scheduler:${row.id}`} · 결과 → ${row.destChannel}:${row.destTarget ?? "-"}`);
     // plugin lifecycle 에 추가 알림 — cron/reboot/once 분기는 plugin index.ts 에서.
@@ -274,6 +308,7 @@ const addScheduleTool = (turnSession: TurnSession) => tool(
       runs_in: origin !== null ? "this_conversation" : "own_session",
       ends_at: isoOrNull(row.endAt),
       ended: false,
+      ...(waitPath !== null ? { wait_path: waitPath, note: `기다리는 중입니다(next_run 은 시한). 사용자가 먼저 끝났다고 하거나 그만두라고 하면, 이어 가기 전에 update_schedule(id: ${row.id}, wait_done: true) 로 이 대기를 끝내세요.` } : {}),
     });
   },
 );
@@ -319,6 +354,9 @@ const fullRow = (r: ScheduleRow, timing = scheduleTiming(r, Date.now())) => ({
   runs_in: r.originThreadKey ?? `own_session scheduler:${r.id}`,
   ends_at: isoOrNull(timing.endsAt),
   ended: timing.ended,
+  // 한도로 실패한 회차를 다시 실행할 시각 — 있을 때만 싣는다.
+  ...(r.rerunAt !== null ? { rerun_at: isoOrNull(r.rerunAt) } : {}),
+  ...(r.waitPath !== null ? { wait_path: r.waitPath } : {}),
 });
 
 /** 목록 행 — 원문 대신 길이와 한 줄 미리보기. 원문은 `id` 상세로. */
@@ -391,12 +429,13 @@ const listSchedulesTool = tool(
   },
 );
 
-const updateScheduleTool = (turnSession: TurnSession) => tool(
+const updateScheduleTool = (turnSession: TurnSession, selfSession: TurnSession) => tool(
   "update_schedule",
   "기존 schedule 수정 (부분 패치 — 준 필드만 바뀜). id 로 대상 지정. move_here=true: 이 스케줄을 **이 대화에서 처리**하도록 옮긴다(«스케줄을 이 대화로 옮겨 줘» — 기준은 이 수정을 부른 대화. 옮기면 keep_runs 는 지워진다). once 타이머의 시각·종류는 바꾸지 않는다(지우고 새로 건다). 바꿀 수 있는 것: label, trigger_type ('cron'|'reboot'), cron_expr, timezone, prompt, dest_channel, dest_target, enabled (true=활성/false=비활성 — 더 이상 필요하지 않은 타이머·스케줄은 delete_schedule 로 삭제하세요. 나중에 다시 사용할 예정이라 잠시 멈출 때만 enabled=false 를 사용하세요. 정상 완료된 일회성 타이머는 자동 삭제됩니다. 삭제 승인 규칙은 그대로 따릅니다), keep_runs (이력 정책, null 로 되돌리면 계속 이어감). cron_expr 이 바뀌거나 trigger_type 이 'cron' 인데 기존 cron_expr 이 비어있으면 유효성 검사 후 next_run 을 재계산해 응답. trigger_type='reboot' 로 전환하면 cron_expr 은 무시·초기화(다음 daemon.boot 발화). trigger_type='cron' 으로 전환하는데 저장된 cron_expr 이 없으면 cron_expr 을 반드시 함께 줘야 함. prompt 를 바꿀 때는 add_schedule 과 동일한 고정문구 규칙(`다음 문구로만 짧게 정확히 답하라: '<문구>'`)을 따른다. ends_at (cron 전용 종료, null = 해제 — 끝난 예약은 같은 호출에서 ends_at 을 미래로 바꾸거나 지워야 켤 수 있다. cron→reboot 전환은 ends_at:null 을 함께). 존재하지 않는 id 면 ok:false, error:'not_found'.",
   {
     id: z.number().int().min(1),
     move_here: z.boolean().optional(),
+    wait_done: z.literal(true).optional().describe("이 대화가 건 대기(`wait_path`)를 끝낸다 — 사용자가 먼저 끝났다고 하거나 그만두라고 했을 때, 이어 가기 **전에**. 다른 값과 같이 주지 않는다. already_started 면 이미 시작했거나 끝난 대기다 — 이 대화에 이어 한 기록이 있으면 다시 하지 않는다."),
     label: z.string().min(1).max(120).optional(),
     trigger_type: z.enum(["cron", "reboot"]).optional(),
     cron_expr: z.string().max(120).optional(),
@@ -425,6 +464,17 @@ const updateScheduleTool = (turnSession: TurnSession) => tool(
         detail: `no schedule id=${args.id}`,
       });
     }
+
+    if (args.wait_done === true) {
+      const self = selfSession();
+      if (existing.waitPath === null) return waitRefused("not_a_wait", "대기(wait_path)가 아닙니다 — 예약·타이머를 지우려면 delete_schedule 을 쓰세요.");
+      if (self === null || existing.originThreadKey !== self) return waitRefused("not_this_conversation", `이 대화가 건 대기가 아닙니다. ${NOT_THE_CONVERSATION}`);
+      if (!endWait(args.id, self)) return waitRefused("already_started", "이미 시작했거나 끝난 대기입니다 — 이 대화에 이어 한 기록이 있으면 같은 일을 다시 하지 말고, 없으면 상태를 확인한 뒤 이어 가세요.");
+      lifecycle.onScheduleDeleted?.(args.id);
+      return okJson({ ok: true, id: args.id, wait_done: true });
+    }
+    // 대기는 고치지 않는다 — 지시·보고 방식·대화를 바꿔 «한 번만»·«이 대화에서» 를 피하는 길을 막는다.
+    if (existing.waitPath !== null) return waitRefused("wait_fixed", "대기는 고칠 수 없습니다 — wait_done 으로 끝내고 새로 거세요.");
 
     if ((args.report_default ?? existing.reportDefault) === "omit" && (args.prompt ?? existing.prompt).startsWith("!say ")) {
       return okJson({ ok: false, error: "verbatim_requires_delivery", detail: "!say는 명시 전송 계약이라 omit와 함께 쓸 수 없습니다." });
@@ -623,6 +673,7 @@ const runScheduleTool = tool(
   async (args) => {
     const row = getSchedule(args.id);
     if (row === undefined) return okJson({ ok: false, error: "not_found" });
+    if (row.waitPath !== null) return waitRefused("wait_fixed", "대기는 지금 실행할 수 없습니다 — 경로가 생기거나 시한이 되면 이어 갑니다.");
     // ★꺼진 스케줄은 실행기가 줄에서 «꺼짐» 으로 조용히 건너뛴다 — «시작했다» 고 답하면 거짓이다(재검토 10-20 R2: 실패로 꺼 둔 타이머를 «다시 돌려 줘» 하면 그랬다).
     if (!row.enabled) {
       return okJson({
@@ -666,12 +717,14 @@ const runScheduleTool = tool(
 export const createSchedulerMcpServer = (host?: PluginHost): McpSdkServerConfigWithInstance => {
   // ★호스트의 턴 좌표로 «만든 대화» 를 적는다(감시와 같은 기준 — 모델 인자 아님).
   const turnSession: TurnSession = () => host?.turnSession() ?? null;
+  // 대기는 사용자와 직접 말하는 턴만 — 매니저 턴의 `turnSession()` 은 소유 대화로 바뀌어 나온다(`host.ts`).
+  const selfSession: TurnSession = () => { const s = turnSession(); return s !== null && host?.turn?.threadKey === s ? s : null; };
   return createSdkMcpServer({
     name: "scheduler",
     version: "0.1.0",
     // 드물게 쓰는 «지금 실행» 은 접는다(이름은 목록에 남고 쓸 때 스키마를 연다 — tool-load-policy).
     tools: onDemand(
-      [addScheduleTool(turnSession), listSchedulesTool, updateScheduleTool(turnSession), deleteScheduleTool, runScheduleTool],
+      [addScheduleTool(turnSession, selfSession), listSchedulesTool, updateScheduleTool(turnSession, selfSession), deleteScheduleTool, runScheduleTool],
       ["run_schedule"],
     ),
   });

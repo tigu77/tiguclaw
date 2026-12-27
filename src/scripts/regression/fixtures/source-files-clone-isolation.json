@@ -8,13 +8,53 @@
     "_workspace/hunt/evidence.ts",
     "_workspace/clones-extra/probe.ts",
     "src/clones/product.ts",
-    "src/_workspace/clones/product.ts"
+    "src/_workspace/clones/product.ts",
+    "_workspace/old/sibling.mjs",
+    "_workspace/old/partial/docs/evidence.mjs",
+    "_workspace/old/no-package/tool.mjs",
+    "_workspace/old/broken-package/tool.mjs",
+    "_workspace/old/other-app/src/tool.ts",
+    "_workspace/old/linked-src/tool.mjs",
+    "_workspace/old/linked-scripts/src/tool.mjs",
+    "_workspace/old/run-is-folder/tool.mjs",
+    "packages/whole/tool.mjs"
   ],
   "excluded": [
     "_workspace/clones/mut-test/src/bad.ts",
     "src/node_modules/tool/bad.ts",
     "packages/dist/bad.mts",
-    "_workspace/rt-old/bad.mjs"
+    "_workspace/rt-old/bad.mjs",
+    "_workspace/old/tree/docs/decisions/evidence/browser-e2e/e2e.mjs",
+    "_workspace/old/tree/src/bad.ts"
+  ],
+  "copyRoot": "_workspace/old/tree",
+  "lookalikes": {
+    "_workspace/package.json": "{\"name\":\"tiguclaw\"}",
+    "_workspace/src/scripts/regression/run.ts": "",
+    "_workspace/old/partial/package.json": "{\"name\":\"tiguclaw\"}",
+    "_workspace/old/partial/src/scripts/regression/other.ts": "",
+    "_workspace/old/no-package/src/scripts/regression/run.ts": "",
+    "_workspace/old/broken-package/package.json": "{",
+    "_workspace/old/broken-package/src/scripts/regression/run.ts": "",
+    "_workspace/old/other-app/package.json": "{\"name\":\"other-app\"}",
+    "_workspace/old/other-app/src/scripts/regression/run.ts": "",
+    "_workspace/old/linked-src/package.json": "{\"name\":\"tiguclaw\"}",
+    "packages/whole/package.json": "{\"name\":\"tiguclaw\"}",
+    "packages/whole/src/scripts/regression/run.ts": "",
+    "_workspace/old/linked-scripts/package.json": "{\"name\":\"tiguclaw\"}",
+    "_workspace/old/run-is-folder/package.json": "{\"name\":\"tiguclaw\"}",
+    "_workspace/old/run-is-folder/src/scripts/regression/run.ts/notes.md": "",
+    "_workspace/old/linked-run/package.json": "{\"name\":\"tiguclaw\"}",
+    "_workspace/old/linked-run/src/scripts/regression/other.ts": "",
+    "_workspace/old/linked-package/src/scripts/regression/run.ts": ""
+  },
+  "dirLinks": [
+    "linked-src/src",
+    "linked-scripts/src/scripts"
+  ],
+  "fileLinks": [
+    "linked-run/src/scripts/regression/run.ts",
+    "linked-package/package.json"
   ],
   "badSource": "const p = new URL(\"./x\", import.meta.url).pathname;\nconst shim = path.join(\"node_modules\", \".bin\", \"tsx\");\nspawnSync(shim);\n"
 }

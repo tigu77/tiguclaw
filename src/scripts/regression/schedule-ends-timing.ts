@@ -254,7 +254,7 @@ export const check: RegressionCheck = {
         st.closeStore(); st.initStore();
         const cols2 = st.getDb().prepare("PRAGMA table_info(schedules)").all().map((c) => c.name);
         const t = s.addSchedule({ label: "t", cronExpr: "0 8 * * *", prompt: "p", destChannel: "telegram", endAt: 123 });
-        console.log(JSON.stringify({ hasEnd1: cols1.includes("end_at"), endCols2: cols2.filter((c) => c === "end_at").length, old: old && [old.id, old.label, old.endAt, old.lastStatus, old.lastError, old.lastFiredAt], runs: s.scheduleRunTimes(5, 5), newId: t.id, newEnd: t.endAt }));
+        console.log(JSON.stringify({ hasEnd1: cols1.includes("end_at"), hasRerun1: cols1.includes("rerun_at"), oldRerun: old && old.rerunAt, hasWait1: cols1.includes("wait_path"), oldWait: old && old.waitPath, endCols2: cols2.filter((c) => c === "end_at").length, old: old && [old.id, old.label, old.endAt, old.lastStatus, old.lastError, old.lastFiredAt], runs: s.scheduleRunTimes(5, 5), newId: t.id, newEnd: t.endAt }));
       `;
       const raw = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", code], {
         env: { ...process.env, TIGUCLAW_HOME: mig }, encoding: "utf8", timeout: 60_000,
@@ -267,8 +267,8 @@ export const check: RegressionCheck = {
     }
     out.push(
       assert(
-        "★사례11 옛 제약 DB → 열기(표 재생성) 뒤 `end_at` 이 **첫 열기에** 있다 · 기존 행 끝 없음(null)·id·last_*·발화 기록 보존 · 다시 열기 멱등 · 순번 보존 · 새 행에 끝 저장",
-        migOut.hasEnd1 === true && migOut.endCols2 === 1 && JSON.stringify(migOut.old) === JSON.stringify([5, "옛 연례", null, "error", "옛 실패", 7]) &&
+        "★사례11 옛 제약 DB → 열기(표 재생성) 뒤 `end_at`·`rerun_at`·`wait_path` 가 **첫 열기에** 있다 · 기존 행 끝 없음(null)·id·last_*·발화 기록 보존 · 다시 열기 멱등 · 순번 보존 · 새 행에 끝 저장",
+        migOut.hasEnd1 === true && migOut.hasRerun1 === true && migOut.oldRerun === null && migOut.hasWait1 === true && migOut.oldWait === null && migOut.endCols2 === 1 && JSON.stringify(migOut.old) === JSON.stringify([5, "옛 연례", null, "error", "옛 실패", 7]) &&
           JSON.stringify(migOut.runs) === JSON.stringify([7]) && migOut.newId === 41 && migOut.newEnd === 123,
         migOut,
       ),

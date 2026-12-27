@@ -167,6 +167,8 @@
             .map((s) => (typeof s === "string" ? { spec: s.trim() } : {
               spec: String((s && s.spec) || "").trim(),
               reasoning: s && typeof s.reasoning === "string" ? s.reasoning : undefined,
+              shown: s && typeof s.shownReasoning === "string" ? s.shownReasoning : undefined,
+              from: s && s.shownReasoningFrom,
             }))
             .filter((e) => e.spec !== "");
           if (entries.length === 0) {
@@ -186,18 +188,19 @@
               chip.className = "model-spec";
               chip.textContent = e.spec;
               pool.appendChild(chip);
-              // ★강도를 **덮은 것만** 칩 옆에 붙인다 (principle-check 가 조건으로 건 가시성).
-              //  층이 셋(풀 원소 > models.reasoning > 카탈로그)이라 어디서 온 값인지 안 보이면,
-              //  전역을 바꿔도 안 먹는 이유를 알 수 없다. 안 덮었으면 아무것도 안 그린다 —
-              //  카탈로그 기본을 여기서 지어내면 그게 거짓 정보다(우리는 그 값을 모른다).
-              if (e.reasoning !== undefined && e.reasoning !== "") {
-                const r = document.createElement("span");
-                r.className = "model-spec-reasoning";
-                r.textContent = i18n("models.effort.badge", { v: e.reasoning });
-                r.title =
-                  i18n("models.effort.hint");
-                pool.appendChild(r);
-              }
+              // ★강도는 **항상** 붙인다 (2026-12-27). 이 프로파일이 정한 값 → 서버가 정해 준 값(설정 → 최근 실행 → 모델 목록) →
+              //  둘 다 없으면 «강도 기본». 순서는 서버 한 곳(`shownReasoning`)이 정하고, 어디서 온 값인지는 툴팁이 말한다
+              //  (안 보이면 전역을 바꿔도 안 먹는 이유를 알 수 없다).
+              const own = e.reasoning !== undefined && e.reasoning !== "";
+              const effort = own ? e.reasoning : e.shown;
+              const r = document.createElement("span");
+              r.className = "model-spec-reasoning";
+              r.textContent = effort ? i18n("models.effort.badge", { v: effort }) : i18n("models.effort.default");
+              r.title = own ? i18n("models.effort.hint")
+                : !effort ? i18n("tok.effort.default")
+                  : e.from === "settings" ? i18n("models.effort.fromSettings")
+                    : e.from === "run" ? i18n("models.effort.fromRun") : i18n("models.effort.fromCatalog");
+              pool.appendChild(r);
             });
           }
           card.appendChild(pool);

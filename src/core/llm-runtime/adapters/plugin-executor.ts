@@ -53,7 +53,7 @@ import {
   type ExecutorUsage,
 } from "../executor-registry.js";
 import { createIdleTimer, IDLE_TIMEOUT_CONFIG, idleConfigExempt } from "../idle-timeout.js";
-import { resolveReasoningEffort } from "../model-catalog.js";
+import { rememberObservedReasoning, resolveReasoningEffort, resolveReasoningOrigin } from "../model-catalog.js";
 import { failureNoticeOf, withFailureNotice, withReceivedUsage } from "../partial-failure.js";
 import { resolveProviderConn } from "../provider-registry.js";
 import {
@@ -488,7 +488,9 @@ export const runPluginExecutor = async (adapter: ExecutorId, input: RegionASdkIn
   const { promptBytes, systemBytes } = executor.limits;
   const currentBytes = currentRequestBytes(current);
   if (currentBytes > promptBytes || utf8Bytes(system) > systemBytes) throw new Error(translate("srv.executor.tooLong", { name: provider }));
-  publishTurnMeta({ threadKey: input.threadKey, internal: input.internal, adapter, model, reasoning });
+  publishTurnMeta({ threadKey: input.threadKey, internal: input.internal, adapter, model, reasoning: reasoning ?? REASONING_NOT_SENT });
+  // 사용자가 정한 턴의 값은 모델의 기본이 아니다 — 기억하지 않는다.
+  const effortChosen = input.reasoning !== undefined || resolveReasoningOrigin(provider, model, input.cwd) === "설정";
 
   // ── 긴 대화 기억 — 기존 드라이버에 요약 호출 하나만 준다 ──────────────────────────
   const openBase = { model, ...(reasoning !== undefined ? { reasoning } : {}), cwd, trustedCwd };
@@ -583,13 +585,15 @@ export const runPluginExecutor = async (adapter: ExecutorId, input: RegionASdkIn
   let opened: ExecutorSession | undefined;
   /**
    * 이 턴의 모델·강도. 모델은 상대가 «답했다» 고 알린 값 → 세션에 걸린 값(설정 확인값) → 모름이고, 요청한 모델로는 채우지 않는다.
-   * 강도는 세션에 걸린 값 → 우리가 보낸 값 → «안 보냈다»(상대의 기본값, 값은 모름). 확인해 주던 값이 사라졌으면(강도 없는 모델로 바뀜) 모름이다.
+   * 강도는 세션에 걸린 값 → 우리가 보낸 값 → 모름(«기본» 표식). 확인해 주던 값이 사라졌거나(강도 없는 모델로 바뀜) 세션에 걸린 모델과
+   * 답한 모델이 다르면 모름이다 — 남의 강도를 붙이지 않는다.
    */
   let effortKnown = false;
   const ranOnNow = (answered?: string): { model?: string; reasoning?: string } => {
     const a = appliedOf(opened);
     effortKnown ||= a.reasoning !== undefined;
-    return { model: answered || a.model, reasoning: a.reasoning ?? (effortKnown ? undefined : reasoning ?? REASONING_NOT_SENT) };
+    const mine = !answered || a.model === undefined || answered === a.model;
+    return { model: answered || a.model, reasoning: (mine ? a.reasoning ?? (effortKnown ? undefined : reasoning) : undefined) ?? REASONING_NOT_SENT };
   };
   let ranOn: ReturnType<typeof ranOnNow> | undefined;
   /** 여는 동안은 요청값을 알렸다 — 상대가 확인해 준 값으로 바로잡고, 끝날 때 달라져 있으면 한 번 더 알린다(잡 카드는 이 알림만 본다). */
@@ -598,6 +602,9 @@ export const runPluginExecutor = async (adapter: ExecutorId, input: RegionASdkIn
     if (ranOn === undefined || next.model !== ranOn.model || next.reasoning !== ranOn.reasoning) {
       publishTurnMeta({ threadKey: input.threadKey, internal: input.internal, adapter, model: next.model ?? model, reasoning: next.reasoning });
     }
+    // 요청한 모델의 실제 강도로 기억 — 연 직후 처음 확인한 값만. 도중에 상대가 바꾼 뒤의 값은 이 모델의 기본이 아니다.
+    const applied = appliedOf(opened).reasoning;
+    if (ranOn === undefined && !effortChosen && applied !== undefined) rememberObservedReasoning(provider, model, applied);
     ranOn = next;
   };
   const rec = createTurnRecorder(input, adapter, cwd, () => idle.beat(), () => appliedOf(opened).model);

@@ -91,11 +91,13 @@ export const claudeFlagSettings = (
 export type TriggerRun =
   /**
    * 스케줄·타이머 실행. `once` = 한 번 울리는 타이머(울리면 지워진다) · `lateFrom` = 데몬이 꺼져 있어 **늦게** 실행(원래 시각 ms) ·
-   *  `inOrigin` = 만든 대화 안에서 도는 실행(2026-10-20).
+   *  `inOrigin` = 만든 대화 안에서 도는 실행(2026-10-20) · `wait` = 사용자가 할 일의 대기(`wait_path`)가 이어가는 실행(2026-12-26).
    */
-  | { kind: "schedule"; id: number; once?: true; lateFrom?: number; inOrigin?: true }
+  | { kind: "schedule"; id: number; once?: true; lateFrom?: number; inOrigin?: true; wait?: true }
   /** `inOrigin` = 감시를 **만든 대화 안**에서 도는 실행(2026-10-20) — 그 대화의 앞선 기록이 그대로 있다. 없으면 감시 전용 세션. */
-  | { kind: "watch"; id: number; event: string; path: string; inOrigin?: true };
+  | { kind: "watch"; id: number; event: string; path: string; inOrigin?: true }
+  /** 사용자가 다른 대화(`from` = 그 이름)에서 보낸 메시지를 받은 대화가 처리하는 턴(2026-12-26). */
+  | { kind: "session"; id: number; from: string; inOrigin?: true };
 
 export interface RegionASdkInput {
   text: string;
@@ -147,6 +149,11 @@ export interface RegionASdkInput {
    *  선택을 읽지 않는 실행) 그 도구는 대화 선택을 무변경 거절한다. 요청 payload 에 실리지 않는다.
    */
   modelSelection?: { channel: ChannelName; sessionId: string };
+  /**
+   * **이 턴이 시작할 때의 모델 선택이 지금도 그대로인가** (2026-12-26). `modelSelection` 과 같은 때 라우터가 싣고, 라우터 없이 기본 풀을 쓰는 턴은 공통 경로(`runRegionA`)가 싣는다. 턴이 끝난 뒤 늦게 도는
+   *  이력 정리가 «그사이 모델을 바꿨나» 를 묻는다(`compactHistoryAfterTurn`). 없으면 비교하지 않는다(호출자가 풀을 정해 준 파생 스레드).
+   */
+  modelUnchanged?: () => boolean;
   /**
    * 신규(additive, 2026-07-15) — **배달 좌표(delivery address)** (채널/세션 분리 §D3).
    * telegram=chatId, http=threadKey 등 이 인입의 outbound 목적지. 세션 id 를 파싱해
@@ -401,9 +408,8 @@ export interface RegionASdkOutput {
   /** 사용 모델 — saveSession 저장용. */
   model?: string | null;
   /**
-   * **이 턴에 실제로 보낸 추론 강도** (2026-09-29). 어댑터가 요청에 실은 값 그대로. 안 보냈다는 것을 아는 어댑터는
-   *  `REASONING_NOT_SENT`("default")를 싣는다(Claude — 화면이 «강도 기본» 으로 읽는다). 없으면 «모름» 이다(거짓값 금지).
-   *  외부 실행기는 상대가 확인해 준 적용값이 먼저다 — 안 보냈어도 상대가 지금 값을 알려 주면 그 값(`ExecutorSession.applied`).
+   * **이 턴의 추론 강도** (2026-09-29). 상대가 알려 준 실제 값(Claude 훅 `effort` · `ExecutorSession.applied`)이 먼저고, 없으면
+   *  요청에 실은 값이다. 둘 다 없으면 `REASONING_NOT_SENT`("default" — 화면이 «강도 기본» 으로 읽는다).
    * ★화면·기록이 설정을 다시 읽어 계산하지 않는다 — 턴 도중 설정이 바뀌거나 어댑터마다 해석이 다르면 갈린다.
    */
   reasoning?: string;

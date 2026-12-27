@@ -623,7 +623,7 @@ export const withTurnTotals = (
 };
 
 import { assertLiveModelAllowed } from "../regression-model-guard.js";
-import { publishTurnMeta } from "../turn-meta.js";
+import { publishTurnMeta, REASONING_NOT_SENT } from "../turn-meta.js";
 
 export const runOpenAiCodex = async (
   input: RegionASdkInput,
@@ -782,8 +782,8 @@ export const runOpenAiCodex = async (
    *  추측값을 씌우지 않는 종전 규칙 그대로다.
    */
   const turnReasoning = input.reasoning ?? resolveReasoningEffort("codex", model, input.cwd);
-  // 턴 시작에 «이 모델 · 이 강도» — 보낼 변수 그대로(`turn-meta.ts`).
-  publishTurnMeta({ threadKey: input.threadKey, internal: input.internal, adapter: "codex", model, reasoning: turnReasoning });
+  // 턴 시작에 «이 모델 · 이 강도» — 보낼 변수 그대로, 안 보내면 «기본» 표식(`turn-meta.ts`).
+  publishTurnMeta({ threadKey: input.threadKey, internal: input.internal, adapter: "codex", model, reasoning: turnReasoning ?? REASONING_NOT_SENT });
 
   // V5.3 — MCP memory server (claude 어댑터와 동일 instance) in-memory bridge 회수.
   // V5.5 — file-ops MCP server (codex 어댑터 전용 — claude 는 SDK builtin Read/Glob/Grep)
@@ -812,7 +812,7 @@ export const runOpenAiCodex = async (
   const todoBridge = await adaptClaudeMcpServer(createTodoMcpServer(input.threadKey), "todo");
   // 세션 이름 도구(2026-08-07) — claude/openai 와 동일 의미 등록(#2).
   const sessionToolsBridge = await adaptClaudeMcpServer(
-    createSessionToolsMcpServer(input.threadKey),
+    createSessionToolsMcpServer(input.threadKey, input.userWaiting !== undefined),
     "session-tools",
   );
   // 확정 지침 쓰기(2026-10-13) — confirm_feedback. 등록은 아래에서 표를 거친다(메인만).
@@ -3596,7 +3596,7 @@ export const runOpenAiCodex = async (
           ? `codex-${finalResponseId}`
           : `codex-${randomBytes(16).toString("hex")}`,
       model,
-      ...(turnReasoning !== undefined ? { reasoning: turnReasoning } : {}),
+      reasoning: turnReasoning ?? REASONING_NOT_SENT,
       replyToTrigger,
       usage: (logCacheCollapses(), withTurnTotals(finalUsage, turnTotals(), requestUsageEntries, attemptedRequests)),
       timing: summarizeTurnTiming(turnSpans, turnBounds()),
@@ -3683,7 +3683,7 @@ export const runOpenAiCodex = async (
         ? `codex-${finalResponseId}`
         : `codex-${randomBytes(16).toString("hex")}`,
     model,
-    ...(turnReasoning !== undefined ? { reasoning: turnReasoning } : {}),
+    reasoning: turnReasoning ?? REASONING_NOT_SENT,
     replyToTrigger,
     // 생략 증명(notify-owner-report-contract §3-3) — 보고 기본 생략 턴 · 표시 없음 · **모델이 낸 최종 글로** 끝남
     //  (오류 삼킴 안내·빈 글 대체 문구·도구 한도 강제 마무리는 호스트가 끝낸 것이라 평소대로 전달).

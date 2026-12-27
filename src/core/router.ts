@@ -19,7 +19,7 @@ import { resolveSessionId } from "./threadkey.js";
 import { isUserTurnMessage } from "./steering.js";
 import { runClaude } from "./claude.js";
 import { resolveModelChain } from "./llm-runtime/index.js";
-import { resolveSessionModelSelection } from "./session-model-selection.js";
+import { resolveSessionModelSelection, watchSessionModel } from "./session-model-selection.js";
 
 /**
  * 이 턴이 세션의 «마지막 인입 채널·주소»(`setSessionChannelMeta`)를 정하나 — **사람 인입**만(출처 표식이 없거나 `inbound`).
@@ -170,7 +170,7 @@ export const route = async (
       ...(normalize ? { sessionChannel } : {}),
       // 이 턴의 모델 선택을 읽은 좌표(위 `resolveSessionModelSelection` 과 같은 키) — 정규화된 사람의 대화일 때만(2026-12-03, `model_profile`).
       //  엔드포인트(일회 nonce 좌표)·정규화 안 된 턴은 싣지 않는다 — 거기 쓴 선택은 다음 턴·대시보드가 읽지 않는다.
-      ...(normalize && isHumanSessionKey(sessionId) ? { modelSelection: { channel: sessionChannel, sessionId } } : {}),
+      ...(normalize && isHumanSessionKey(sessionId) ? { modelSelection: { channel: sessionChannel, sessionId }, modelUnchanged: watchSessionModel(sessionChannel, sessionId) } : {}),
       // 배달 좌표 캡처 — notifyDestFromCoords 가 세션 id 파싱 대신 우선 사용(§D3).
       ...(channelAddress !== undefined ? { channelAddress } : {}),
       attachments: msg.attachments,

@@ -1093,8 +1093,11 @@ lr.__setLimitClaimRetryMsForTest(60_000);
   const errB = errors.length;
   plans.push({ kind: "fn", run: async (m) => { await failJob("K3B사이", s, relA); await m.reply("이어서 처리했습니다"); } });
   const started = (await callTool(s, "run_schedule", { id })).ok === true;
-  await until(() => turns.length > start, 3000);
-  await sleep(300);
+  // 턴 시작과 정산 완료는 다르다. 정답(wakeAt 등)을 기다리지 않고 해당 실행이 끝난 뒤 판정한다.
+  const { inFlightIds } = await loadPluginModule<{ inFlightIds: () => number[] }>("../../../plugins/scheduler/src/runner.ts");
+  if (!await until(() => turns.slice(start).some((t) => t.id === id) && !inFlightIds().includes(id))) {
+    throw new Error(`K3b 정산 대기 초과: id=${id}, started=${started}, turns=${turns.length - start}, inFlight=${inFlightIds().includes(id)}`);
+  }
   const r = getSchedule(id);
   const st = getLimitResume(s);
   const held = {

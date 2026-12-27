@@ -35,6 +35,8 @@ import {
 
 /** 여유 — 해제 시각 출처 중 가장 거친 문구(«resets 2:20am»)가 분 단위로 잘려 최대 59초 이르다(설계 §3.3, 사용자 결정: 상수 2분). */
 export const RESUME_MARGIN_MS = 2 * 60_000;
+/** 한도로 멈춘 것을 다시 깨울 시각 — 대화 이어가기와 전용 세션 스케줄의 다시 실행(`schedule-rerun.ts`)이 같이 쓴다. */
+export const limitWakeAt = (resumeAtMs: number, now: number): number => Math.max(now, resumeAtMs) + RESUME_MARGIN_MS;
 /** 깨우는 글의 경계 — 매 턴이 아니라 깨울 때 한 번 실린다(핫경로 바운드). 저장은 넉넉히, 글엔 최근 것부터. */
 const ITEMS_STORED_MAX = 50;
 const ITEMS_SHOWN_MAX = 10;
@@ -323,7 +325,7 @@ export const noteLimitStop = (input: LimitStopInput): ResumeNote | undefined => 
   if (session === "" || !isHumanSessionKey(session) || !isConversationLive(session)) return undefined;
   if (!schedulerLive()) return undefined;
   const now = input.now ?? Date.now();
-  const thisReady = Math.max(now, input.resumeAtMs) + RESUME_MARGIN_MS;
+  const thisReady = limitWakeAt(input.resumeAtMs, now);
   const runId = input.triggerRun?.kind === "schedule" ? input.triggerRun.id : undefined;
   const r = atomically((): { note: ResumeNote; toggle?: { id: number; action: "enable" | "delete" } } => {
     // ★재개 턴 자신의 실패면 **그 턴이 맡은 상태**(타이머 행으로 찾는다 — 넘겨받기와 같은 열쇠). 도는 사이 `move_here` 로 행이 옮겨졌으면 상태도 옮겨 간 대화에 있다

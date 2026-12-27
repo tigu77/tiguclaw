@@ -227,12 +227,30 @@
         head.appendChild(tsEl); head.appendChild(tyEl);
         const body = document.createElement("div");
         body.className = "chat-message";
-        body.textContent = textOf(data || {});
+        const content = textOf(data || {});
+        if (typeof content === "string") body.textContent = content; else body.appendChild(content);
         div.appendChild(head); div.appendChild(body);
         return div;
       };
       registerChatKindBuilder("thread.forked", forkDivider((d) => i18n("chat.forkedFrom", { name: String(d.parentName || "") })));
       registerChatKindBuilder("thread.carried", forkDivider((d) => i18n("chat.carriedTo", { name: String(d.parentName || "") })));
+      // 다른 대화와 주고받은 메시지 — 머리를 누르면 상대 대화로 간다. 이름은 지금 이름, 모르면 보낼 때의 이름.
+      registerChatKindBuilder("session.message", forkDivider((d) => {
+        const peerKey = String(d.peerKey || "");
+        const name = sessionDisplayNames.get(peerKey) || String(d.peerName || "");
+        const box = document.createElement("div");
+        const link = document.createElement("button");
+        link.type = "button";
+        link.className = "session-message-link";
+        link.textContent = i18n(d.direction === "sent" ? "chat.sessionMessage.sent" : "chat.sessionMessage.received", { name });
+        link.title = i18n("chat.sessionMessage.open");
+        link.addEventListener("click", () => window.openSessionByKey(peerKey, { label: name }));
+        const text = document.createElement("div");
+        text.className = "session-message-text";
+        text.textContent = String(d.text || "");
+        box.appendChild(link); box.appendChild(text);
+        return box;
+      }));
       registerMenuItems("session", (ctx) => {
         const items = [
           { id: "rename", label: i18n("tab.rename"), icon: "✏️", action: { kind: "builtin", handler: "session.rename" } },

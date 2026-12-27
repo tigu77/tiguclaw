@@ -158,8 +158,9 @@ set shows as a badge on the dashboard's **Models** screen.
 > ⚠️ More effort means **more output, more cost, more latency.** (Measured: pinning one model
 > to its designed `low` cut output by 37%.) Raise it for the job that needs it, then put it back.
 
-`/models` shows the effort **actually being sent** right now, and where the value came from —
-the profile, your settings, or the model's own default. Check there when a global change
+`/models` shows each model's reasoning effort and where the value came from: the profile, your
+settings, a recent run, or the model's own default. If there's no confirmed value, it shows
+"effort default". Check there when a global change
 doesn't seem to take.
 
 ### Running faster

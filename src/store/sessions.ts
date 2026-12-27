@@ -674,6 +674,14 @@ export const initStore = (): void => {
   if (!(handle.prepare(`PRAGMA table_info(schedules)`).all() as Array<{ name: string }>).some((c) => c.name === "end_at")) {
     handle.exec(`ALTER TABLE schedules ADD COLUMN end_at INTEGER`);
   }
+  // ─── schedules.rerun_at (2026-12-26) — 한도로 실패한 전용 세션 회차를 다시 실행할 시각(ms). NULL = 없음. 표 재생성 **뒤**(위 end_at 과 같은 이유).
+  if (!(handle.prepare(`PRAGMA table_info(schedules)`).all() as Array<{ name: string }>).some((c) => c.name === "rerun_at")) {
+    handle.exec(`ALTER TABLE schedules ADD COLUMN rerun_at INTEGER`);
+  }
+  // ─── schedules.wait_path (2026-12-26) — 한 번 타이머가 기다리는 경로. NULL = 보통 타이머·예약(기존 행 전부). 표 재생성 **뒤**(위와 같은 이유).
+  if (!(handle.prepare(`PRAGMA table_info(schedules)`).all() as Array<{ name: string }>).some((c) => c.name === "wait_path")) {
+    handle.exec(`ALTER TABLE schedules ADD COLUMN wait_path TEXT`);
+  }
 
   // ─── watches.keep_runs + watch_runs (2026-10-19) — 감시 이력 정책 ───────────────
   //  스케줄 `keep_runs`·`schedule_runs` 와 같은 뜻·같은 판정(`applyRunHistory`·`trigger-runs.ts`). NULL = 계속(기본 — 기존 감시 동작 불변).
@@ -1138,6 +1146,19 @@ export const initStore = (): void => {
   if (!(handle.prepare(`PRAGMA table_info(limit_resumes)`).all() as Array<{ name: string }>).some((c) => c.name === "turn_run_at")) {
     handle.exec(`ALTER TABLE limit_resumes ADD COLUMN turn_run_at INTEGER`);
   }
+
+  // ─── 세션 간 메시지 (2026-12-26, 설계 2026-12-26-session-message-design §3.2) ─────────────
+  // 전달한 글과 «받은 대화가 시작했나» — 재시작 때 `waiting` 만 다시 줄에 넣는다. 화면 기록은 `chat_log` 의 `session.message` 행이 맡는다.
+  handle.exec(`
+    CREATE TABLE IF NOT EXISTS session_messages (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      from_key   TEXT NOT NULL,
+      to_key     TEXT NOT NULL,
+      body       TEXT NOT NULL,
+      state      TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+  `);
 
   // ─── 백그라운드 셸 프로세스 영속 (reap 전용 메타 — 2026-07-17) ──────────────────
   // ADR `docs/decisions/2026-07-17-background-shell-observability.md` §4. 런타임

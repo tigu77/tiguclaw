@@ -35,6 +35,8 @@ export interface TriggerInSessionInput {
    *  넣을 때 한 번(줄에 세울 값), 차례가 왔을 때 한 번(실제로 쓸 값) 불린다.
    */
   atTurn: () => string | TriggerTurnSpec;
+  /** 차례의 확인이 모두 끝나고 이 턴이 **돌기 직전** 한 번(건너뛰면 안 불린다). 던지면 턴은 돌지 않고 그 오류로 끝난다. */
+  onStart?: () => void;
 }
 
 /** 이 실행이 지금 쓸 것 — 지시와 결과 목적지. */
@@ -104,6 +106,7 @@ export const runTriggerInSession = async (i: TriggerInSessionInput): Promise<Tri
         msg.text = textOf(now);
         if (now.reportDefault === "omit") msg.reportDefault = "omit"; else delete msg.reportDefault;
         bindDest(now.dest);
+        i.onStart?.();
       }
       return skipped === undefined ? null : `${i.marker}: ${skipped}`;
     },

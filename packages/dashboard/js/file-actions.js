@@ -91,7 +91,7 @@
       const opensInTab = (f) => ["text", "media"].includes(fileKindOf(f));
 
       /**
-       * 새 탭 — 글은 `/file.html`(서식·글자로만 그린다), PDF·이미지·영상·음악은 브라우저가 바로.
+       * 새 탭 — 글은 `/file.html`(서식·글자, HTML 은 스크립트 없는 웹페이지), PDF·이미지·영상·음악은 브라우저가 바로.
        * ★누른 순간 **기다림 없이** 연다 — 물어본 뒤에 열면 브라우저가 팝업으로 막는다. 없는 파일 같은 거절은 열린 탭이 말한다.
        * ★`noopener` 를 넘기지 않는다 — 넘기면 언제나 null 이라 막힌 것을 알 수 없다. 대신 열린 뒤에 끊는다.
        */
@@ -123,7 +123,8 @@
       registerBuiltinHandler("file.openTab", (ctx) => { openInTab(ctx.file); });
       registerBuiltinHandler("file.openApp", async (ctx) => {
         const why = await launchFile(ctx.file, false);
-        showToast(why || i18n("file.open.launched", { name: ctx.file.name }), why ? "warn" : "good");
+        const refused = why && ctx.file.view === "shown" ? i18n("file.open.tryDownload", { reason: why }) : why; // 이미 보고 있는 화면의 단추 — 다음 길도 말한다
+        showToast(refused || i18n("file.open.launched", { name: ctx.file.name }), why ? "warn" : "good");
       });
       registerBuiltinHandler("file.reveal", async (ctx) => {
         const why = await launchFile(ctx.file, true);

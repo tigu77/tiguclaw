@@ -49,6 +49,7 @@ import {
   type Options,
   type SDKMessage,
   type SDKUserMessage,
+  type BaseHookInput,
   type HookCallbackMatcher,
   type PreToolUseHookInput,
   type PostToolUseHookInput,
@@ -157,7 +158,7 @@ import {
   withSdkSubagentsBlocked,
 } from "../subagent-tools.js";
 import { JOB_OWNING_TOOL_CALL_TIMEOUT_MS, asFiniteTimeoutMs } from "../../worker-jobs.js";
-import { resolveReasoningEffort } from "../model-catalog.js";
+import { rememberObservedReasoning, resolveReasoningEffort, resolveReasoningOrigin } from "../model-catalog.js";
 import { applyToolLoadPolicy } from "../tool-load-policy.js";
 import { createTodoMcpServer, SDK_TODO_TOOL_NAMES } from "../capabilities/todo-mcp.js";
 import { SDK_SKILL_TOOL_NAMES } from "../capabilities/skill-registry.js";
@@ -677,9 +678,19 @@ export const runClaude = async (
   // 이 턴에 보낼 추론 강도 — 옵션(아래 `effort`)과 출력(`reasoning` — 화면·기록 표시)이 **같은 값**을 쓴다.
   //  순서: 풀 원소(input.reasoning) > models.reasoning(전역) > 카탈로그 기본(세 어댑터 같은 순서).
   const claudeEffort = input.reasoning ?? resolveReasoningEffort(input.provider ?? "anthropic", input.model ?? "", cwd);
-  // 턴 시작에 «이 모델 · 이 강도» — 보낼 변수 그대로(`turn-meta.ts`). 없으면 실행기가 모델 기본을 보낸다.
-  // 화면·기록에 싣는 값 — 안 보냈으면 «실행기 기본» 을 **명시**한다(없는 것은 «모름» 이라 화면이 아무것도 안 붙인다).
-  const shownEffort = claudeEffort ?? REASONING_NOT_SENT;
+  // 화면·기록에 싣는 값 — 요청에는 싣지 않는다. 보낸 값(안 보냈으면 «기본» 표식)으로 시작해, 이번 실행이 실제 강도를 알려 주면 그 값.
+  let shownEffort = claudeEffort ?? REASONING_NOT_SENT;
+  // 사용자가 정한 턴의 값은 모델의 기본이 아니다 — 기억하지 않는다.
+  const effortChosen = input.reasoning !== undefined || resolveReasoningOrigin(input.provider ?? "anthropic", input.model ?? "", cwd) === "설정";
+  /** 훅이 싣는 이번 턴의 실제 강도(`BaseHookInput.effort` — 모델에 맞춰 낮춘 뒤 값, 받지 않는 모델이면 없음)로 바로잡는다. 서브에이전트 것은 이 턴의 값이 아니다. */
+  const noteActualEffort = (hook: Pick<BaseHookInput, "effort" | "agent_id">): void => {
+    const level = hook.effort?.level;
+    if (hook.agent_id !== undefined || typeof level !== "string" || level.trim() === "") return;
+    if (!effortChosen) rememberObservedReasoning(input.provider ?? "anthropic", input.model ?? "", level);
+    if (level.trim() === shownEffort) return;
+    shownEffort = level.trim();
+    publishTurnMeta({ threadKey: input.threadKey, internal: input.internal, adapter: "claude", model: lastModel ?? input.model, reasoning: shownEffort });
+  };
   // 자동 압축 창(토큰) — `models.limits.<provider:model>.autoCompactWindow` 에 적은 값, 안 적은 Anthropic 1M 모델은
   //  공통값 `models.autoCompactWindow`(배포 기본 데이터 400,000 — `resolveClaudeAutoCompactWindow`). 없으면 넘기지 않는다 = SDK 기본 압축(끄는 것이 아니다).
   //  키는 풀 표기 그대로(정규화 없음). 매 턴 읽는다 — 새 세션·resume·resume 실패 뒤 새 세션 모두 이 턴의 `options` 를 쓴다. 설계 §4·§7.
@@ -794,7 +805,7 @@ export const runClaude = async (
         //  크기가 아니라 권한 문제다. 판정은 `REACH` 한 곳에서만 한다(어댑터에 조건식을
         //  다시 쓰면 그게 24곳이 된 경위다).
         ...(reaches("session-tools", turnKindOf(input))
-          ? { "session-tools": createSessionToolsMcpServer(input.threadKey) }
+          ? { "session-tools": createSessionToolsMcpServer(input.threadKey, input.userWaiting !== undefined) }
           : {}),
         // 확정 지침 쓰기(2026-10-13) — confirm_feedback. 사용자 앞에서만 올라가므로 메인만(표가 정한다).
         ...(reaches("directives", turnKindOf(input)) ? { directives: createDirectivesMcpServer() } : {}),
@@ -1136,6 +1147,7 @@ export const runClaude = async (
         hooks: [
           async (rawInput) => {
             const hookInput = rawInput as PreToolUseHookInput;
+            noteActualEffort(hookInput);
             // 결함 B 수정(2026-07-24) — formatToolBlock 에도 정규화값 재사용(아래
             // runPreToolUseHooks 와 동일 값). RAW `mcp__file_ops__Read` 를 그대로
             // 넘기면 codex/openai(`⛔ Tool \`Read\` blocked...`)와 바이트 불일치 →
@@ -1209,6 +1221,17 @@ export const runClaude = async (
               channel: input.channel,
               threadKey: input.threadKey,
             });
+            return {};
+          },
+        ],
+      },
+    ] satisfies HookCallbackMatcher[],
+    // 도구를 안 쓴 답도 실제 강도를 알게 — 관찰만(빈 객체 = 종료를 막지 않는다).
+    Stop: [
+      {
+        hooks: [
+          async (hookInput) => {
+            noteActualEffort(hookInput);
             return {};
           },
         ],

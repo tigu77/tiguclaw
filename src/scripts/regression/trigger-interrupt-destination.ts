@@ -25,7 +25,7 @@ export const check: RegressionCheck = {
       for (const mode of ["interrupt", "interrupt-null", "undelivered", "complete", "error"]) {
         const key = `${kind}:${++id}`;
         const dest = { channel: mode === "interrupt-null" ? "http-bridge" : "telegram", target: mode === "interrupt-null" ? null : `fixture-${id}` };
-        const row = { id, label: "fixture", enabled: true, triggerType: "cron", cronExpr: "* * * * *", timezone: "UTC", prompt: "fixture {path}", path: "/fixture", recursive: false, debounceMs: 1, eventFilter: "all", pattern: null, destChannel: dest.channel, destTarget: dest.target, originThreadKey: null };
+        const row = { id, label: "fixture", enabled: true, triggerType: "cron", cronExpr: "* * * * *", timezone: "UTC", prompt: "fixture {path}", path: "/fixture", recursive: false, debounceMs: 1, eventFilter: "all", pattern: null, destChannel: dest.channel, destTarget: dest.target, originThreadKey: null, waitPath: null };
         const cache = new Map<string, any>();
         let fire: (() => void) | undefined;
         let modelInput: any;
@@ -82,6 +82,12 @@ export const check: RegressionCheck = {
             if (name === "./dispatcher.js") return { dispatch: async (value: any) => { dispatches.push(value); } };
             if (name === "./mcp.js") return { setSchedulerLifecycleHooks: () => {}, setFileWatchLifecycleHooks: () => {} };
             if (name === "./runner.js" || name === "./watcher.js") return load(path.resolve(path.dirname(filename), name.replace(/\.js$/, ".ts")));
+            // 한도 뒤 다시 실행(2026-12-26)은 `schedule-limit-rerun` 이 본다 — 여기 실패는 한도가 아니다.
+            if (name.endsWith("/limit-resume.js")) return { limitWakeAt: () => 0 };
+            if (name.endsWith("/resume-signal.js")) return { resumeAtOf: () => undefined, partialReasonOf: () => undefined };
+            if (name.endsWith("/schedule-rerun.js")) return { CATCH_UP_WINDOW_MS: 86_400_000, whyNoRerun: () => null, rerunText: () => "", partialNoRerunText: () => "" };
+            // 사용자가 할 일의 대기(2026-12-26)는 `user-step-wait` 가 본다 — 여기 행은 대기가 아니다.
+            if (name.endsWith("/wait-path.js")) return { waitPathState: () => "absent" };
             throw new Error(`모의하지 않은 import: ${name}`);
           };
           const code = ts.transpileModule(fs.readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;

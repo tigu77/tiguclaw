@@ -28,21 +28,21 @@ export const isPastEnd = (row: { triggerType: string; endAt?: number | null }, t
 /**
  * 켤 수 있나 — 켜는 길 셋(`update_schedule enabled=true`·`/schedule enable`·외부용 `startSchedule`)이 모두 이 함수 하나를 부른다.
  *  `row` = 그 호출이 끝난 뒤의 행(수정은 패치를 합성한 값 — 같은 호출에서 `ends_at` 을 미래로 바꾸거나 지우면 켤 수 있다).
- *  지난 타이머·끝난 반복 예약은 켜지 않는다. ★내부 다시 걸기(`scheduler.toggle` → `armRow` — 실행 중 바뀐 타이머·한도 재개)에는 넣지 않는다.
+ *  지난 타이머·끝난 반복 예약·이미 시작한 대기(두 번 이어가지 않는다)는 켜지 않는다. ★내부 다시 걸기(`scheduler.toggle` → `armRow` — 실행 중 바뀐 타이머·한도 재개)에는 넣지 않는다.
  */
-export const enableBlock = (row: { triggerType: string; runAt: number | null; endAt?: number | null }, now: number): "timer_past" | "ended" | null => {
+export const enableBlock = (row: { triggerType: string; runAt: number | null; endAt?: number | null; waitPath?: string | null; lastFiredAt?: number | null }, now: number): "timer_past" | "ended" | "wait_started" | null => {
+  if (typeof row.waitPath === "string" && typeof row.lastFiredAt === "number") return "wait_started";
   if (row.triggerType === "once" && (row.runAt ?? 0) <= now) return "timer_past";
   if (isPastEnd(row, now)) return "ended";
   return null;
 };
 
-/** 끝이 있는 행의 후보 탐색 상한 — 초 단위 식의 1시간(3,600 슬롯)을 덮는다(설계 §4.4). */
+/** 후보 탐색 상한 — 초 단위 식의 1시간(3,600 슬롯)을 덮는다(설계 §4.4). */
 const MAX_PROBES = 4000;
 
 /**
  * 다음 실행·종료 시각·«끝나서 꺼짐». 다음 실행은 cron 만 계산한다(타이머·reboot 은 null — 호출부가 종전대로 다룬다).
- *  - 끝 없는 cron: `croner.nextRun(now)` 그대로(종전 계산 보존).
- *  - 끝 있는 cron: `now < t < endAt` 을 만족하는 첫 후보. `croner` 가 DST 반복 구간에서 지난 시각을 돌려줄 수 있어 `now` 이하 후보는 건너뛴다.
+ *  - `now < t`(끝이 있으면 `< endAt`)를 만족하는 첫 후보. `croner` 가 DST 반복 구간에서 지난 시각을 돌려줄 수 있어 `now` 이하 후보는 건너뛴다(끝 없는 cron 도 — 2026-12-26: 그대로 두면 지난 시각이 «다음 정기 실행» 이 되어 한도 뒤 다시 실행을 버렸다).
  *  - 식·시간대가 잘못됐으면 null(미정을 추정하지 않는다 — 던지지 않는다).
  */
 export const scheduleTiming = (row: TimingRow, now: number): { nextRun: number | null; endsAt: number | null; ended: boolean } => {
@@ -56,8 +56,7 @@ export const scheduleTiming = (row: TimingRow, now: number): { nextRun: number |
     return { nextRun: null, endsAt, ended };
   }
   try {
-    if (endsAt === null) return { nextRun: cron.nextRun(new Date(now))?.getTime() ?? null, endsAt, ended };
-    if (endsAt <= now) return { nextRun: null, endsAt, ended };
+    if (endsAt !== null && endsAt <= now) return { nextRun: null, endsAt, ended };
     let cursor = now;
     let prev = -Infinity;
     for (let i = 0; i < MAX_PROBES; i++) {
@@ -69,7 +68,7 @@ export const scheduleTiming = (row: TimingRow, now: number): { nextRun: number |
       }
       prev = t;
       if (t <= now) { cursor = t; continue; }
-      return { nextRun: t < endsAt ? t : null, endsAt, ended };
+      return { nextRun: endsAt === null || t < endsAt ? t : null, endsAt, ended };
     }
     console.log(`[schedule-timing] 다음 실행 후보를 ${MAX_PROBES}회 넘게 건너뜀 — 다음 실행 미정으로 둔다`);
     return { nextRun: null, endsAt, ended };

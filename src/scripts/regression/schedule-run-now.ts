@@ -28,7 +28,7 @@ export const check: RegressionCheck = {
   async run(): Promise<Assertion[]> {
     assertIsolated();
     const id = 990001;
-    const row = { id, label: "회귀-지금실행", enabled: true, triggerType: "cron", cronExpr: "10 8 * * *", timezone: "Asia/Seoul", prompt: "회귀-지금실행 지시", destChannel: "telegram", destTarget: "fixture-dest", originThreadKey: null, endAt: null };
+    const row = { id, label: "회귀-지금실행", enabled: true, triggerType: "cron", cronExpr: "10 8 * * *", timezone: "Asia/Seoul", prompt: "회귀-지금실행 지시", destChannel: "telegram", destTarget: "fixture-dest", originThreadKey: null, waitPath: null, endAt: null };
     let hooks: Hooks = {};
     const inputs: Array<{ text?: string; threadKey?: string; channel?: string; triggerRun?: { kind: string; id: number } }> = [];
     let finish: (() => void) | undefined;
@@ -75,6 +75,12 @@ export const check: RegressionCheck = {
         // ★MCP 가 받는 훅을 가로챈다 — run_schedule 핸들러가 부르는 바로 그것.
         if (name === "./mcp.js") return { setSchedulerLifecycleHooks: (h: Hooks) => { hooks = h; }, createSchedulerMcpServer: () => ({}) };
         if (name === "./runner.js") return load(path.resolve(path.dirname(filename), "runner.ts"));
+        // 한도 뒤 다시 실행(2026-12-26)은 `schedule-limit-rerun` 이 본다 — 여기 실패는 한도가 아니다.
+        if (name.endsWith("/limit-resume.js")) return { limitWakeAt: () => 0 };
+        if (name.endsWith("/resume-signal.js")) return { resumeAtOf: () => undefined, partialReasonOf: () => undefined };
+        if (name.endsWith("/schedule-rerun.js")) return { CATCH_UP_WINDOW_MS: 86_400_000, whyNoRerun: () => null, rerunText: () => "", partialNoRerunText: () => "" };
+        // 사용자가 할 일의 대기(2026-12-26)는 `user-step-wait` 가 본다 — 여기 행은 대기가 아니다.
+        if (name.endsWith("/wait-path.js")) return { waitPathState: () => "absent" };
         throw new Error(`모의하지 않은 import: ${name}`);
       };
       const code = ts.transpileModule(fs.readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;

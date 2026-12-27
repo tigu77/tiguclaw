@@ -66,6 +66,7 @@ plugins/**/src/*.d.ts
 #  `sync-gate.sh` 는 이 규칙 밖으로 떨어질 뻔했다. **스킬이 매 블록에서 source 하는
 #  파일**이라 없으면 싱크 절차가 통째로 깨진다. 판정 한 줄: **누가 이름으로 부르는가.**
 _workspace/*
+!_workspace/regression-diff.test.mjs
 !_workspace/*.md
 !_workspace/public-overlay/
 !_workspace/public-overlay/**

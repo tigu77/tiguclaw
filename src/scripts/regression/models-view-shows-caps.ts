@@ -64,12 +64,12 @@ export const check: RegressionCheck = {
       ),
       assert(
         "★★**모름은 «안 됨» 이 아니다** — 도구 선언이 없는 모델엔 도구 표식을 안 붙인다(뭉개면 화면이 거짓말한다)",
-        /whisper-large-v3`\s*\[448\]/.test(out) && !/whisper-large-v3`\s*\[448 · tools/.test(out),
+        /whisper-large-v3`\(effort default\) \[448\]/.test(out) && !/whisper-large-v3`\S*[^`]*? \[448 · tools/.test(out),
         `whisper 꼬리표 = ${/\[448[^\]]*\]/.exec(out)?.[0] ?? "(없음)"}`,
       ),
       assert(
         "★아무것도 모르는 모델엔 **꼬리표가 아예 없다** — 빈 자리가 «모름» 이라는 뜻이 되게 둔다(`도구?` 를 늘어놓아 화면을 시끄럽게 하지 않는다)",
-        capsLabel(undefined) === "" && !/gemini-3\.6-flash`\s*\[/.test(out),
+        capsLabel(undefined) === "" && /gemini-3\.6-flash`\(effort default\)(?! \[)/.test(out),
         `undefined 라벨="${capsLabel(undefined)}"`,
       ),
       // ★백만 단위 분기 — 픽스처가 **한 번도 안 밟던 자리**다 (2026-09-12, 외부 사냥 H4).

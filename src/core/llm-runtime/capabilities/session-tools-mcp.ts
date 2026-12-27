@@ -1,5 +1,5 @@
 /**
- * 세션 도구 — **이름 변경 하나** (2026-08-07 사용자 요청).
+ * 세션 도구 — 이름 변경·목록·보관(2026-08-07 사용자 요청) · 다른 대화로 메시지 보내기(2026-12-26, `core/session-message.ts`).
  *
  * 왜: 세션 이름을 바꾸는 경로가 **대시보드 UI 하나뿐**이었다. 비서는 이름 없는 세션이나
  * 잘못 붙은 이름(첫 발화가 `/status` 같은 명령이면 그게 그대로 이름이 된다)을 발견해도
@@ -37,6 +37,7 @@ import {
 import { setSessionArchived } from "../../../store/channel-session.js";
 import { DEFAULT_SESSION_ID } from "../../threadkey.js";
 import { getFirstUserText } from "../../../store/chat-log.js";
+import { sendSessionMessage } from "../../session-message.js";
 import { onDemand } from "../tool-load-policy.js";
 
 const okText = (text: string) => ({ content: [{ type: "text" as const, text }] });
@@ -47,6 +48,8 @@ const NAME_MAX = 60;
 export const createSessionToolsMcpServer = (
   /** 현 턴의 세션 좌표 — `threadKey` 생략 시 "이 대화" 로 해석. */
   currentThreadKey: string,
+  /** 이 턴을 기다리는 사용자가 있나(`input.userWaiting`) — 메시지 보내기만 본다. 도구 목록은 턴과 무관하게 같다. */
+  humanTurn = false,
 ): McpSdkServerConfigWithInstance => {
   const renameTool = tool(
     "rename_session",
@@ -94,7 +97,7 @@ export const createSessionToolsMcpServer = (
 
   const listTool = tool(
     "list_sessions",
-    "대화(세션) 목록 — id·표시 이름·마지막 사용 시각. rename_session 의 대상 id 를 찾을 때 쓴다.",
+    "대화(세션) 목록 — id·표시 이름·마지막 사용 시각. rename_session·send_session_message 의 대상 id 를 찾을 때 쓴다.",
     {
       limit: z.number().int().min(1).max(50).optional().describe("최대 개수(기본 20)."),
     },
@@ -149,9 +152,43 @@ export const createSessionToolsMcpServer = (
     },
   );
 
+  /** 이 턴에서 이미 전달한 것(대상+글 → 번호) — 이 서버는 턴마다 새로 만들어지므로 수명이 턴과 같다. */
+  const sent = new Map<string, number>();
+  const sendTool = tool(
+    "send_session_message",
+    "다른 대화(세션)에 메시지를 **전달**한다. 받은 대화의 비서가 자기 차례에 처리하고, 답과 질문은 그 대화에서 사용자와 이어진다 — 결과는 이 대화로 돌아오지 않는다. " +
+      "양쪽 대화에 송수신 기록이 남는다. ★사용자가 보내라고 했을 때만 써라. 어느 대화인지 모호하면 list_sessions 로 확인하고 먼저 물어라. " +
+      "받은 쪽은 이 대화의 이력을 보지 못하니 필요한 맥락을 본문에 담되, 사용자가 하지 않은 승인을 적지 마라. " +
+      "성공은 **전달됐다**는 뜻이지 처리가 끝났다는 뜻이 아니다 — 사용자에게도 그렇게 말하라.",
+    {
+      threadKey: z.string().min(1).describe("받을 대화 id(list_sessions 의 id)."),
+      text: z.string().min(1).describe("보낼 글 — 받은 대화의 비서에게 하는 요청."),
+    },
+    async (args) => {
+      const to = args.threadKey.trim();
+      const text = args.text.trim();
+      const key = JSON.stringify([to, text]);
+      const before = sent.get(key);
+      if (before !== undefined) return okText(`이 턴에서 이미 같은 글을 #${before} 로 전달했습니다. 새로 보내지 않았습니다.`);
+      const r = sendSessionMessage({ from: currentThreadKey, to, text, humanTurn });
+      if (r.ok) {
+        sent.set(key, r.id);
+        return okText(`«${r.name}»에 #${r.id} 로 전달했습니다. 처리와 이후 대화는 그 대화에서 이어집니다. 처리가 끝났다는 뜻이 아닙니다.`);
+      }
+      const why = {
+        not_human_turn: "사용자의 메시지로 시작한 턴에서만 보낼 수 있습니다. 자동으로 열린 턴이면 사용자에게 다시 말해 달라고 하세요.",
+        self: "지금 이 대화에는 보낼 수 없습니다.",
+        not_found: `받을 수 있는 대화가 아닙니다(없거나 보관됨): ${to}. list_sessions 로 id 를 확인하세요.`,
+        empty: "보낼 글이 비어 있습니다.",
+        store_failed: `저장하지 못했습니다: ${r.detail ?? "원인 모름"}`,
+      }[r.error];
+      return { ...okText(`전달하지 못했습니다 — ${why}`), isError: true };
+    },
+  );
+
   return coreMcpServer({
     name: "session-tools",
     version: "1.0.0",
-    tools: onDemand([renameTool, listTool, archiveTool]),
+    tools: onDemand([renameTool, listTool, archiveTool, sendTool]),
   });
 };

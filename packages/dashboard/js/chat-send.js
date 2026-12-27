@@ -285,7 +285,11 @@
           ...(atts.length > 0 ? { onCorrelation: (c) => { sentCid = c; registerSentObjectUrls(c, atts); } } : {}),
           ...(reservedLane ? { lane: reservedLane } : {}),
         };
+        // 이 대화로 나갔고 거절되지 않은 전송 수 — 0 이면 아직 첫 전송 전이다(`persistDraftText`). 거절돼 글이 돌아오면 도로 뺀다.
+        const sentTab = openTabs.find((t) => t.threadKey === sentFrom);
+        if (sentTab) sentTab.sends = (sentTab.sends || 0) + 1;
         const sent = await sendChatMessage(text, atts, reply, undefined, Object.keys(sendOpts).length > 0 ? sendOpts : undefined);
+        if (sentTab && sent && sent.restore === true) sentTab.sends -= 1;
         // 이 전송의 결과가 정해졌다 — 되돌리면 소유를 큐 항목으로 옮기고(폐기 안 함), 아니면 폐기한다(낙관 버블 DOM 유무와 무관, 멱등).
         if (sentCid) releaseSentObjectUrls(sentCid, { restore: !!(sent && sent.restore === true) });
         // ★**못 보냈으면 첨부를 되돌린다** (2026-09-15 아스트라 지적). 큐를 전송 전에 비우는
@@ -338,6 +342,8 @@
           if (typeof raw[tk] === "string" && raw[tk]) chatDrafts.set(tk, { text: raw[tk], attachments: [] });
         }
       } catch { /* 손상 무시 */ }
+      // 이 창의 새 대화 글이 이긴다 — 공유분은 다른 창이 통째로 되썼을 수 있다.
+      for (const [tk, text] of unsentDrafts()) chatDrafts.set(tk, { text, attachments: [] });
       const persistDraftText = () => {
         // 텍스트만 직렬화(첨부 제외 = 쿼터 안전). 빈 draft 는 키 누락.
         try {
@@ -345,6 +351,13 @@
           for (const [tk, d] of chatDrafts) { if (d.text) obj[tk] = d.text; }
           localStorage.setItem(DRAFTS_LS, JSON.stringify(obj));
         } catch { /* 쿼터/비활성 무시 */ }
+        // 첫 글을 보내기 전인 새 대화의 글 — 새로고침이 탭(`loadTabs`)과 글을 함께 되살린다. 떠날 때도 여기를 지나므로 늘 지금 사실이다.
+        //  ★`sessionStorage` 다: 새로고침은 넘지만 창끼리 나누지 않는다. 나누면 한 창에서 보내거나 닫은 글이 다른 창에 남는다.
+        try {
+          const unsent = {};
+          for (const t of openTabs) if (t.pending && !t.sends) unsent[t.threadKey] = chatDrafts.get(t.threadKey)?.text; // 글이 없으면 읽을 때 빠진다(`unsentDrafts`).
+          sessionStorage.setItem(UNSENT_SS, JSON.stringify(unsent));
+        } catch { try { sessionStorage.removeItem(UNSENT_SS); } catch {} } // 못 썼으면 옛 값을 버린다 — 남으면 닫거나 보낸 글이 되살아난다.
       };
       /**
        * **지금 보고 있지 않은 방의 draft 에 되돌려 놓는다** (2026-09-15, 레드팀 O4).

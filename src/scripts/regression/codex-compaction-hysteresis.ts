@@ -133,7 +133,7 @@ export const check: RegressionCheck = {
     // ★재압축은 쿨다운이 **아닐 때** 돈다. 반전하면 이중 결함이다 — 정상일 땐 영영 안 돌고
     //  (상한 무력화), 막힌 백엔드일 때만 때린다(A15).
     const recompactBlock = src.slice(src.indexOf("for (let rp = 0"), src.indexOf("// 답을 기다리는 요청이 일부러 미룬 것"));
-    const cooldownPolarity = /remainingMs\([^)]*\)\s*\?\?\s*0\)\s*!==\s*0\)\s*break;/.test(recompactBlock);
+    const cooldownPolarity = /remainingMs\([^)]*\)\s*\?\?\s*0\)\s*!==\s*0\)\s*(?:\{ stopped = true; )?break;/.test(recompactBlock);
     // ★알림 발행 조건 — 받아들여진 결과가 있을 때만 완료(`>= 0` 이면 압축 안 해도 매 턴 스팸, A4). 2026-11-19 #3 부터 완료 알림은
     //  기다리는 구간의 끝(`closeProgressSpan`)이 낸다 — 접은 턴 또는 재압축이 있을 때만 «done».
     const publishGuard = /const success = s\.foldedTurns > 0 \|\| s\.recompacted > 0;/.test(src) && /outcome === "done"\s*\?\s*\{\s*type: "llm\.compacted"/.test(src);

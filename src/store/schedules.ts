@@ -35,7 +35,20 @@ export interface ScheduleRow {
   reportDefault: "deliver" | "omit";
   /** 반복 예약(cron)의 종료 시각(ms, 배타 경계 — 이 시각부터 받아들이는 실행은 없다). null = 끝 없음(기존 행 전부). 판정은 `isPastEnd`(core/schedule-timing). */
   endAt: number | null;
+  /**
+   * 한도로 실패한 **전용 세션** 회차를 다시 실행할 시각(ms). null = 없음(2026-12-26, 설계 docs/decisions/2026-12-26-schedule-limit-rerun-design.md).
+   *  실행기가 실패와 함께 적고, 그 스케줄의 다음 실행이 시작되면 비운다. 시각·종류·처리 자리가 바뀌거나 꺼지면 `updateSchedule` 이 비운다(한 번 타이머의 시간대·처리 자리는 예외).
+   */
+  rerunAt: number | null;
+  /**
+   * 사용자가 할 일의 대기 — 이 경로가 생기면 시한(`runAt`) 전에 울린다(`once` 만). null = 보통 타이머·예약(2026-12-26, 설계 2026-12-26-user-step-wait-design).
+   *  상태는 기존 칸으로 갈린다: 기다림 = 켜짐 · 시작함(결과 모름) = `waitStarted` · 끝남 = 꺼짐 + `lastStatus`. 한 번 시작하면 다시 돌지 않는다.
+   */
+  waitPath: string | null;
 }
+
+/** 대기가 이어가기를 시작했고 결과를 아직 모른다 — 도는 중이거나, 도는 중에 데몬이 죽었다. */
+export const waitStarted = (r: ScheduleRow): boolean => r.waitPath !== null && !r.enabled && r.lastFiredAt !== null && r.lastStatus === null;
 
 interface DbScheduleRow {
   id: number;
@@ -57,13 +70,15 @@ interface DbScheduleRow {
   origin_thread_key: string | null;
   report_default: string;
   end_at: number | null;
+  rerun_at: number | null;
+  wait_path: string | null;
 }
 
 const SELECT_COLS = `id, label, cron_expr, timezone, prompt,
        dest_channel, dest_target, enabled,
        created_at, updated_at,
        last_fired_at, last_status, last_error,
-       trigger_type, keep_runs, run_at, origin_thread_key, report_default, end_at`;
+       trigger_type, keep_runs, run_at, origin_thread_key, report_default, end_at, rerun_at, wait_path`;
 
 const toRow = (r: DbScheduleRow): ScheduleRow => ({
   reportDefault: r.report_default === "omit" ? "omit" : "deliver",
@@ -86,6 +101,8 @@ const toRow = (r: DbScheduleRow): ScheduleRow => ({
   runAt: typeof r.run_at === "number" ? r.run_at : null,
   originThreadKey: typeof r.origin_thread_key === "string" && r.origin_thread_key !== "" ? r.origin_thread_key : null,
   endAt: typeof r.end_at === "number" ? r.end_at : null,
+  rerunAt: typeof r.rerun_at === "number" ? r.rerun_at : null,
+  waitPath: r.wait_path ?? null,
 });
 
 export const addSchedule = (input: {
@@ -101,6 +118,7 @@ export const addSchedule = (input: {
   originThreadKey?: string | null;
   reportDefault?: "deliver" | "omit";
   endAt?: number | null;
+  waitPath?: string | null;
 }): ScheduleRow => {
   const handle = getDb();
   const now = Date.now();
@@ -112,8 +130,8 @@ export const addSchedule = (input: {
       `INSERT INTO schedules
        (label, cron_expr, timezone, prompt, dest_channel, dest_target,
         enabled, created_at, updated_at,
-        last_fired_at, last_status, last_error, trigger_type, keep_runs, run_at, origin_thread_key, report_default, end_at)
-       VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?)`,
+        last_fired_at, last_status, last_error, trigger_type, keep_runs, run_at, origin_thread_key, report_default, end_at, wait_path)
+       VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       input.label,
@@ -130,6 +148,7 @@ export const addSchedule = (input: {
       input.originThreadKey ?? null,
       input.reportDefault === "omit" ? "omit" : "deliver",
       input.endAt ?? null,
+      input.waitPath ?? null,
     );
   const id = Number(result.lastInsertRowid);
   const created = getSchedule(id);
@@ -184,6 +203,7 @@ export const updateSchedule = (
     originThreadKey: string | null;
     reportDefault: "deliver" | "omit";
     endAt: number | null;
+    rerunAt: number | null;
   }>,
 ): ScheduleRow | undefined => {
   const existing = getSchedule(id);
@@ -243,6 +263,15 @@ export const updateSchedule = (
     sets.push("end_at = ?");
     vals.push(patch.endAt);
   }
+  // 다시 실행 취소는 여기 한 곳 — 도구·슬래시·대시보드가 모두 이 함수를 지난다. 값이 **실제로 달라졌을 때만**(같은 값을 다시 준 수정은 취소가 아니다).
+  //  한 번 타이머의 시간대·처리 자리는 취소가 아니다 — 울릴 시각이 절대 시각이고, 그 한 번이 곧 타이머라 옮긴 자리에서 그대로 울린다.
+  const cancelsRerun =
+    patch.enabled === false ||
+    (isTimer(existing) ? (["triggerType", "runAt"] as const) : (["cronExpr", "timezone", "triggerType", "originThreadKey"] as const)).some((k) => patch[k] !== undefined && patch[k] !== existing[k]);
+  if (patch.rerunAt !== undefined || (cancelsRerun && existing.rerunAt !== null)) {
+    sets.push("rerun_at = ?");
+    vals.push(patch.rerunAt ?? null);
+  }
   if (sets.length === 0) return existing;
 
   sets.push("updated_at = ?");
@@ -256,30 +285,53 @@ export const updateSchedule = (
   return getSchedule(id);
 };
 
+/**
+ * 실행 결과를 적는다. `rerunAt` = 다시 실행할 시각(숫자 — 한 번 타이머는 울릴 시각도 같이 옮긴다)·비우기(null)·**그대로 둠**(없음 —
+ *  5분 뒤 전달 재전송의 기록이 그사이 걸린 다시 실행을 지우지 않게). `disable` = 같이 끈다(한 번 타이머의 회차가 끝났다).
+ *  모두 결과와 한 문장으로 쓴다: 사이에 죽거나 DB 가 실패해 한쪽만 남지 않는다.
+ */
 export const recordFiring = (
   id: number,
-  result: { ok: boolean; error?: string },
+  result: { ok: boolean; error?: string; rerunAt?: number | null; disable?: true },
 ): void => {
   const handle = getDb();
   const now = Date.now();
+  const at = result.rerunAt;
+  const extra = (result.disable === true ? ", enabled = 0" : "") + (at === undefined ? "" : at === null ? ", rerun_at = NULL" : ", rerun_at = ?, run_at = CASE WHEN trigger_type = 'once' THEN ? ELSE run_at END");
+  const extraVals = typeof at === "number" ? [at, at] : [];
   if (result.ok) {
     handle
       .prepare(
         `UPDATE schedules
-         SET last_fired_at = ?, last_status = 'ok', last_error = NULL
+         SET last_fired_at = ?, last_status = 'ok', last_error = NULL${extra}
          WHERE id = ?`,
       )
-      .run(now, id);
+      .run(now, ...extraVals, id);
   } else {
     handle
       .prepare(
         `UPDATE schedules
-         SET last_fired_at = ?, last_status = 'error', last_error = ?
+         SET last_fired_at = ?, last_status = 'error', last_error = ?${extra}
          WHERE id = ?`,
       )
-      .run(now, result.error ?? "unknown", id);
+      .run(now, result.error ?? "unknown", ...extraVals, id);
   }
 };
+
+/**
+ * 대기의 이어가기를 **시작했다고 적는다** — 모델을 부르기 직전 한 번. 한 문장으로 끄고 시작 시각을 남겨, 도중에 죽어도 다시 돌지 않는다.
+ *  ★못 적으면 던진다 — 조용히 돌아가면 두 번 이어갈 수 있다. `updated_at` 은 두지 않는다(사용자가 고친 것이 아니다).
+ */
+export const startWait = (id: number): void => {
+  const { changes } = getDb()
+    .prepare(`UPDATE schedules SET enabled = 0, last_fired_at = ? WHERE id = ? AND wait_path IS NOT NULL AND enabled = 1 AND last_fired_at IS NULL`)
+    .run(Date.now(), id);
+  if (changes !== 1) throw new Error(`대기 #${id} 의 시작을 적지 못했습니다 — 이어가지 않습니다`);
+};
+
+/** 사용자가 직접 끝을 알린 대기를 끝낸다 — 그 대화가 건, 아직 시작하지 않은 대기 한 건만. 못 끝냈으면 false. */
+export const endWait = (id: number, originThreadKey: string): boolean =>
+  getDb().prepare(`DELETE FROM schedules WHERE id = ? AND origin_thread_key = ? AND wait_path IS NOT NULL AND last_fired_at IS NULL`).run(id, originThreadKey).changes === 1;
 
 export const deleteSchedule = (id: number): boolean => {
   const handle = getDb();
@@ -292,6 +344,7 @@ export const deleteSchedule = (id: number): boolean => {
 /**
  * 종료 시각이 지난 반복 예약을 **끈다**(지우지 않는다 — 발화 기록·`last_*` 보존, 설계 §4.2-3 · D1). 바뀐 id 를 돌려준다.
  *  조건이 한 문장 안에 있어(better-sqlite3 동기) 끝을 늘리거나 지운 행·종류를 바꾼 행은 바뀌지 않는다. id 단위라 남의 예약은 건드릴 수 없다.
+ *  `rerun_at` 은 그대로 둔다 — 스케줄러가 «종료 시각이 지나 다시 실행하지 않음» 을 알린 뒤 비운다.
  *  `busyIds` = 실행 중 ∪ 전달 재전송 대기 — 이미 받아들인 실행·마지막 결과 복구를 사용자 «끄기» 처럼 취소하지 않게 뺀다.
  */
 export const expireSchedules = (now: number, busyIds: readonly number[]): number[] => {

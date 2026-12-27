@@ -8,6 +8,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.95.0] - Unreleased candidate
+
+### Added
+
+- You can send a message to another conversation. Tell the assistant which conversation and what to pass on, and the assistant there handles it when its turn comes. Both conversations keep a record, and clicking it takes you to the other one. Replies and any follow-up stay in the receiving conversation and don't come back to the sender. Approvals you gave in the first conversation don't carry over either.
+- When the assistant asks you to do something yourself, such as an install or a download, it can now pick up on its own once you're done. This works when a new file or folder shows that the step is finished. If nothing appears by the time limit, it tells you once. For steps it can't detect that way, such as signing in or granting a permission, you get "Done / Stop" buttons instead.
+
+### Changed
+
+- Opening an HTML file in the dashboard now shows it as a web page instead of source code. For safety, scripts don't run, and outside addresses and neighboring files aren't loaded. When you're viewing the original file on the computer running tiguclaw, "Open in the default app" on that screen takes you there. We haven't yet tested this on a real phone. [What happens for each file type](docs/features.en.md#opening-files-and-the-file-menu)
+- Relative links inside a Markdown document opened in the dashboard now open the next file, starting from that document's folder. They don't open in attached documents, because the original location is unknown.
+- For models without a reasoning effort set, the dashboard now shows the effort actually used when it can be confirmed. Replies and task cards show only what that run confirmed. The model profile screen and `/models` also use values from a recent run or the model list. If there's no confirmed value, you'll see "effort default".
+- We refined the assistant's built-in guidance for long-running commands. We haven't measured how this affects model behavior.
+
+### Fixed
+
+- Text you were writing in a new conversation disappeared if you refreshed before sending the first message. You can now keep writing in the same window. Attachments aren't restored, and closing and reopening the window works as before.
+- A message sent while a schedule, a file watch, or an automatic resume was running could be dropped without being handled. It is now handled in the original conversation, even if that automatic run has ended or been turned off.
+- When a schedule that runs on its own, not tied to a conversation, failed on a usage limit, that run was skipped. With automatic resume turned on (it's off by default), it now runs once more after the limit resets. It isn't retried if the next regular run comes first or part of the work already ran. Whenever it isn't retried, you're told why.
+- When you turned a timer back on after its reply couldn't be delivered, the earlier run's redelivery could erase the new run's result or the timer itself.
+- tiguclaw restarted if it couldn't read its database when starting a schedule. Now only that run is marked as failed, and everything else keeps going.
+- During the repeated hour when daylight saving time ends, the schedule list could show a next run that had already passed.
+- When a long conversation on GPT, an OpenAI-compatible model, or Gemini was summarized, some messages could be left out of the summary or included twice. Existing summaries aren't rebuilt.
+- On the same models, if a new reply finished while a conversation was being summarized, tiguclaw didn't check whether more needed summarizing until the next reply.
+
 ## [0.94.0] - 2026-12-26
 
 ### Added
@@ -1531,7 +1556,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries before 0.40.0 are available in Korean only — see [CHANGELOG.ko.md](CHANGELOG.ko.md).
 
-[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.94.0...HEAD
+[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.95.0...HEAD
+[0.95.0]: https://github.com/tigu77/tiguclaw/compare/v0.94.0...v0.95.0
 [0.94.0]: https://github.com/tigu77/tiguclaw/compare/v0.93.0...v0.94.0
 [0.93.0]: https://github.com/tigu77/tiguclaw/compare/v0.92.0...v0.93.0
 [0.92.0]: https://github.com/tigu77/tiguclaw/compare/v0.91.0...v0.92.0

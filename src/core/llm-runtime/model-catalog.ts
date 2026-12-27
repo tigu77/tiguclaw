@@ -50,6 +50,11 @@ export interface ModelCatalog {
    */
   reasoning?: Record<string, string>;
   /**
+   * `provider:model` → 강도를 정하지 않고 돌렸을 때 **실행이 알려 준 실제 강도**(마지막 확인값, 2026-12-27). 목록 조회가 아니라
+   *  실행이 채운다(`rememberObservedReasoning`). ★**표시 전용** — `shownReasoning` 만 읽고 요청에는 싣지 않는다.
+   */
+  observedReasoning?: Record<string, string>;
+  /**
    * `provider:model` → 그 모델이 **받아 주는 가장 낮은 추론 강도**(백엔드 `/models` 의
    * `supported_reasoning_levels` 첫 원소). 2026-09-10 신설.
    *
@@ -154,6 +159,7 @@ const ensureLoaded = (): void => {
       ...(o.reasoning !== null && typeof o.reasoning === "object"
         ? { reasoning: o.reasoning }
         : {}),
+      ...(o.observedReasoning !== null && typeof o.observedReasoning === "object" ? { observedReasoning: o.observedReasoning } : {}),
       // 도구 검색 지원도 되살린다 — 안 그러면 재시작 직후 첫 조회 전까지 도구를 펼쳤다가 조회 뒤 접어, 도구 목록이 한 번 바뀐다(캐시 손실).
       ...(o.toolSearch !== null && typeof o.toolSearch === "object"
         ? { toolSearch: o.toolSearch }
@@ -166,6 +172,16 @@ const ensureLoaded = (): void => {
     };
   } catch {
     // 캐시는 편의다 — 못 읽으면 정적 표로 간다(throw 0).
+  }
+};
+
+const saveCatalog = (c: ModelCatalog): void => {
+  try {
+    writeFileSync(CATALOG_FILE(), `${JSON.stringify(c, null, 2)}\n`, "utf8");
+  } catch (e) {
+    console.warn(
+      `[model-catalog] 캐시 저장 실패 — ${e instanceof Error ? e.message : String(e)}`,
+    );
   }
 };
 
@@ -663,6 +679,8 @@ export const refreshModelCatalog = async (): Promise<ModelCatalog | null> => {
     fetchedAt: Date.now(),
     models: next,
     ...(Object.keys(nextReasoning).length > 0 ? { reasoning: nextReasoning } : {}),
+    // 조회가 채우는 값이 아니다 — 조회를 기다리는 사이 실행이 기억한 것까지 지금 값을 그대로 옮긴다.
+    ...(cache?.observedReasoning !== undefined ? { observedReasoning: cache.observedReasoning } : {}),
     ...(Object.keys(nextFloor).length > 0 ? { reasoningFloor: nextFloor } : {}),
     ...(nextUnranked.size > 0 ? { unranked: [...nextUnranked].sort() } : {}),
     ...(Object.keys(nextContext).length > 0 ? { context: nextContext } : {}),
@@ -672,15 +690,7 @@ export const refreshModelCatalog = async (): Promise<ModelCatalog | null> => {
     ...(Object.keys(nextVisibility).length > 0 ? { visibility: nextVisibility } : {}),
     ...(Object.keys(nextSucceeded).length > 0 ? { succeededAt: nextSucceeded } : {}),
   };
-  if (changed || !existsSync(CATALOG_FILE())) {
-    try {
-      writeFileSync(CATALOG_FILE(), `${JSON.stringify(cache, null, 2)}\n`, "utf8");
-    } catch (e) {
-      console.warn(
-        `[model-catalog] 캐시 저장 실패 — ${e instanceof Error ? e.message : String(e)}`,
-      );
-    }
-  }
+  if (changed || !existsSync(CATALOG_FILE())) saveCatalog(cache);
   return cache;
 };
 
@@ -744,7 +754,12 @@ const resolveReasoning = (
   ensureLoaded();
   // ★신선도(MAX_AGE_MS)를 요구하지 않는다 — 모델의 설계 강도는 목록처럼 늙는 값이 아니고,
   //  낡았다고 안 쓰면 오프라인에서 조용히 종전 동작(백엔드 기본)으로 되돌아간다.
-  const v = cache?.reasoning?.[key];
+  const t = effortText(cache?.reasoning?.[key]);
+  return t === undefined ? undefined : { value: t, origin: "모델기본" };
+};
+
+/** 카탈로그 파일의 강도 값 하나 — 빈 값·문자열이 아닌 것은 모름. */
+const effortText = (v: unknown): string | undefined => {
   // ★값 검증을 settings 와 **같은 판정**으로 (2026-08-15, 적대 검토 B1). 종전엔
   //  `typeof o.reasoning === "object"` 만 보고 값은 무검증이라, 손편집·부분기록된 캐시의
   //  숫자·객체·null 이 그대로 새어 wire 로 갔다(`{"effort":3}` → 400 → 그 모델 전 턴 폴백).
@@ -754,7 +769,47 @@ const resolveReasoning = (
   // settings 쪽(loadModelReasoning)이 trim 해서 저장하므로 **여기서도 trim** 한다 —
   // '같은 판정으로 통일' 이 절반만 참이면 두 자리는 언젠가 다시 갈린다(적대 검토 지적).
   const t = v.trim();
-  return t === "" ? undefined : { value: t, origin: "모델기본" };
+  return t === "" ? undefined : t;
+};
+
+/**
+ * **모델 프로필 화면(`/models`·대시보드)에 보일 강도** — 설정 → 실행이 알려 준 값(기억) → 카탈로그 기본 (2026-12-27). 모두 모르면 `undefined` = 화면은 «강도 기본».
+ * 풀 원소가 정한 강도는 부르는 쪽이 먼저 쓴다(`input.reasoning ?? …` 와 같은 자리). 답변·작업 카드는 그 실행이 보내거나 알려 준 값만 쓴다.
+ * ★요청에 쓰지 않는다 — 보낼 값은 `resolveReasoningEffort` 다. 기억한 값을 보내면 모델의 기본이 바뀌어도 옛 값에 묶인다.
+ */
+export const shownReasoning = (
+  provider: string,
+  model: string,
+  cwd: string = process.cwd(),
+): { value: string; origin: "설정" | "실행" | "모델기본" } | undefined => {
+  const sent = resolveReasoning(provider, model, cwd);
+  if (sent?.origin === "설정") return sent;
+  ensureLoaded();
+  const seen = effortText(cache?.observedReasoning?.[`${provider}:${model}`]);
+  return seen === undefined ? sent : { value: seen, origin: "실행" };
+};
+
+/**
+ * 실행이 알려 준 강도를 모델별로 기억한다 — **사용자가 강도를 정하지 않은 턴**의 값만(정한 턴의 값은 모델의 기본이 아니다).
+ * 바뀔 때만 디스크에 쓴다.
+ */
+export const rememberObservedReasoning = (provider: string, model: string, level: string): void => {
+  const t = effortText(level);
+  if (t === undefined || model === "") return;
+  ensureLoaded();
+  const key = `${provider}:${model}`;
+  if (cache?.observedReasoning?.[key] === t) return;
+  // 목록을 아직 못 받았으면 빈 목록으로 둔다 — `fetchedAt: 0` 이라 어느 판정도 신선한 목록으로 읽지 않는다.
+  const observedReasoning = { ...cache?.observedReasoning, [key]: t };
+  cache = { ...(cache ?? { fetchedAt: 0, models: {} }), observedReasoning };
+  // ★파일에는 이 값만 바꿔 쓴다 — `ensureLoaded` 가 되살리지 않는 필드(컨텍스트·도구·최저 강도 등)가 첫 갱신 전의 `cache` 에는 없다.
+  let saved: Partial<ModelCatalog> = {};
+  try {
+    saved = JSON.parse(readFileSync(CATALOG_FILE(), "utf8")) as Partial<ModelCatalog>;
+  } catch {
+    // 아직 없거나 깨졌다 — 지금 `cache` 만 쓴다.
+  }
+  saveCatalog({ ...cache, ...saved, observedReasoning });
 };
 
 /**
@@ -774,10 +829,7 @@ export const catalogReasoningFloor = (
   model: string,
 ): string | undefined => {
   ensureLoaded();
-  const v = cache?.reasoningFloor?.[`${provider}:${model}`];
-  if (typeof v !== "string") return undefined;
-  const t = v.trim();
-  return t === "" ? undefined : t;
+  return effortText(cache?.reasoningFloor?.[`${provider}:${model}`]);
 };
 
 /**
@@ -820,7 +872,7 @@ export const modelCapsFor = (
   context?: number;
   tools?: boolean;
   reasoning?: string;
-  reasoningFrom?: "설정" | "모델기본";
+  reasoningFrom?: "설정" | "실행" | "모델기본";
 } | undefined => {
   const i = spec.indexOf(":");
   if (i < 0) return undefined;
@@ -828,7 +880,7 @@ export const modelCapsFor = (
   const model = spec.slice(i + 1);
   const context = catalogContextTokens(provider, model);
   const tools = catalogSupportsTools(provider, model);
-  // ★**실제로 실려 나갈 강도**를 같이 준다 (2026-09-10). 어댑터가 쓰는 것과 **같은 함수**다
+  // ★**이 모델이 돌 강도**를 같이 준다 (2026-09-10). 요청이 쓰는 것과 **같은 층**에 기억을 끼운 것이다
   //  — 두 자리가 같은 판단을 따로 하면 언젠가 어긋난다.
   // ★단 «갈릴 수 없다» 고까지는 말하지 않는다 (2026-09-10 적대 검토 정정). 여기 cwd 는
   //  `process.cwd()`(데몬)이고 어댑터는 `input.cwd` 를 쓴다. **메인 턴은 router 가 cwd 를
@@ -836,9 +888,8 @@ export const modelCapsFor = (
   //  가 아니라 **두 경로가 우연히 같은 값에 떨어지는 것**이다. 프로젝트 위임 턴은 갈린다
   //  (`models.profiles` 는 데몬 스코프인데 `models.reasoning` 만 턴 스코프 — 백로그:
   //  «`models.*` 해석 스코프를 한 곳에서 정한다»).
-  const reasoning = resolveReasoningEffort(provider, model);
-  const reasoningFrom = resolveReasoningOrigin(provider, model);
-  return context === undefined && tools === undefined && reasoning === undefined
+  const shown = shownReasoning(provider, model);
+  return context === undefined && tools === undefined && shown === undefined
     ? undefined
-    : { context, tools, reasoning, reasoningFrom };
+    : { context, tools, reasoning: shown?.value, reasoningFrom: shown?.origin };
 };

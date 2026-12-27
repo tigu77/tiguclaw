@@ -1346,7 +1346,8 @@ export const loadSchedulerRetryEnabled = (
 /**
  * 한도 자동 이어가기 — `settings.json` `limitResume.enabled` (2026-10-23, 설계 2026-10-22-limit-auto-resume §3.1).
  * ★기본 **꺼짐**(사용자 결정 §9-1) — 자는 동안 비서가 스스로 일을 재개하는 것이라, 처음 받는 사용자가 모르는 사이 비용·변경이 생기면 안 된다.
- * 읽는 시점은 한도 실패가 난 그 순간뿐이다(매 턴 아님). 끈 뒤에도 이미 걸린 타이머는 그대로 운다(패널·`/schedule delete` 로 지운다).
+ * 읽는 시점은 한도 실패가 난 그 순간뿐이다(매 턴 아님). 끈 뒤에도 대화에 이미 걸린 타이머는 그대로 운다(패널·`/schedule delete` 로 지운다).
+ *  전용 세션 스케줄의 다시 실행(`schedule-rerun.ts`)은 지울 표시가 없어 돌리기 직전에도 이 값을 본다 — 끄면 멈춘다(2026-12-26).
  */
 export const loadLimitResumeEnabled = (
   cwd: string = process.cwd(),

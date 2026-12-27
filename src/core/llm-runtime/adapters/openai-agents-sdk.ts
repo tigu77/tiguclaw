@@ -444,7 +444,7 @@ export const createTurnInputFilter = (deps: {
 };
 
 import { assertLiveModelAllowed, regressionModel } from "../regression-model-guard.js";
-import { publishTurnMeta } from "../turn-meta.js";
+import { publishTurnMeta, REASONING_NOT_SENT } from "../turn-meta.js";
 import { beginSummaryUsage } from "../auxiliary-usage.js";
 import { ProviderUnavailableError } from "../rate-limit.js";
 
@@ -699,7 +699,7 @@ export const runOpenAi = async (
         ...(reaches("session-tools", turnKindOf(input))
           ? [
               await adaptClaudeMcpServer(
-                createSessionToolsMcpServer(input.threadKey),
+                createSessionToolsMcpServer(input.threadKey, input.userWaiting !== undefined),
                 "session-tools",
               ),
             ]
@@ -1198,8 +1198,8 @@ export const runOpenAi = async (
   const reasoningEffort =
     input.reasoning ??
     resolveReasoningEffort(input.provider ?? "openai", input.model ?? "", input.cwd);
-  // 턴 시작에 «이 모델 · 이 강도» — 보낼 변수 그대로(`turn-meta.ts`).
-  publishTurnMeta({ threadKey: input.threadKey, internal: input.internal, adapter: "openai", model: input.model, reasoning: reasoningEffort });
+  // 턴 시작에 «이 모델 · 이 강도» — 보낼 변수 그대로, 안 보내면 «기본» 표식(`turn-meta.ts`).
+  publishTurnMeta({ threadKey: input.threadKey, internal: input.internal, adapter: "openai", model: input.model, reasoning: reasoningEffort ?? REASONING_NOT_SENT });
   // ★**보내기 전에** 잘릴 걸 안다 (2026-08-31). 벤더가 `/models` 로 컨텍스트를 알려준
   //  경우에만 — 모르면 침묵한다(추측하면 멀쩡한 모델을 못 쓰게 막는 것처럼 읽힌다).
   //  ★막지 않는다. 말할 뿐이다 — 코드가 판단을 가로채지 않는다
@@ -1994,7 +1994,7 @@ export const runOpenAi = async (
       text: "",
       sessionId: `openai-${randomUUID()}`,
       model,
-      ...(reasoningEffort !== undefined ? { reasoning: reasoningEffort } : {}),
+      reasoning: reasoningEffort ?? REASONING_NOT_SENT,
       replyToTrigger,
       usage,
       contextPolicy: policy.contextPolicy(),
@@ -2022,7 +2022,7 @@ export const runOpenAi = async (
     text,
     sessionId: `openai-${randomUUID()}`,
     model,
-    ...(reasoningEffort !== undefined ? { reasoning: reasoningEffort } : {}),
+    reasoning: reasoningEffort ?? REASONING_NOT_SENT,
     replyToTrigger,
     // 생략 증명(notify-owner-report-contract §3-3) — 보고 기본 생략 턴 · 표시 없음 · 도구를 단 시도로 끝남 · 입력 잘림 없음.
     ...(input.reportOmittable === true && !reportMarked && fallbackQuestions.size === 0 && !toolsNone && !toolsDropped && truncated === null ? { reportOmitted: true as const } : {}),

@@ -355,7 +355,10 @@ export const buildReinjectMessage = <M extends IncomingMessage>(
   const text = reinjectTextFor(leftover);
   const atts = leftover.flatMap((s) => s.attachments ?? []);
   if (text === "" && atts.length === 0) return null;
-  const { replyToText: _thisTurnsQuote, replyToRef: _thisTurnsRef, waiterReach: _thisTurnsWaiter, ...turnMsg } = msg;
+  // 자동 실행의 표식(`triggerRun`)과 «아직 유효한가»(`beforeTurn`)도 뗀다(2026-12-26) — 둘은 그 실행의 것이지 이미 받은 사용자 말의 것이 아니다. 두면 그사이 예약·감시가
+  //  꺼지거나 지워지거나 미뤄졌을 때 사용자 말이 버려지고, 한도 재개는 이 턴이 다음 묶음을 대신 맡아 그 일을 잃는다. 자동 실행의 다음 차례는 자기 행이 건다.
+  //  답 목적지·출처는 그대로 물려받는다(보고 생략 턴은 끼워넣기를 받지 않아 여기 오지 않는다 — `turnTakesSteering`).
+  const { replyToText: _thisTurnsQuote, replyToRef: _thisTurnsRef, waiterReach: _thisTurnsWaiter, beforeTurn: _thisRunsCheck, triggerRun: _thisRun, ...turnMsg } = msg;
   // 기다리는 사람 = 남은 사람 입력을 보낸 사용자(마지막 것) — 그 턴을 연 메시지의 좌표·출처가 아니다(2026-11-19 GPT delta R3).
   const reach = [...leftover].reverse().find((s) => s.reach !== undefined)?.reach;
   return {

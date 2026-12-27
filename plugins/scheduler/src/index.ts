@@ -29,6 +29,7 @@ import {
   type EventBusEvent,
 } from "../../../src/core/eventbus.js";
 import {
+  deleteSchedule,
   expireSchedules,
   getSchedule,
   isTimer,
@@ -36,7 +37,9 @@ import {
   markSchedulerAlive,
   recordFiring as defaultRecordFiring,
   schedulerLastAlive,
+  startWait,
   updateSchedule,
+  waitStarted,
   type ScheduleRow,
 } from "../../../src/store/schedules.js";
 import type { PluginHost } from "../../../src/core/plugins/host.js";
@@ -46,8 +49,10 @@ import { runClaude } from "../../../src/core/claude.js";
 import { attachmentSenderFor, optionsPresenterFor, sessionOfDestination } from "../../../src/core/outbound.js";
 import { withPromptOptionsObservation } from "../../../src/core/prompt-options-observe.js";
 import { withExternalTurn } from "../../../src/core/inflight-turns.js";
-import { expiryBusyIds, runScheduleFiring, startScheduleFiring, type RunnerDeps } from "./runner.js";
-import { enableBlock } from "../../../src/core/schedule-timing.js";
+import { expiryBusyIds, inFlightIds, runScheduleFiring, startScheduleFiring, type RunnerDeps } from "./runner.js";
+import { enableBlock, scheduleTiming } from "../../../src/core/schedule-timing.js";
+import { CATCH_UP_WINDOW_MS, whyNoRerun } from "../../../src/core/schedule-rerun.js";
+import { waitPathState } from "../../../src/core/wait-path.js";
 import { translate } from "../../../src/core/i18n.js";
 import { setSchedulerLifecycleHooks, createSchedulerMcpServer } from "./mcp.js";
 
@@ -61,12 +66,10 @@ export interface SchedulerPluginDeps {
   aliveBeatMs?: number;
   /** cwd. 기본 process.cwd() (Phase 2 cwd_isolation 정합). */
   cwd?: string;
-  /** 회귀 전용 시계 — 실행 수락 시각(`RunnerDeps.now`)만 바꾼다. 데몬 정상 부팅 시 undefined(Date.now). */
+  /** 회귀 전용 시계 — 실행 수락(`RunnerDeps.now`)과 한도 뒤 다시 실행의 시각만 바꾼다. 데몬 정상 부팅 시 undefined(Date.now). */
   now?: () => number;
 }
 
-/** 놓친 실행 보충 창 — 이보다 오래 지난 것은 보충하지 않는다(타이머는 지운다). */
-const CATCH_UP_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** 이만큼 넘게 지나 울리면 «늦게 실행» 표식을 싣는다(타이머의 평범한 몇 ms 지연은 늦은 게 아니다). */
 const LATE_MS = 60 * 1000;
 /** setTimeout 상한(2^31-1 ms ≈ 24.8일) — 그보다 먼 시각은 나눠서 기다린다. */
@@ -387,7 +390,12 @@ class SchedulerPlugin {
       try { this.expireEnded(); } catch { /* 다음 박동에 */ }
     };
     if (this.aliveTimer !== null) clearInterval(this.aliveTimer);
-    this.aliveTimer = setInterval(beat, this.deps.aliveBeatMs ?? ALIVE_BEAT_MS);
+    this.aliveTimer = setInterval(() => {
+      beat();
+      // 부팅 순간엔 보지 않는다(아래 직접 호출은 beat 만) — 놓친 실행 보충·reboot 발화가 먼저 시작되어 칸을 비운다.
+      try { this.fireDueReruns(); } catch (e) { console.error("scheduler: 다시 실행할 회차를 못 읽었다 — 다음 박동에 다시 본다", e); }
+      try { this.fireReadyWaits(); } catch (e) { console.error("scheduler: 기다리는 경로를 못 봤다 — 다음 박동에 다시 본다", e); }
+    }, this.deps.aliveBeatMs ?? ALIVE_BEAT_MS);
     this.aliveTimer.unref?.();
     beat(); // 보충 판정은 읽어 둔 직전 값(this.lastAlive)을 쓴다 — 여기서 덮어도 된다
     let rows: ScheduleRow[];
@@ -398,9 +406,83 @@ class SchedulerPlugin {
       return;
     }
     for (const row of rows) {
+      // ★켜진 타이머는 언제나 건다 — 결과가 적힌 시각으로 «이미 울렸다» 를 짐작하지 않는다. 앞 회차 재전송의 기록이 그 시각을 옮겨, 다시 켠 회차를 잃었다.
       if (isTimer(row)) this.armTimer(row);
       else if (row.triggerType === "cron") this.catchUpMissed(row);
     }
+    // 성공해 꺼졌는데 지우기만 못 한 전용 세션 타이머·대기 — 지난 실행이 못 한 지우기를 마친다. 결과가 적힌 뒤 사람이 바꾼 행(끈 타이머)은 남긴다.
+    try {
+      const busy = new Set(inFlightIds()); // 플러그인만 다시 시작했을 때 아직 도는 대기는 끊긴 것이 아니다
+      for (const row of listSchedules({ triggerType: "once" })) {
+        if (waitStarted(row) && !busy.has(row.id)) {
+          // 이어가던 중 데몬이 죽었다 — 어디까지 했는지 모르니 다시 돌리지 않고 실패로 남긴다(자가 진단이 알린다).
+          this.firingDeps().recordFiring(row.id, { ok: false, error: translate("srv.schedule.waitInterrupted"), disable: true });
+          console.warn(`[scheduler:${row.id}] 대기 '${row.label}' — 이어가던 중 끊김 · 다시 돌리지 않는다`);
+          continue;
+        }
+        if (row.enabled || (row.originThreadKey !== null && row.waitPath === null) || row.lastStatus !== "ok" || (row.lastFiredAt ?? 0) < row.updatedAt) continue;
+        if (deleteSchedule(row.id)) console.log(`[scheduler:${row.id}] 타이머 '${row.label}' — 이미 끝났다. 남은 지우기를 마쳤다`);
+      }
+    } catch { /* 다음 부팅에 다시 본다 */ }
+  }
+
+  /**
+   * 한도로 실패한 회차 중 다시 실행할 시각이 된 것을 돌린다 (2026-12-26) — 박동마다. ★메모리 타이머를 두지 않는다: 수정·재시작·잠자기마다
+   *  다시 거는 규칙이 필요 없고, 칸(`rerun_at`)이 비면 그대로 취소다. 한 번 타이머는 울릴 시각을 같이 옮겨 두어 `armTimer` 가 맡는다.
+   *  ★칸은 여기서 비우지 않는다 — 실행이 실제로 시작될 때 실행기가 비운다(줄에서 기다리다 죽어도 잃지 않는다).
+   */
+  private fireDueReruns(): void {
+    const bus = this.bus;
+    if (bus === null) return;
+    const now = (this.deps.now ?? Date.now)();
+    const busy = new Set(inFlightIds());
+    for (const row of listSchedules()) {
+      const at = row.rerunAt;
+      if (at === null || at > now || busy.has(row.id)) continue;
+      if (isTimer(row)) {
+        // 타이머는 `armTimer` 가 맡는다 — 정산 중 DB 오류로 다시 걸지 못한 것만 여기서 건다(안 걸면 재시작 전까지 안 울린다).
+        if (row.enabled && !this.timers.has(row.id)) this.armTimer(row);
+        continue;
+      }
+      if (this.dropRerun(row, at, now)) continue;
+      // 자동 만료로 꺼진 뒤 종료 시각만 늘린 행 — 꺼져 있으니 돌지 않는다.
+      if (!row.enabled) { updateSchedule(row.id, { rerunAt: null }); continue; }
+      // 잠자기 등으로 그사이 정기 시각도 지났다 — 정기 실행이 맡는다(시작되며 칸을 비운다).
+      const next = scheduleTiming(row, at).nextRun;
+      if (next !== null && next <= now) continue;
+      console.log(`[scheduler:${row.id}] '${row.label}' 한도로 실패한 회차 다시 실행`);
+      void runScheduleFiring(row, bus, this.firingDeps(), { rerunAt: at });
+    }
+  }
+
+  /**
+   * 사용자가 할 일의 대기 — 기다리던 경로가 생겼으면 시한 전에 울린다(2026-12-26). 모델은 부르지 않는다. 최신 행·경로는 차례에서 다시 본다(`runInOrigin`).
+   *  시한이 도는 사이 와서 «합침» 으로 사라졌으면 여기서 다시 건다 — 안 걸면 재시작 전까지 시한 안내가 없다.
+   *  ★시한이 24시간 넘게 지났으면 경로가 있어도 울리지 않는다 — 부팅이 그 실패를 못 적었으면(DB 오류) 켜진 채 남아 여기로 온다. `armTimer` 가 다시 적는다.
+   */
+  private fireReadyWaits(): void {
+    const bus = this.bus;
+    if (bus === null) return;
+    const busy = new Set(inFlightIds());
+    for (const row of listSchedules({ onlyEnabled: true, triggerType: "once" })) {
+      if (row.waitPath === null || busy.has(row.id)) continue;
+      if ((row.runAt ?? 0) < Date.now() - CATCH_UP_WINDOW_MS) this.armTimer(row);
+      else if (waitPathState(row.waitPath) === "present") {
+        console.log(`[scheduler:${row.id}] 대기 '${row.label}' — 기다리던 경로가 생겼다`);
+        void runScheduleFiring(row, bus, this.firingDeps());
+      } else if (!this.timers.has(row.id)) this.armTimer(row);
+    }
+  }
+
+  /** 기다리는 사이 다시 실행하면 안 되게 됐으면 이유를 실패로 적고 알린다 — 적었으면 true. */
+  private dropRerun(row: ScheduleRow, at: number, now: number): boolean {
+    const deps = this.firingDeps();
+    const why = whyNoRerun(row, at, now, deps.cwd);
+    if (why === null) return false;
+    console.warn(`[scheduler:${row.id}] '${row.label}' ${why}`);
+    deps.recordFiring(row.id, { ok: false, error: why, rerunAt: null, ...(isTimer(row) ? { disable: true as const } : {}) });
+    this.bus?.publish({ type: "scheduler.error", ts: Date.now(), payload: { scheduleId: row.id, phase: "runClaude", error: why, label: row.label, destTarget: row.destTarget, willRetry: false } });
+    return true;
   }
 
   /**
@@ -408,14 +490,14 @@ class SchedulerPlugin {
    *  그보다 오래면 울리지 않고 **실패로 꺼 둔 채 남긴다**(2026-12-21 정태님 D3 — 종전엔 로그 한 줄만 남기고 지워 사용자가 안 울린 걸 몰랐다.
    *  실패 기록을 자가 진단이 한 번 알리고, 꺼진 행은 다음 부팅에 다시 걸리지 않는다). setTimeout 상한(약 24.8일)을 넘는 시각은 상한마다 다시 건다.
    */
-  private armTimer(row: ScheduleRow): void {
+  private armTimer(row: ScheduleRow, minWaitMs = 0): void {
     this.unregisterCron(row.id);
     const bus = this.bus;
     if (bus === null || row.runAt === null) return;
     const now = Date.now();
     if (row.runAt < now - CATCH_UP_WINDOW_MS) {
       try {
-        this.firingDeps().recordFiring(row.id, { ok: false, error: translate("srv.schedule.timerMissed", { at: new Date(row.runAt).toISOString() }) });
+        this.firingDeps().recordFiring(row.id, { ok: false, error: translate("srv.schedule.timerMissed", { at: new Date(row.runAt).toISOString() }), disable: true });
         updateSchedule(row.id, { enabled: false });
       } catch { /* 다음 부팅에 다시 본다 */ }
       console.warn(`[scheduler:${row.id}] 타이머 '${row.label}' — 울릴 시각(${new Date(row.runAt).toISOString()})이 24시간 넘게 지나 울리지 않음 · 실패로 꺼 둔 채 남긴다(자가 진단이 알린다)`);
@@ -424,13 +506,22 @@ class SchedulerPlugin {
     const id = row.id;
     const t = setTimeout(() => {
       this.timers.delete(id);
-      const cur = getSchedule(id);
-      if (cur === undefined || !cur.enabled || cur.runAt === null) return;
-      if (cur.runAt > Date.now()) { this.armTimer(cur); return; } // 상한에 걸려 일찍 깼다 — 남은 만큼 다시
+      let cur: ScheduleRow | undefined;
+      try {
+        cur = getSchedule(id);
+        if (cur === undefined || !cur.enabled || cur.runAt === null) return;
+        if (cur.runAt > Date.now()) { this.armTimer(cur); return; } // 상한에 걸려 일찍 깼다 — 남은 만큼 다시
+        if (cur.rerunAt !== null && this.dropRerun(cur, cur.rerunAt, (this.deps.now ?? Date.now)())) return;
+      } catch (e) {
+        // DB 를 못 읽었다 — 여기서 던지면 데몬이 종료된다. 타이머는 다음 회차가 없으니 버리지 않고 조금 뒤 다시 본다.
+        console.error(`[scheduler:${id}] 타이머 행을 못 읽었다 — ${CRON_WAIT_MS / 1000}초 뒤 다시 본다:`, e);
+        this.armTimer(row, CRON_WAIT_MS);
+        return;
+      }
       const late = Date.now() - cur.runAt >= LATE_MS ? { lateFrom: cur.runAt } : undefined;
       if (late !== undefined) console.log(`[scheduler:${id}] 타이머 '${cur.label}' 늦게 울림 — 원래 시각 ${new Date(cur.runAt).toISOString()}(데몬이 꺼져 있었다)`);
       void runScheduleFiring(cur, bus, this.firingDeps(), late);
-    }, Math.min(Math.max(0, row.runAt - now), MAX_TIMEOUT_MS));
+    }, Math.min(Math.max(minWaitMs, row.runAt - now), MAX_TIMEOUT_MS));
     t.unref?.();
     this.timers.set(id, t);
   }
@@ -542,10 +633,11 @@ const runInOrigin = async (input: Parameters<RunnerDeps["runClaude"]>[0], origin
   const late = run.lateFrom !== undefined ? ` · 늦게 — 원래 ${new Date(run.lateFrom).toISOString()}` : "";
   const r = await runTriggerInSession({
     origin,
-    marker: `${run.once === true ? "타이머" : "스케줄"} #${run.id} 실행${late}`,
+    marker: `${run.wait === true ? "대기" : run.once === true ? "타이머" : "스케줄"} #${run.id} 실행${late}`,
     triggerRun: run,
     label: "scheduler",
     turnOrigin: "schedule",
+    ...(run.wait === true ? { onStart: () => startWait(run.id) } : {}),
     // 차례가 왔을 때 **최신 행**으로 — 기다리는 사이 바뀐 지시·목적지를 쓴다(아스트라 10-20 P1). 전용 세션 줄의 Object.assign 과 같은 판단.
     atTurn: () => {
       const latest = getSchedule(run.id);
@@ -555,12 +647,18 @@ const runInOrigin = async (input: Parameters<RunnerDeps["runClaude"]>[0], origin
       // ★줄에서 기다리는 사이 예정 시각이 **미래로 바뀌었다**(2026-10-23 한도 자동 이어가기 §3.9-a) — 옛 차례로 돌지 않는다. 실행기가 새 시각에 다시 건다.
       //  «미래» 만 보면 안 된다 — 미래 타이머의 «지금 실행»(`run_schedule`)도 같은 문을 지나는데, 시각이 그대로면 미뤄진 게 아니다(GPT 검토 R1).
       if (isTimer(latest) && latest.runAt !== null && latest.runAt > Date.now() && latest.runAt !== input.slot?.firedRunAt) return "rescheduled";
+      let seen = "";
+      if (latest.waitPath !== null) {
+        const present = waitPathState(latest.waitPath) === "present";
+        if (!present && latest.runAt !== null && latest.runAt > Date.now()) return "waiting"; // 그새 사라졌다 — 시한까지 계속 기다린다
+        seen = `${present ? "기다리던 경로가 있음" : "시한까지 경로가 확인되지 않음"}: ${latest.waitPath}\n메모: `;
+      }
       // 이 실행이 실제로 쓴 행 상태 — 실행기가 정산 기준으로 읽는다(반환값이 아니라 실행기가 만든 칸: 핸들러가 던져도 남는다).
       if (input.slot !== undefined) input.slot.turnRunAt = latest.runAt;
-      return { text: latest.prompt, ...(latest.reportDefault === "omit" ? { reportDefault: "omit" as const } : {}), dest: { channel: latest.destChannel, target: latest.destTarget } };
+      return { text: `${seen}${latest.prompt}`, ...(latest.reportDefault === "omit" ? { reportDefault: "omit" as const } : {}), dest: { channel: latest.destChannel, target: latest.destTarget } };
     },
   });
-  if ("skipped" in r) return { text: "", skipped: r.skipped as "deleted" | "disabled" | "moved" | "origin-gone" | "not-run" | "rescheduled" };
+  if ("skipped" in r) return { text: "", skipped: r.skipped as "deleted" | "disabled" | "moved" | "origin-gone" | "not-run" | "rescheduled" | "waiting" };
   return { text: "", inOrigin: r };
 };
 

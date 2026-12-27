@@ -516,6 +516,12 @@ export const describeBasePool = (
   return pool.length > 0 ? { specs, source: "profile", profile: name } : { specs, source: "builtin", profileUnresolved: name };
 };
 
+/** 지금 고를 풀을 기억해 두고, 나중에 부르면 그때도 같은지 답한다(모델·강도·속도까지) — 턴 입력 `modelUnchanged` 를 만드는 한 곳. */
+export const watchPool = (read: () => readonly ModelSpec[]): (() => boolean) => {
+  const then = JSON.stringify(read());
+  return () => JSON.stringify(read()) === then;
+};
+
 /**
  * **기본 풀** — 기본 프로파일의 첫 풀, 안 풀리면 빌트인, 둘 다 없으면 `[]`. 메인 턴(`resolveModelSpecs`)과
  * 프로파일이 없는 등급 이름(`resolveTier`)이 **같은 답**을 쓴다(2026-10-22 — 두 곳이 갈려 화면과 실행이 달랐다).
@@ -1734,7 +1740,7 @@ const persistOutput = (
   //  가는데, 이 호출이 Codex 갈래 안에만 있어 정리가 빠졌다. 요청 때 접기는 «들어가면 멈춤» 이라 그동안 경계에서 매번 접었다.
   // ★뒤 요약을 걸기 **전**에 넣는다 — 그 요약이 저장되면 스레드 리비전이 올라 이 측정을 무효로 알린다(순서가 반대면 요약 뒤 측정이 남는다).
   if (saved) recordMainContext(spec, input, output);
-  void compactHistoryAfterTurn(input.threadKey);
+  void compactHistoryAfterTurn(input.threadKey, { provider: cooldownKey(spec), modelUnchanged: input.modelUnchanged });
 };
 
 /**
@@ -2089,6 +2095,7 @@ export const runRegionA = async (
   // hadOverride = chain[0] 이 명시 요청 풀인가(폴백 고지·트리거 게이트).
   let chain: ModelSpec[][];
   let hadOverride: boolean;
+  let modelUnchanged = input.modelUnchanged;
   if (opts?.chain !== undefined && opts.chain.length > 0) {
     chain = opts.chain.filter((p) => p.length > 0);
     if (chain.length === 0) chain = [resolveModelSpecs(undefined, input.cwd)];
@@ -2099,6 +2106,8 @@ export const runRegionA = async (
   } else {
     chain = [resolveModelSpecs(undefined, input.cwd)];
     hadOverride = false;
+    // 라우터를 거치지 않고 기본 풀을 쓰는 턴(전용 세션 파일 감시) — 풀을 여기서 골랐으니 «그대로인가» 도 여기서 답한다(`modelUnchanged`).
+    modelUnchanged ??= watchPool(() => resolveModelSpecs(undefined, input.cwd));
   }
 
   const requestedLabel = chain[0].map(specLabel).join(",");
@@ -2108,7 +2117,7 @@ export const runRegionA = async (
   //  모든 풀·모든 후보·어댑터 내부 재시작이 **같은 객체**를 본다. 호출자가 이미 실어
   //  보냈으면(중첩 호출) 그것을 쓴다 — 그래야 «한 논리 턴» 이 위에서부터 성립한다.
   const turnReplay = input.replay ?? createReplayGuard();
-  const inputWithReplay: RegionASdkInput = { ...input, replay: turnReplay };
+  const inputWithReplay: RegionASdkInput = { ...input, replay: turnReplay, ...(modelUnchanged !== undefined ? { modelUnchanged } : {}) };
 
   for (let i = 0; i < chain.length; i++) {
     const isLast = i === chain.length - 1;

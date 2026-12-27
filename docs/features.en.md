@@ -21,6 +21,7 @@ Everything else lives here. Nothing was dropped.
 - **Notices its own trouble** — it sweeps its own recent history for things that went wrong quietly (a scheduled message that never arrived, a job that died) and tells you first. Where the fix is safe and reversible — resending that one message, say — it just does it and says so; anything else it brings to you.
 - **When it stalls, it says so** — if a tool hangs with no response, it tells you on screen, and pings your Telegram if that's where you were talking. If nothing comes back it cuts the turn. No more wondering whether it's working or stuck.
 - **Rename a conversation by asking** — "call this one 'billing refactor'" is enough. Handy once several conversations are running at once.
+- **Pass a message to another conversation** — ask something like "tell the 'billing refactor' conversation to run the tests first", and the assistant there handles it when its turn comes. Both conversations keep a record. Replies continue in the receiving conversation, and approvals from the first one don't carry over.
 - **Your data stays home** — sessions, memory, and the database all live locally under `~/.tiguclaw`.
 - **Ask from the dashboard, get pinged on Telegram** — flip 📤 in the composer to mirror replies to another channel, so long jobs that finish while you're away still reach your phone. **Reply to that message and it lands back in the conversation that produced it** — even when several conversations share one chat.
 - **It suggests your next message** — after a turn, a grey draft sits in the composer; Tab (or tap the input on mobile) fills it in. Sending is still yours. It costs a few tokens per turn, so you can turn it off in **Settings**.
@@ -78,6 +79,7 @@ Talk to it like a capable teammate — from Telegram, the CLI, or HTTP. A few ex
 - "Remember that I prefer TypeScript and 2-space indents." → it persists across every chat.
 - "Every weekday at 9am, send me a summary of X."
 - "Check in 30 minutes whether the build finished." → a one-shot timer; it follows up in the conversation where you asked.
+- "Carry on once I've installed this." → if a new file or folder shows that you're done, it picks up on its own. If nothing appears by the time limit, it tells you once. For steps it can't detect that way, such as signing in, you press a "Done" button.
 - "What did we decide about the database last week?"
 
 **Make it yours — just by asking**
@@ -102,7 +104,7 @@ This applies to file links and attachment cards in dashboard conversations.
 | Documents such as PowerPoint or Excel | Default app | Download |
 | Archives, executables, unknown types | Download | Download |
 
-- Markdown shows formatted, and you can switch to the raw text. HTML and SVG are shown as text, never run. For text over 2MB, the new tab says why it can't be shown and offers a download button.
+- Markdown shows formatted, and you can switch to the raw text. Relative links inside a document (`../notes/plan.md`) open from that document's folder, so you can move from one document to the next. Relative links in attached documents don't open because the original location is unknown. Documents over 200,000 characters show only as raw text, but you can still click the file links in them. HTML shows as a web page, and you can switch to the source. Scripts don't run, and outside addresses and neighboring files aren't loaded, so self-contained pages work best. When you're viewing the original file on the computer running tiguclaw, press "Open in the default app" on that screen to switch over. In the default app, scripts run and it may connect to outside addresses. SVG is shown as text. For text over 2MB, the new tab says why it can't be shown and offers a download button.
 - Only files inside a registered project folder or the `workspace` folder in your tiguclaw home (where the assistant works) open in the default app. Other documents, and documents you attached, download instead.
 - You count as being on the computer running tiguclaw when you connect through that computer's own address, such as `localhost`. If you go through a Tailscale name or a proxy, you're treated as another device even on the same computer. A remote connection through an SSH tunnel, on the other hand, can look like the same computer.
 

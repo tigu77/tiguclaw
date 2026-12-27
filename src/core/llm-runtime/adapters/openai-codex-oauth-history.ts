@@ -1406,11 +1406,11 @@ async function summarizeViaCodex(
  * 6b — 압축 계획 (순수 함수, LLM·DB 호출 0, 결정적 → 단위 테스트 용이).
  *
  * 입력: watermark 이후 전체 타임라인(allTurns, ts ASC, id 동반) + 현재 watermark.
- * 출력: 이번에 *접을* 오래된 턴 목록(toFold)과, 접은 뒤의 새 watermark(nextWatermark).
+ * 출력: 이번에 *접을* 오래된 턴 목록(toFold, 시각순)과, 접은 뒤의 새 watermark(nextWatermark = 접은 것 중 가장 큰 id —
+ *  이 값 이하인 미요약 턴은 전부 toFold 에 있다).
  *
- * 트리거 가드: 미요약(= watermark 이후) 턴 수가 TRIGGER_TURNS 이하면 압축 불요
- * (needed=false, toFold=[]). 초과 시에만 [가장 오래된 … (len - keepRecent)] 를 접는다.
- * 최근 keepRecent 턴은 항상 원문 유지(최신 맥락 손상 0). 매 턴 재요약 방지 핵심.
+ * 트리거 가드: 미요약(= watermark 이후) 글자가 triggerChars 이하면 압축 불요(needed=false, toFold=[]).
+ * 초과 시에만, 원문으로 남길 최근 턴(최대 keepRecent, keepRecentChars 까지 · 최신 2턴은 항상)보다 id 가 작은 턴을 예산까지 접는다.
  */
 export interface HistoryCompactionPlan {
   needed: boolean;
@@ -2101,6 +2101,7 @@ const loadHistoryTurns = (
 /** 잘라 접을 때 앞에서 남기는 최대 길이 — 사용자 메시지의 지시(머리말)가 들어갈 만큼. 나머지는 끝(결론)에 준다. */
 const FOLD_KEEP_HEAD_CHARS = 4_000;
 
+/** `unit` 은 **번호순**이다 — 마지막이 새 워터마크이자 줄일 대상(예산을 넘긴 턴)이다. 시각순 재배열은 부르는 쪽이 뒤에 한다. */
 const foldOversizeUnit = (unit: CodexTurnWithId[], budget: number, itemCount: number, historyChars: number): HistoryCompactionPlan => {
   const capacity = budget * CODEX_FOLD_MAX_CHUNKS;
   const promptLen = foldPromptOf(unit).length;
@@ -2146,16 +2147,7 @@ export const planHistoryCompaction = (
   //  1~2턴만 접는 요약이 나가고(호출 2배), 30턴이 예산을 넘으니 창도 계속 밀린다(실측 스레드 scheduler:21 이
   //  최근 30턴 125,245자로 정확히 이 구간). 이력 예산이 글자이니 보존도 글자로 맞춘다 — 최신 한 쌍(2턴)은 늘 남긴다.
   const keepRecentMax = opts?.keepRecent ?? CODEX_HISTORY_COMPACT_KEEP_RECENT;
-  let keepRecent = keepRecentMax;
-  if (opts?.keepRecentChars !== undefined) {
-    let n = 0, chars = 0;
-    for (let i = unsummarizedTurns.length - 1; i >= 0 && n < keepRecentMax; i--) {
-      chars += turnSize(unsummarizedTurns[i] ?? {});
-      if (n >= 2 && chars > opts.keepRecentChars) break;
-      n += 1;
-    }
-    keepRecent = n;
-  }
+  const sizeOf = (ts: readonly CodexTurnWithId[]): number => ts.reduce((n, t) => n + turnSize(t), 0);
 
   // ★임계를 **글자 수**로 본다 (2026-08-01, 실측 근거).
   //  종전엔 턴 개수(100)뿐이었는데, 턴 수는 크기를 전혀 대변하지 못했다 —
@@ -2165,19 +2157,32 @@ export const planHistoryCompaction = (
   //  글자로 통일하면 접는 예산(maxFoldChars)과 **같은 단위**가 돼 "따라잡는가" 를 계산할 수 있다.
   //  ★턴 수 하한은 따로 두지 않는다 — 아래 keepRecent 가 이미 그 역할을 한다
   //   (턴이 keepRecent 이하면 접을 게 없어 트리거가 무의미해진다).
-  const totalChars = unsummarizedTurns.reduce(
-    (n, t) => n + turnSize(t),
-    0,
-  );
-  if (totalChars <= triggerChars) {
+  if (sizeOf(unsummarizedTurns) <= triggerChars) {
     return { needed: false, toFold: [], nextWatermark: currentWatermark, historyChars: 0 };
   }
-  // 최근 keepRecent 는 원문 유지, 그 이전만 접는다.
-  const foldCount = unsummarizedTurns.length - keepRecent;
-  if (foldCount <= 0) {
+  // ★최근은 **시각순**으로 고르고, 접는 것은 **번호순**으로 자른다 (2026-12-26, docs/decisions/2026-12-26-compaction-row-coverage.md).
+  //  워터마크는 «이 번호 이하는 전부 요약에 있다» 는 뜻인데 이력은 시각순이다. 늦게 저장된 기록이 끼면 두 순서가 엇갈려, 시각순으로 자르고
+  //  마지막 번호를 적으면 뒤에 남은 작은 번호는 영영 빠지고(5행) 앞에서 접힌 큰 번호는 또 접혔다(7행). 번호순으로 자르면 접은 것이 곧
+  //  «워터마크 이하 전부» 다. 남는 것은 «최근 행 중 가장 작은 번호» 부터라, 그 사이에 낀 옛 행도 함께 남고 크기는 그것까지 센다.
+  const keepChars = opts?.keepRecentChars ?? sizeOf(keepRecentMax > 0 ? unsummarizedTurns.slice(-keepRecentMax) : []);
+  let keptFrom = Number.POSITIVE_INFINITY;
+  let older = unsummarizedTurns.length - 1;
+  for (let n = 0; older >= 0 && n < keepRecentMax; older--, n++) {
+    const from = Math.min(keptFrom, unsummarizedTurns[older]!.id);
+    if (n >= 2 && sizeOf(unsummarizedTurns.filter((t) => t.id >= from)) > keepChars) break;
+    keptFrom = from;
+  }
+  const candidates = unsummarizedTurns.filter((t) => t.id < keptFrom).sort((a, b) => a.id - b.id);
+  if (candidates.length === 0) {
+    // 옛 행이 있는데도 못 접는다 = 남길 최근 행이 가장 작은 번호를 가졌다. 요약을 부르지 않고 다음 문답을 기다린다.
+    if (older >= 0) {
+      console.warn(`[codex-history] 접을 자리가 없다 — 원문으로 남길 최근 턴의 id(${keptFrom})가 미요약 ${unsummarizedTurns.length}턴 중 가장 작다(시각과 저장 순서가 엇갈림). 새 대화가 쌓이면 다시 본다`);
+    }
     return { needed: false, toFold: [], nextWatermark: currentWatermark, historyChars: 0 };
   }
-  const candidates = unsummarizedTurns.slice(0, foldCount);
+  /** 요약기에는 대화 순서(시각순)로 보인다. */
+  const place = new Map(unsummarizedTurns.map((t, i) => [t.id, i]));
+  const inTalkOrder = (ts: CodexTurnWithId[]): CodexTurnWithId[] => [...ts].sort((a, b) => place.get(a.id)! - place.get(b.id)!);
 
   // ★한 번에 접는 양을 **글자 수로 묶는다** (2026-07-29 실사고).
   //
@@ -2217,11 +2222,12 @@ export const planHistoryCompaction = (
     const prev = toFold[0];
     const unit = toFold.length === 0 ? [t] : toFold.length === 1 && prev?.role === "user" && t.role === "assistant" ? [prev, t] : undefined;
     if (unit === undefined) break;
-    return foldOversizeUnit(unit, budget, t0.items?.length ?? 0, (unit.length === 2 ? historyChars : 0) + turnSize(t0));
+    const plan = foldOversizeUnit(unit, budget, t0.items?.length ?? 0, (unit.length === 2 ? historyChars : 0) + turnSize(t0));
+    return { ...plan, toFold: inTalkOrder(plan.toFold) };
   }
-  // 접힌 마지막 턴의 transcript id 가 새 watermark (그 id 이하 = 요약에 흡수됨).
+  // 번호순 마지막 = 접은 것 중 가장 큰 id 가 새 watermark (그 id 이하 = 전부 요약에 흡수됨).
   const last = toFold[toFold.length - 1] as CodexTurnWithId;
-  return { needed: true, toFold, nextWatermark: last.id, historyChars };
+  return { needed: true, toFold: inTalkOrder(toFold), nextWatermark: last.id, historyChars };
 };
 
 /** 요약 합성 턴 1개 ([summary] → user role 스캐폴딩 메시지). 빈 요약이면 undefined. */
@@ -2503,6 +2509,12 @@ const compactionDiag = (
   `threadKey=${threadKey} fold=${plan.toFold.length}턴/원문 ${plan.historyChars}자·입력 ${promptChars}자 ` +
   `watermark=${watermark}→${plan.nextWatermark} 워터마크뒤=${totalTurns}턴`; // 적재가 워터마크 뒤만 읽는다(2026-10-15) — «전체» 가 아니다
 
+/** `/compact` 가 요약에 실패했거나 도중에 멈췄다 — 그 뒤에서 기다리던 후속 판단이 같은 원문을 곧바로 다시 부르지 않게 한다. */
+const noteManualFailure = (threadKey: string): void => {
+  const run = postTurnRuns.get(threadKey);
+  if (run !== undefined) run.manualFailures += 1;
+};
+
 const compactThreadNowUnlocked = async (
   channel: ChannelName,
   threadKey: string,
@@ -2555,6 +2567,7 @@ const compactThreadNowUnlocked = async (
     //  5자짜리를 통과시켜 compactedThrough 를 확정했다 — 자동 경로만 고쳤으면 반쪽이다.
     //  (회귀의 배선 단언이 이 두 번째 쓰기 경로를 잡아냈다.)
     if (!isUsableSummary(fresh)) {
+      noteManualFailure(threadKey);
       const got = fresh.trim().length;
       noteCompactionOutcome(threadKey, false, translate("srv.compact.summaryCharsManual", { n: got }), prompt.length);
       return {
@@ -2578,6 +2591,7 @@ const compactThreadNowUnlocked = async (
       summaryChars: fresh.trim().length,
     };
   } catch (e) {
+    noteManualFailure(threadKey);
     // 사용자가 멈춘 것은 실패로 세지 않는다(`isCancelled` 머리말). ★오류 모양이 아니라 **이 명령의
     //  신호**로 판정한다 — 요약 호출의 무응답 타임아웃도 AbortError 라, 모양으로 보면 진짜 실패가 빠진다.
     if (signal?.aborted === true) throw e;
@@ -2615,6 +2629,8 @@ export interface CompactedThreadHistory {
   summary: string;
   /** 이 id 이하는 요약에 접혔다. */
   watermark: number;
+  /** 실패·쿨다운·취소로 더 시도하지 않고 끝냈다 — 답한 뒤 접기가 곧바로 이어 가지 않는다(`compactHistoryAfterTurn`). */
+  stopped?: boolean;
 }
 
 // ─── 턴 뒤 미리 접기 (2026-09-29) ───────────────────────────────────────────────────────────
@@ -2626,9 +2642,16 @@ export interface CompactedThreadHistory {
  *  기다리지 않고 지금 있는 요약과 최근 대화로 답한다(`storedThreadHistory`, 2026-12-25).
  * ★파생 스레드(매니저·에이전트·스케줄 등)는 대상이 아니다 — 뒤이어 쓸 사람이 없거나(1회성) 기다리는 사람이 없다.
  */
-const lastCompactArgs = new Map<string, CompactArgs>();
-/** 턴 뒤 접기가 이미 줄 서 있거나 도는 스레드 — 같은 스레드에 두 번 걸지 않는다. */
-const postTurnQueued = new Set<string>();
+const lastCompactArgs = new Map<string, { args: CompactArgs; boundary: number }>();
+/** 접는 동안 끝난 턴의 설정과, 그것을 이제 쓰면 안 되는 이유(`stale` — 없으면 undefined). 잠금을 얻은 뒤에 묻는다. */
+interface OverlappedTurn { args: CompactArgs; stale: () => string | undefined }
+/**
+ * 턴 뒤 접기가 줄 서 있거나 도는 스레드 — 같은 스레드에 두 번 걸지 않는다. `next` 는 그동안 끝난 턴 중 **마지막 것 하나**다(`null` = 끝났지만 쓸 설정이 없다 — 앞 턴 것으로 돌아가지 않는다)
+ *  (2026-12-26, docs/decisions/2026-12-26-compaction-overlapped-turns.md). 도는 접기는 시작할 때 읽은 이력만 접으므로, 끝난 뒤 그것으로 한 번 더 판단한다.
+ *  `manualFailures` 는 그동안 실패·취소로 끝난 `/compact` 수 — 그전에 끝난 턴의 판단이 같은 원문을 곧바로 다시 부르지 않게.
+ */
+interface PostTurnRun { next?: OverlappedTurn | null; manualFailures: number; done?: Promise<void> }
+const postTurnRuns = new Map<string, PostTurnRun>();
 /**
  * ★스레드별 **요약 잠금** — 요약을 쓰는 세 경로(요청 때·답한 뒤 뒤에서·수동 `/compact`)가 모두 이 줄에 선다
  *  (2026-09-29 아스트라 검토 P4: 수동 `/compact` 가 대기·경합 확인을 우회해 뒤에서 끝난 요약을 덮고, `/clear` 뒤 옛 요약을
@@ -2686,6 +2709,8 @@ export const withThreadCompactionLock = async <T>(
  * 그걸 놓친다. 줄에 새로 붙으면 그것까지 기다린다. 실패는 삼킨다(각 요약이 이미 자기 실패를 기록한다).
  */
 export const settleThreadCompaction = async (threadKey: string): Promise<void> => {
+  // 턴 뒤 접기는 이어 판단까지가 한 덩어리다 — 두 접기 사이엔 줄이 잠깐 빈다.
+  await postTurnRuns.get(threadKey)?.done;
   for (let t = threadLocks.get(threadKey); t !== undefined; t = threadLocks.get(threadKey)) {
     await t.catch(() => undefined);
     if (threadLocks.get(threadKey) === t) return; // 항목 정리가 아직 안 돈 것 — 줄은 이미 끝났다
@@ -2700,30 +2725,75 @@ export const compactAfterThisTurn = (args: CompactArgs): void => {
   // ★바운드 (2026-10-15 재검토) — 저장이 없는 내부 호출(`job-progress:<id>` 등)은 답한 뒤 접기가 꺼내 가지 않아 키마다 쌓였다.
   //  요청과 저장 사이에 다른 대화 1,000개가 끼는 일은 없다 — 넘치면 가장 오래된 것부터.
   lastCompactArgs.delete(args.threadKey);
-  lastCompactArgs.set(args.threadKey, args);
+  lastCompactArgs.set(args.threadKey, { args, boundary: getContextBoundary(args.channel, args.threadKey) });
   if (lastCompactArgs.size > CAP_USED_MAX) lastCompactArgs.delete(lastCompactArgs.keys().next().value as string);
 };
 
-/** 저장이 끝난 직후 공통 경로(facade)가 부른다 — 이번 턴에 이력을 조립한 어댑터가 없으면 아무것도 안 한다. */
-export const compactHistoryAfterTurn = (threadKey: string): Promise<void> | undefined => {
-  const args = lastCompactArgs.get(threadKey);
+/**
+ * 저장이 끝난 직후 공통 경로(facade)가 부른다 — 이번 턴에 이력을 조립한 어댑터가 없으면 아무것도 안 한다.
+ * ★접기가 도는 중이면 이 턴의 설정을 «다음 한 건» 에 덮어쓰고, 접기가 끝난 뒤 최신 저장 상태로 **한 번** 더 판단한다(필요 없으면 요약 0회).
+ *  다시 돌게 하는 것은 새로 끝난 턴뿐이다 — 접기가 스스로 다음을 예약하지 않는다.
+ */
+export const compactHistoryAfterTurn = (
+  threadKey: string,
+  /** 답을 만든 모델의 쿨다운 키와, 그 턴의 모델 선택이 지금도 그대로인지 묻는 함수 — 접는 동안 끝난 턴에만 쓴다. */
+  answered?: { provider: string; modelUnchanged?: () => boolean },
+): Promise<void> | undefined => {
+  const last = lastCompactArgs.get(threadKey);
   lastCompactArgs.delete(threadKey);
   // ★취소된 턴이 남긴 설정은 쓰지 않는다 (2026-10-18 적대 검토 P3-1) — 그 요약 클로저는 이미 끊긴 신호를 잡고 있어, 다음 턴(예: Claude)
   //  뒤에 돌면 요약 0회로 «요약 취소됨» 만 찍고 미리 접기 한 번이 사라졌다. 다음 요청이 다시 판정한다.
-  if (args?.signal?.aborted === true) return undefined;
-  if (args === undefined || isDerivedThread(threadKey) || postTurnQueued.has(threadKey)) return undefined;
-  postTurnQueued.add(threadKey);
-  // 접을지·얼마나의 기준은 드라이버(`compactThreadHistoryUnlocked` 의 postTurn 분기)에 있다 — 직전 크기로 판정, 몫 0 저수위까지.
-  const budget = args.capFor !== undefined ? { ...args.budget, capChars: args.capFor() } : args.budget;
-  const job: Promise<void> = compactThreadHistory({ ...args, budget, postTurn: true, signal: undefined })
-    .then(() => undefined)
-    .catch((e: unknown) => {
-      console.warn(`[${args.adapter} 6b] 턴 뒤 미리 접기 실패(다음 요청 때 다시 판정) — ${e instanceof Error ? e.message : String(e)}`);
-    })
-    .finally(() => {
-      postTurnQueued.delete(threadKey);
-    });
-  return job;
+  const args = last?.args.signal?.aborted === true ? undefined : last?.args;
+  const running = postTurnRuns.get(threadKey);
+  if (running !== undefined) {
+    // 마지막에 끝난 턴이 이긴다. 답한 모델이 남긴 설정이 아니면(Claude 가 답함 · 앞 후보가 조립하고 실패함) 비운다 — 앞 모델의 설정·인증으로 돌아가지 않는다.
+    const failures = running.manualFailures;
+    running.next = last === undefined || args === undefined || (answered !== undefined && answered.provider !== args.provider) ? null : {
+      args,
+      stale: () =>
+        running.manualFailures !== failures ? "그 뒤 /compact 가 실패·취소로 끝났다"
+        : getContextBoundary(args.channel, threadKey) !== last.boundary ? "대화를 비웠다"
+        : answered?.modelUnchanged?.() === false ? "모델을 바꿨다"
+        : undefined,
+    };
+    return undefined;
+  }
+  if (args === undefined || isDerivedThread(threadKey)) return undefined;
+  const run: PostTurnRun = { manualFailures: 0 };
+  postTurnRuns.set(threadKey, run);
+  run.done = (async () => {
+    try {
+      let stopped = await compactOnceAfterTurn(args);
+      for (let turn = run.next; turn; turn = run.next) {
+        run.next = undefined;
+        const { args: later, stale } = turn;
+        const log = (what: string): void => console.log(`[${later.adapter} 6b] 접는 동안 끝난 턴의 후속 판단 — ${what} threadKey=${threadKey}`);
+        if (stopped) { log("안 함(앞 접기가 실패·쿨다운·취소로 끝났다, 다음 턴 뒤에 판단)"); return; }
+        // ★잠금을 얻은 **뒤에** 본다 — `/compact` 뒤에서 기다리는 사이에도 바뀔 수 있다. 더 나중에 끝난 턴이 있으면 그것만 판단한다.
+        const proceed = (): boolean => {
+          const why = run.next !== undefined ? "더 나중에 끝난 턴이 있다" : stale();
+          log(why === undefined ? "최신 상태로 판단한다" : `안 함(${why})`);
+          return why === undefined;
+        };
+        stopped = await compactOnceAfterTurn({ ...later, proceed });
+      }
+    } finally {
+      postTurnRuns.delete(threadKey);
+    }
+  })();
+  return run.done;
+};
+
+/** 턴 뒤 접기 한 번. 돌려주는 값 = 실패·쿨다운·취소로 끝났나. 던지지 않는다. */
+const compactOnceAfterTurn = async (args: CompactArgs): Promise<boolean> => {
+  try {
+    // 접을지·얼마나의 기준은 드라이버(`compactThreadHistoryUnlocked` 의 postTurn 분기)에 있다 — 직전 크기로 판정, 몫 0 저수위까지.
+    const budget = args.capFor !== undefined ? { ...args.budget, capChars: args.capFor() } : args.budget;
+    return (await compactThreadHistory({ ...args, budget, postTurn: true, signal: undefined })).stopped === true;
+  } catch (e) {
+    console.warn(`[${args.adapter} 6b] 턴 뒤 미리 접기 실패(다음 요청 때 다시 판정) — ${e instanceof Error ? e.message : String(e)}`);
+    return true;
+  }
 };
 
 /** 경합으로 저장을 버렸을 때 — 지금 저장된 상태를 그대로 돌려준다(요청 때는 그걸로 조립한다). */
@@ -2771,6 +2841,8 @@ const compactThreadHistoryUnlocked = async (args: {
   capFor?: () => number;
   /** 턴 뒤 미리 접기로 부르는 것인가(`compactHistoryAfterTurn`) — 설정을 다시 기억하지 않고, 패스를 더 돈다. */
   postTurn?: boolean;
+  /** 접는 동안 끝난 턴의 후속 판단만 넘긴다 — 잠금을 얻은 뒤 한 번 묻고, 아니면 아무것도 접지 않는다. */
+  proceed?: () => boolean;
   /**
    * 참이면 **다음 패스를 시작하지 않는다** — 뒤에 `/compact` 가 줄을 섰다(잠금이 넘긴다, 답변 뒤 접기에만. 사용자 메시지는 줄을 서지
    *  않는다). 이미 돈 패스의 결과는 유효하므로 그대로 저장한다. 남은 몫은 다음 답변 뒤 접기가 맡는다.
@@ -2781,6 +2853,11 @@ const compactThreadHistoryUnlocked = async (args: {
   /** 이 호출의 기다리는 구간 참여(`compactThreadHistory` 가 만든다, #3) — 시작 알림·결과를 여기 모은다. */
   progress?: ProgressHandle;
 }): Promise<CompactedThreadHistory> => {
+  if (args.proceed?.() === false) return reloadedHistory(args);
+  /** 실패·쿨다운·취소로 멈췄나 — 뒤 회차가 성공하면 풀린다. */
+  let stopped = false;
+  /** 그사이 대화가 바뀌어 결과를 버리고 나간다 — 앞 회차의 실패는 남는다. */
+  const discarded = (): CompactedThreadHistory => ({ ...reloadedHistory(args), stopped });
   const progress = args.progress;
   const when = args.postTurn === true ? "(턴 뒤)" : "(요청 때)";
   // ★경합 가드 — 뒤에서 접는 동안 `/clear`·스케줄 경계·다른 요약이 상태를 바꾸면 옛 결과를 **써넣으면 안 된다**
@@ -2886,6 +2963,7 @@ const compactThreadHistoryUnlocked = async (args: {
           `(oldest-drop 폴백, watermark 유지 → 해제 후 재시도)`,
       );
       noteCompactionOutcome(args.threadKey, false, translate("srv.compact.cooldown"), prompt.length, args.adapter, progress);
+      stopped = true;
       break; // 쿨다운 중엔 더 시도하지 않는다.
     } else
     try {
@@ -2898,7 +2976,7 @@ const compactThreadHistoryUnlocked = async (args: {
         plan.historyChars,
       );
       if (applied.accepted) {
-        if (!stillOurs()) return reloadedHistory(args);
+        if (!stillOurs()) return discarded();
         if (progress !== undefined) {
           progress.span.foldedTurns += applied.next.foldedTurns - foldedTurnsTotal;
           progress.span.foldedChars += applied.next.foldedChars - foldedCharsTotal;
@@ -2915,6 +2993,7 @@ const compactThreadHistoryUnlocked = async (args: {
           compactedThrough: watermark,
         });
         expectedGeneration = generation();
+        stopped = false;
         console.log(
           // ★패스 번호와 **이번 패스의** 워터마크를 싣는다 (2026-08-09). 종전엔 진단이 늘
           //  턴 시작 워터마크를 찍어, 여러 번 접게 된 뒤로 2·3회차가 전부 `0→…` 로 보여
@@ -2953,8 +3032,10 @@ const compactThreadHistoryUnlocked = async (args: {
             `→ 다음 시도 예산 ${shrinkFoldBudget(args.threadKey)}자로 축소`,
         );
         noteCompactionOutcome(args.threadKey, false, translate("srv.compact.summaryChars", { n: got }), prompt.length, args.adapter, progress);
+        stopped = true;
       }
     } catch (e) {
+      stopped = true;
       // 요약 실패/타임아웃 → 현행 oldest-drop 폴백. 턴은 깨지 않음(데몬 생존 원칙 3).
       const msg = e instanceof Error ? e.message : String(e);
       // ★★**취소는 실패가 아니다** (2026-09-15, 레드팀 O1). 요약 호출에 부모 취소를
@@ -3014,7 +3095,7 @@ const compactThreadHistoryUnlocked = async (args: {
     }
     const rec = planSummaryRecompaction(summary, summaryCap);
     if (!rec.needed) break;
-    if ((cooldownPort?.remainingMs(args.provider) ?? 0) !== 0) break;
+    if ((cooldownPort?.remainingMs(args.provider) ?? 0) !== 0) { stopped = true; break; }
     // ★요청이 재압축 호출에 들어가면 사용자가 기다린다 — 시작을 알린다(F1 «재압축만» 무표시, #3). 백그라운드 재압축만은 조용히.
     if (args.postTurn !== true && progress !== undefined) announceProgress(progress, 0);
     let folded: string;
@@ -3027,12 +3108,13 @@ const compactThreadHistoryUnlocked = async (args: {
         const prefix = rec.oldPart.slice(0, chunk * CODEX_FOLD_MAX_CHUNKS);
         const reduced = await summarizeInChunks(prefix, chunk, (piece, _, signal) =>
           args.summarize(piece, Math.max(MIN_USABLE_SUMMARY_CHARS, Math.floor(target * piece.length / prefix.length)), signal));
-        if (!isUsableSummary(reduced) || reduced.length >= prefix.length) break;
+        if (!isUsableSummary(reduced) || reduced.length >= prefix.length) { stopped = true; break; }
         folded = reduced + rec.oldPart.slice(prefix.length);
       } else {
         folded = await args.summarize(rec.oldPart, target);
       }
     } catch (e) {
+      stopped = true;
       const why = e instanceof Error ? e.message : String(e);
       if (progress !== undefined) {
         if (isCancelled(e)) progress.span.cancelled = true;
@@ -3048,6 +3130,7 @@ const compactThreadHistoryUnlocked = async (args: {
     //  아니다 — 목표를 넘겨 돌려주면 누적본이 오히려 커져 상한이 무의미해진다.
     const next = applyRecompaction(summary, folded, rec);
     if (next === null) {
+      stopped = true;
       if (progress !== undefined && progress.span.failure === undefined) {
         progress.span.failure = { reason: translate("srv.compact.recompactNoShrink"), foldChars: rec.oldPart.length };
       }
@@ -3057,7 +3140,7 @@ const compactThreadHistoryUnlocked = async (args: {
       );
       break;
     }
-    if (!stillOurs()) return reloadedHistory(args);
+    if (!stillOurs()) return discarded();
     summary = next;
     upsertThreadSummary({ threadKey: args.threadKey, summary, compactedThrough: watermark });
     expectedGeneration = generation();
@@ -3082,7 +3165,7 @@ const compactThreadHistoryUnlocked = async (args: {
   //  ★끝 알림은 기다리는 구간이 낸다(2026-11-19 #3) — 이 호출의 결과는 구간에 모였고, 구간의 마지막 참여자가 나갈 때 한 번 나간다
   //   (`closeProgressSpan`: 접은 수·재압축 횟수·경과). 같은 구간의 다른 참여자(대기 요청·백그라운드)의 결과와 합쳐진다.
 
-  return { allTurns, summary, watermark };
+  return { allTurns, summary, watermark, stopped };
 };
 
 type CompactArgs = Parameters<typeof compactThreadHistoryUnlocked>[0];

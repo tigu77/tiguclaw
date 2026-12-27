@@ -7,6 +7,10 @@
  *  ⑤ 외부 기여(ext·실행 제한·children) ⑥ 스킬로 보내기(대상 재확인·대화 귀속·데이터 한 줄·발신 안내) ⑦ 첨부 카드 · 승격 · 다운로드 · 복사
  *  ⑧ 누르기 = 열기(2026-12-24 §14) — 형식 × 보고 있는 기기 · 막힌 팝업 · 거절 뒤의 다음 길 · 메뉴의 «열기»·«Finder에서 보기»
  *  ⑨ 내용 복사(2026-12-25 §14.3) — 누른 순간 시작 · 원문 그대로 · 비보안 접속 · 거절·실패면 이유와 클립보드 그대로 ⑩ 이미 연 화면의 메뉴·안내 줄(§14.4)
+ *  ⑪ HTML 은 새 탭에서 웹페이지로, 창에서는 원문으로(2026-12-26) — 스크립트를 켜지 않는 틀 · 연결부터 하는 태그·링크를 뗀다. 실제 차단은 브라우저 몫이라 여기서 못 본다
+ *  ⑫ 그 웹페이지 화면의 «기본 앱으로 열기»(2026-12-27) — 보기만 하면 0회 · 한 번 누르면 1회 · 거절되면 이유와 다음 길 · 다른 기기·첨부·다른 형식에는 없다
+ *  ⑬ 마크다운 파일 속 상대 링크(2026-12-27 §15) — 그 문서의 폴더 기준 · 새 탭·창·메뉴로 이어서 이동 · 첨부 사본과 채팅에서는 짐작하지 않는다
+ *  ⑭ 서식을 못 입히는 긴 마크다운의 원문 속 링크(2026-12-27 §15.1) — 서식 화면과 같은 링크만 · 글자는 그대로 · 이어서 이동 · 아주 큰 문단은 해석하지 않는다
  * 등급: **동작** — 진짜 대시보드 파일을 미니 DOM 에서 돌린다. 실제 브라우저·실기기의 길게 누르기는 여기서 못 본다(설계 §7 후속 확인).
  */
 import { readFileSync } from "node:fs";
@@ -22,7 +26,7 @@ const show = (v: unknown): string => JSON.stringify(v).slice(0, 900);
 const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const serialize = (n: MNode): string => n.nodeType === 3 ? esc(n._data)
   : (() => { const e = n as MElement; const t = e.tagName.toLowerCase();
-    return `<${t}${[...e.attrs].map(([k, v]) => ` ${k}="${esc(v)}"`).join("")}>${["br", "hr", "input"].includes(t) ? "" : e.childNodes.map(serialize).join("") + `</${t}>`}`; })();
+    return `<${t}${[...e.attrs].map(([k, v]) => ` ${k}="${esc(v)}"`).join("")}>${["br", "hr", "input", "img", "meta", "link"].includes(t) ? "" : e.childNodes.map(serialize).join("") + `</${t}>`}`; })();
 const installMarkdown = (dash: R): void => {
   dash.ctx.DOMParser = class {
     parseFromString(html: string): R {
@@ -30,7 +34,7 @@ const installMarkdown = (dash: R): void => {
       body.innerHTML = html;
       for (const e of body.querySelectorAll("*")) Object.defineProperty(e, "attributes", { get: () => [...e.attrs.keys()].map((name: string) => ({ name })) });
       Object.defineProperty(body, "innerHTML", { get: () => body.childNodes.map(serialize).join("") });
-      return { body };
+      return { body, head: body, querySelectorAll: (q: string) => body.querySelectorAll(q), documentElement: { get outerHTML() { return serialize(body); } } };
     }
   };
   dash.run(readFileSync(path.join(DASH_JS, "../marked.min.js"), "utf8"), "marked.min.js");
@@ -598,6 +602,131 @@ export const check: RegressionCheck = {
         page.querySelectorAll(".fv-md h1").length === 1 && (page.querySelector(".fv-close") as MElement).hidden === true && two === 2 && page.isConnected && t.doc.querySelectorAll(".fv-back").length === 1 && pageMenu !== null && !pageMenu.includes("모든 파일"), { two, pageMenu });
     }
 
+    // ── ⑬ 마크다운 파일 속 상대 링크 (§15) ─────────────────────────────────
+    {
+      const t = await boot();
+      const at = (doc: string | undefined, href: string): string | null => { t.dash.ctx["__a"] = [href, doc]; return t.dash.run("linkedFilePath(...__a)") as string | null; };
+      const DOC = "/w/docs/handoffs/inbox/인계 #1.md", WIN = "C:\\w\\docs\\in\\a.md";
+      const good: Array<[string, string, string]> = [
+        ...([["../../roadmap.md", "/w/docs/roadmap.md"], ["b.md", "/w/docs/handoffs/inbox/b.md"], ["./b.md", "/w/docs/handoffs/inbox/b.md"], ["../x/./y//z.ts", "/w/docs/handoffs/x/y/z.ts"], ["%ED%95%9C%20%EA%B8%80.md", "/w/docs/handoffs/inbox/한 글.md"], ["../", "/w/docs/handoffs"],
+          ["../../roadmap.md#L77", "/w/docs/roadmap.md"], ["b.md#v0930-공개", "/w/docs/handoffs/inbox/b.md"], ["b.ts:12", "/w/docs/handoffs/inbox/b.ts"], ["b.ts:12-20#x", "/w/docs/handoffs/inbox/b.ts"], ["b%23L7.md", "/w/docs/handoffs/inbox/b#L7.md"], ["a%252Fb.md", "/w/docs/handoffs/inbox/a%2Fb.md"],
+          ["../../../../../../etc/x.md", "/etc/x.md"], ["../../../..", "/"], ["/z/b.md", "/z/b.md"], ["/z/b.md#L3", "/z/b.md"], ["file:///z/b.md", "/z/b.md"]] as Array<[string, string]>).map(([h, p]): [string, string, string] => [DOC, h, p]),
+        [WIN, "../b.md", "C:\\w\\docs\\b.md"], [WIN, "..%5Cx%5Cb.md", "C:\\w\\docs\\x\\b.md"], [WIN, "../../../../b.md", "C:\\b.md"], [WIN, "../../..", "C:\\"], ["c:/w/a.md", "b/c.md", "c:\\w\\b\\c.md"], ["/w/a\\b/c.md", "d.md", "/w/a\\b/d.md"], ["/a.md", "b.md", "/b.md"], ["/w/100%/a%2Fb/c.md", "d.md", "/w/100%/a%2Fb/d.md"], ["/w/x:12/a.md", "b%3A7", "/w/x:12/b:7"], ["/w/a.md", "%2541%23L7", "/w/%41#L7"],
+      ];
+      const none: Array<[string | undefined, string]> = [
+        ...["", "#제목", "#L7", "~/a.md", "~", "//host/a.md", "\\\\host\\a.md", "%5C%5Chost%5Ca.md", "%2F%2Fhost/a.md", "/%2Fhost/a.md", "javascript:alert(1)", "data:text/html,x", "vscode://file/a.md", "tel:12", "localhost:3000", "C:a.md", "file:a.md", "file://host/a.md", "a%zz.md", "a%0Ab.md", "a%E2%80%AEb.md"].map((h): [string, string] => [DOC, h]),
+        ["/w/a.md", "../%5Chost/s.md"], ["/a.md", "./%5Chost/s.md"], // `..`·`.` 를 줄인 뒤에야 다른 서버 모양이 된다
+        [undefined, "b.md"], [undefined, "../../roadmap.md"], ["", "b.md"], ["a.md", "b.md"], ["\\\\host\\s\\a.md", "b.md"], ["//host/s/a.md", "b.md"],
+      ];
+      const g = good.filter(([d, h, p]) => at(d, h) !== p).map(([d, h]) => [d, h, at(d, h)]), n = none.filter(([d, h]) => at(d, h) !== null).map(([d, h]) => [d, h, at(d, h)]);
+      add("★★상대 주소는 그 문서의 폴더에서 찾는다 — `..`·`.`·한글·공백·Windows · `#…`·`:12` 는 떼고 파일만 · 절대 경로는 종전대로 · 문서 자리를 모르거나 다른 앱·다른 서버·`~`·`#` 만 있는 주소·나쁜 글자는 받지 않는다", g.length === 0 && n.length === 0, { g, n });
+    }
+    {
+      const BODY = '[로드맵](../../roadmap.md#L77) [옆][1] [웹](https://e.com/x) [자리](#제목) [절대](/z/k.md) [발표](../p.pptx) [페이지](p.html) [그림](p.png) <a href="s.md" data-file-path="/etc/passwd">꾸밈</a> [나쁨](javascript:alert(1))\n\n[1]: <보고 서.md>';
+      const files: Record<string, string> = { "/w/docs/handoffs/inbox/a.md": BODY, "/w/docs/roadmap.md": "[결정](decisions/d.md)", "/w/docs/decisions/d.md": "[돌아가기](../roadmap.md)" };
+      const t = await boot({ view: (r) => { const q = new URLSearchParams(r.url.split("?")[1]); const c = q.has("rel") ? BODY : files[q.get("path") ?? ""]; return c === undefined ? { status: 404, body: { error: "없음이유" } } : { status: 200, body: { content: c } }; } });
+      const top = (): MElement => t.doc.querySelectorAll(".fv-back").at(-1) as MElement;
+      const links = (root: MElement): Array<string | null> => root.querySelectorAll(".fv-md a").map((a) => a.getAttribute("data-file-path") ?? a.getAttribute("href"));
+      const link = (i = 0): MElement => top().querySelectorAll(".fv-md a")[i] as MElement;
+      const IN = "/w/docs/handoffs/inbox/";
+      const want = ["/w/docs/roadmap.md", IN + "보고 서.md", "https://e.com/x", null, "/z/k.md", "/w/docs/handoffs/p.pptx", IN + "p.html", IN + "p.png", IN + "s.md", null];
+      const ev = t.say("[인계](/w/docs/handoffs/inbox/a.md) [상대](b.md)", [MD]);
+      const said = ev.querySelectorAll("a").map((a) => a.getAttribute("data-file-path")).slice(0, 2);
+
+      // 창 — 미리 보기로 이어서 이동(문서마다 기준이 바뀐다), 누르면 새 탭
+      await t.preview(ev.querySelector("a") as MElement);
+      const inWindow = links(top());
+      link().click(); link(6).click(); link(7).click();
+      const tabs = t.tabs().map(decodeURIComponent);
+      t.rightClick(link()); const menu = t.menu(); t.closeMenu();
+      const trail: Array<string | null | undefined> = [];
+      for (let i = 0; i < 3; i += 1) { await t.preview(link()); trail.push(top().querySelector(".fv-title")?.textContent); }
+      t.closeView();
+      add("★★창 — 링크가 그 문서의 폴더 기준으로 살아나고(꾸민 속성·스크립트 주소는 무시) 누르면 형식별로 새 탭 · 우클릭 메뉴도 같다 · 미리 보기로 문서를 옮겨 다니면 기준도 따라간다",
+        JSON.stringify(inWindow) === JSON.stringify(want) && tabs.join() === "/file.html?path=/w/docs/roadmap.md,/file.html?path=" + IN + "p.html,/api/file-open?path=" + IN + "p.png" &&
+          menu?.[0] === "# /w/docs/roadmap.md" && menu.includes(t.i18n("file.menu.preview")) && menu.includes(t.i18n("file.menu.copyPath")) && trail.join() === "/w/docs/roadmap.md,/w/docs/decisions/d.md,/w/docs/roadmap.md", { inWindow, tabs, menu, trail });
+
+      // 첨부 사본·채팅 — 원본 자리를 모른다
+      await t.preview(ev.querySelector(".att-chip") as MElement);
+      const copy = links(top()); t.closeView();
+      add("★★첨부 사본과 채팅의 상대 링크는 짐작하지 않는다 — 절대 경로·웹 링크만 산다", JSON.stringify(copy) === JSON.stringify([null, null, "https://e.com/x", null, "/z/k.md", null, null, null, null, null]) && JSON.stringify(said) === JSON.stringify([IN + "a.md", null]), { copy, said });
+
+      // 새 탭의 화면 — 원문을 오가도 그대로다
+      t.dash.run('openFileView(null, { path: "/w/docs/handoffs/inbox/a.md", name: "a.md", mime: "", bytes: 0, origin: "", opener: null }, true)'); await t.clock.advance(5);
+      const raw = top().querySelector(".fv-raw") as MElement; raw.click(); raw.click();
+      const inTab = links(top()), k = t.tabs().length; t.fire(link(1), "keydown", { key: "Enter" });
+      add("★새 탭의 화면도 같다(원문을 다녀와도) · Enter 로도 연다", JSON.stringify(inTab) === JSON.stringify(want) && t.tabs().slice(k).map(decodeURIComponent).join() === "/file.html?path=" + IN + "보고 서.md", { inTab, tabs: t.tabs().slice(k) });
+    }
+
+    // ── ⑭ 긴 마크다운 원문 속 링크 (§15.1) ────────────────────────────────
+    {
+      const IN = "/w/docs/";
+      // 링크가 되는 자리는 «»로 표시한다 — 표시를 뺀 글이 파일 내용이고, 감싼 글자가 정확히 그 자리여야 한다.
+      const marked = [
+        "# 제목 «[결정](decisions/d.md#L7)»", "", "`[결정](decisions/d.md)` 와 \\[결정](decisions/d.md) 뒤의 «[결정](decisions/d.md)» 그리고 **굵은 «[결정](decisions/d.md)»**", "",
+        "```md", "[코드](code.md)", "```", "", "    [들여쓴 코드](code.md)", "", "<!-- [주석](note.md) -->", "",
+        "- 하나 «[가](a.md)»", "\t- 둘 `[나](b.md)` «[나](b.md)»", "", "  ```", "  [목록 코드](code.md)", "  ```", "  «[두 줄", "\t글자](c.md)» 끝", "",
+        "> 인용 «[다](<보고 서.md>)»", "> ```", "> [인용 코드](code.md)", "> ```", "",
+        "| 칸 | `[라](x.md)` |", "|---|---|", "| «[a\\|b](../t.md)» | `[c\\|d](u.md)` «[c\\|d](u.md)» |", "",
+        "«[참조][1]» «[절대](/z/k.md)» «[![그림](p.png)](q.md)» ![그림만](p.png) [웹](https://e.com/x) <https://e.com> [자리](#제목) [나쁨](javascript:alert(1)) [서버](//h/a.md) [감춤](%5C%5Ch/a.md) [앱](vscode://file/a.md) <b title=\"[속성](z.md)\">태그</b>", "",
+        // 해석 결과에서 빠지는 자리의 같은 글자 — 정의(제목 속 표기까지)·표의 남는 칸·할 일의 `[x]` — 와 서식 화면이 감추는 태그 속 링크
+        "[1]: ref.md", "[1]: later.md", "[x]: x.md \"[두 줄](no.md)\"", "", "«[두 줄", "더](two.md)» «[X]»", "", "- [ ] ", "- [x] «[x]»", "- [ ] 할 일", "",
+        "넘침 | 표", "---|---", "\f", "셋 | «[칸](cell.md)»", "하나 | 둘 | `[칸](cell.md)`", "", "«[칸](cell.md)» 앞 <script>[감춤](hide.md)</script> «[감춤](hide.md)» <style>[감춤](hide.md)", "", "«[감춤](hide.md)»", "",
+        // 문서가 직접 적은 HTML 링크는 글자로 남고 다른 링크의 대상을 바꾸지 않는다(숫자 글자 · 표나 다른 태그로 링크를 감싼 것)
+        `<table><tr>${Array.from({ length: 40 }, (_, i) => `<td><a href="wrong.md">${i}</a></td>`).join("")}</tr></table>`, "", "«[맞음](right.md)» [웹](https://example.org) <a href=\"wrong.md\">1</a>", "",
+        "<a href=\"wrong.md\"><table><tr><td>«[표 속](in.md)»</td><td>[웹](https://e.com)</td></tr></table></a>", "", "앞 <A\thref=\"wrong.md\"><table><tr><td>[웹](https://e.com)</td></tr></table></A> «[뒤](after.md)»", "",
+        "- " + "가".repeat(20_001) + " [마지막](../last.md)", "", ("나".repeat(99) + "\n\n").repeat(1900) + "끝 «[마지막](../last.md)»", "",
+      ].join("\n");
+      const PATHS = ["decisions/d.md", "decisions/d.md", "decisions/d.md", "a.md", "b.md", "c.md", "보고 서.md", "../t.md", "u.md", "ref.md", "/z/k.md", "q.md", "two.md", "x.md", "x.md", "cell.md", "cell.md", "hide.md", "hide.md", "right.md", "in.md", "after.md", "../last.md"].map((p) => p.startsWith("/") ? p : p.startsWith("../") ? "/w/" + p.slice(3) : IN + p);
+      const body = marked.replace(/[«»]/g, ""), wraps = [...marked.matchAll(/«([^»]*)»/g)].map((m) => m[1]!);
+      const files: Record<string, string> = { "/w/docs/long.md": body, "/w/docs/crlf.md": body.replace(/\n/g, "\r\n"), "/w/docs/cr.md": "옛\r줄\n" + body, "/w/last.md": "x\n\n".repeat(70_000) + "[돌아가기](docs/long.md)", "/w/docs/long.txt": body, "/w/docs/nest.md": ">".repeat(200_001) + " [깊은](a.md)" };
+      const t = await boot({ view: (r) => { const q = new URLSearchParams(r.url.split("?")[1]); return { status: 200, body: { content: q.has("rel") ? body : files[q.get("path") ?? ""] ?? "짧은 글" } }; } });
+      const top = (): MElement => t.doc.querySelectorAll(".fv-back").at(-1) as MElement;
+      const code = (): MElement => top().querySelector(".fv-code") as MElement;
+      const links = (): MElement[] => code().querySelectorAll("a") as MElement[];
+      const open = async (p: string): Promise<void> => { t.closeView(); t.dash.ctx["__p"] = p; t.dash.run('openFileView(null, { path: __p, name: __p.split("/").pop(), mime: "", bytes: 0, origin: "", opener: null })'); await t.clock.advance(5); };
+      const at = (): Array<[string, string | null]> => links().map((a) => [a.textContent, a.getAttribute("data-file-path")]);
+      const want = wraps.map((w, i): [string, string] => [w, PATHS[i]!]);
+      /** 앞에서부터 이어 붙여 «» 를 되돌린 글 — 글자와 자리를 한 번에 본다. */
+      const redrawn = (): string => code().childNodes.map((n) => (n.nodeType === 3 ? n.textContent : `«${n.textContent}»`)).join("");
+
+      await open("/w/docs/long.md");
+      const lf = { links: at(), placed: redrawn() === marked.replace(/\n$/, ""), md: top().querySelectorAll(".fv-md").length, attrs: Object.fromEntries(links()[0]!.attrs), html: links().some((a) => a.children.length > 0) };
+      add("★★긴 원문 — 서식 화면이라면 링크일 것만 그 자리에서 산다(목록·인용·표·참조·그림 링크 포함) · 코드·주석·이스케이프·속성 속 표기와 웹·위험·다른 앱 주소는 글자 · 원문 글자는 한 자도 안 바뀐다",
+        JSON.stringify(lf.links) === JSON.stringify(want) && lf.placed && lf.md === 0 && !lf.html && JSON.stringify(lf.attrs) === JSON.stringify({ "data-file-path": PATHS[0], role: "button", tabindex: "0" }), lf);
+
+      await open("/w/docs/crlf.md");
+      const crlf = [at().map(([, p]) => p).join() === PATHS.join(), code().textContent === files["/w/docs/crlf.md"]!.replace(/\n$/, "")];
+      await open("/w/docs/cr.md");
+      const cr = [at().map(([, p]) => p).join() === PATHS.join(), code().textContent === files["/w/docs/cr.md"]!.replace(/\n$/, "")];
+      await open("/w/docs/long.txt"); const txt = links().length;
+      await open("/w/docs/nest.md"); const nest = [links().length, code().textContent === files["/w/docs/nest.md"], top().querySelector(".fv-file")?.hidden === true];
+      add("★줄바꿈이 CRLF·CR 이어도 같은 자리 · 마크다운이 아니면 그대로 · 해석기가 못 읽는 글도 원문은 남는다", [...crlf, ...cr].every(Boolean) && txt === 0 && nest.join() === "0,true,false", { crlf, cr, txt, nest });
+
+      // 참조 정의와 문단이 많아도 비용이 곱으로 늘지 않는다 — marked 는 문단마다 정의 이름 전부를 훑는다(그대로 두면 이 글에 수십 초)
+      const N = 12_000, from = performance.now();
+      t.dash.ctx["__s"] = Array.from({ length: N }, (_, i) => `[ref${i}]: notes/${i}.md\n`).join("") + "\n" + Array.from({ length: N }, (_, i) => `See [ref${i}] here.\n\n`).join("");
+      const got = t.dash.run('(() => { const e = document.createElement("pre"); e.textContent = __s; linkMarkdownSource(e, "/w/a.md"); return e.querySelectorAll("a").length; })()') as number;
+      const took = Math.round(performance.now() - from);
+      add("★참조 정의 1만 2천 개·짧은 문단 1만 2천 개인 글도 화면을 얼리지 않고 모두 산다", got === N && took < 8000, { got, took });
+
+      // 이어서 이동 — 누르기·Enter·메뉴·미리 보기, 다음 문서의 기준은 그 문서다
+      await open("/w/docs/long.md");
+      const n = t.tabs().length; links()[0]!.click(); t.fire(links()[4]!, "keydown", { key: "Enter" });
+      t.rightClick(links()[3]!); const menu = t.menu(); t.closeMenu();
+      await t.preview(links().at(-1)!); const second = [top().querySelector(".fv-title")?.textContent, ...at().flat()];
+      await t.preview(links()[0]!); const back = top().querySelector(".fv-title")?.textContent;
+      t.closeView();
+      add("★★긴 원문에서도 누르면 새 탭·Enter·같은 파일 메뉴·미리 보기로 이어지고, 긴 문서끼리 옮겨도 기준이 따라간다",
+        t.tabs().slice(n).map(decodeURIComponent).join() === `/file.html?path=${IN}decisions/d.md,/file.html?path=${IN}b.md` && menu?.[0] === `# ${IN}a.md` && menu.includes(t.i18n("file.menu.preview")) && menu.includes(t.i18n("file.menu.copyPath")) &&
+          second.join() === "/w/last.md,[돌아가기](docs/long.md),/w/docs/long.md" && back === "/w/docs/long.md", { tabs: t.tabs().slice(n), menu, second, back });
+
+      // 첨부 사본 — 원본 자리를 모른다
+      const chip = t.say("보냄", [MD]).querySelector(".att-chip") as MElement;
+      await t.preview(chip); const copy = at();
+      add("★긴 첨부 사본은 짐작하지 않는다 — 절대 경로만", JSON.stringify(copy) === JSON.stringify([["[절대](/z/k.md)", "/z/k.md"]]), copy);
+    }
+
     // ── ⑨ 내용 복사 (§14.3) ───────────────────────────────────────────────
     {
       const RAW = "# 제목 **굵게**\r\n\r\n<b>태그</b>\t끝  \n";
@@ -702,15 +831,114 @@ export const check: RegressionCheck = {
       add(`★★이미 연 화면(창·새 탭)의 ⋯ 에는 «미리 보기»·«열기» 가 없다 — 대화 속 링크와 본문 속 다른 링크에는 그대로 · 글로 못 보여 줬으면 다음 길로 «열기»(기본 앱)가 남는다 · 안내 줄은 할 말이 있을 때만(${same ? "같은 컴퓨터" : "다른 기기"})`, JSON.stringify(got) === JSON.stringify(want), { got, want });
     }
 
+    // ── ⑪ HTML 을 웹페이지로 (2026-12-26 설계 html-open) ──────────────────────
+    {
+      const HTML = '<style>p{color:red}</style><p id="x" onclick="BAD()">본문</p><a href="#x">안</a><a href="https://out.test/">밖</a><a href="b.html">옆</a><svg><a xlink:href="https://out.test/"><set attributeName="href" to="https://out.test/"/></a></svg><map><area href="https://out.test/"/></map><img usemap="#m"/>' +
+        '<template><iframe src="https://out.test/"></iframe></template><link rel="preconnect" href="https://out.test/"><iframe src="https://out.test/"></iframe><object data="https://out.test/"></object><embed src="https://out.test/"/><frame src="https://out.test/"/><base href="https://out.test/"/><meta http-equiv="refresh" content="0"><meta name="viewport" content="w">';
+      let view: Reply = { status: 200, body: { content: HTML } };
+      const t = await boot({ view: () => view });
+      const link = t.say("[보고서](/a/r.html)", [{ rel: "x/ab.htm", name: "첨부.HTM", mime: "text/html", kind: "file", bytes: 40 }]).querySelector("a") as MElement;
+      const chip = t.doc.querySelector(".att-chip") as MElement;
+      link.click(); chip.click();
+      const opened = t.tabs();
+      const show1 = async (name: string, asPage: boolean): Promise<MElement> => { t.dash.run(`void openFileView(null, { path: "/a/${name}", name: "${name}", mime: "", bytes: 0, origin: "", opener: null }, ${asPage})`); await t.clock.advance(5); return t.doc.querySelectorAll(".fv-back").at(-1) as MElement; };
+      const CSP = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:">`;
+      const bad: unknown[] = [];
+      for (const name of ["r.html", "R.HTM"]) {
+        const page = await show1(name, true);
+        const frame = page.querySelector("iframe") as MElement;
+        const src = frame?.getAttribute("srcdoc") ?? "";
+        if (frame?.getAttribute("sandbox") !== "" || frame.getAttribute("src") !== null || !src.startsWith(CSP)) bad.push([name, "틀", frame?.getAttribute("sandbox"), src.slice(0, 200)]);
+        if (/out\.test|b\.html|<(template|link|iframe|frame|embed|object|base|set)|refresh/.test(src.slice(CSP.length))) bad.push([name, "남은 것", src]);
+        for (const keep of ["본문", "p{color:red}", 'href="about:srcdoc#x"', 'name="viewport"']) if (!src.includes(keep)) bad.push([name, "잃은 것", keep]);
+        const note = page.querySelector(".fv-note") as MElement; const raw = page.querySelector(".fv-raw") as MElement;
+        if (note.hidden === true || note.textContent !== t.i18n("fv.webPage") || raw.hidden === true || raw.textContent !== t.i18n("fv.showRaw")) bad.push([name, "안내", note.textContent, raw.textContent]);
+        raw.click(); const source = page.querySelector(".fv-code")?.textContent ?? ""; const gone = page.querySelectorAll("iframe").length;
+        raw.click(); if (!source.includes("BAD()") || gone !== 0 || page.querySelectorAll("iframe").length !== 1) bad.push([name, "원문 전환", source.slice(0, 100), gone]);
+        page.remove();
+      }
+      add("★★새 탭의 HTML — 스크립트 권한이 없는 틀(`sandbox` 빈 값)에 CSP 를 맨 앞에 붙여 담는다 · 연결부터 하는 태그와 밖으로 가는 링크는 떼고 모양·문서 안 이동은 남긴다 · 못 하는 것을 안내하고 원문으로 오간다", bad.length === 0, bad);
+      // 떼고 다시 적은 글을 브라우저가 새로 해석하면 숨은 태그가 살아난다(진짜 해석은 브라우저 시험 — 여기선 적을 때 살아나는 글자로 흉내 낸다).
+      const Real = t.dash.ctx.DOMParser as new () => { parseFromString: (h: string) => R };
+      const reveal = async (again: boolean): Promise<R> => {
+        t.dash.ctx.DOMParser = class { parseFromString(h: string): R { const d = new Real().parseFromString(h); return { head: d.head, querySelectorAll: d.querySelectorAll, documentElement: { get outerHTML() { return (d.documentElement.outerHTML as string).replace("숨은것", (again ? "숨은것" : "") + '<iframe src="https://out.test/"></iframe>'); } } }; } };
+        view = { status: 200, body: { content: "<p>본문 숨은것</p>" + '<a href="#x">안</a>' } };
+        const p = await show1("r.html", true); const f = p.querySelector("iframe") as MElement | null;
+        const r = { frame: f !== null, leak: (f?.getAttribute("srcdoc") ?? "").includes("out.test"), body: (f?.getAttribute("srcdoc") ?? "").includes("본문"), note: p.querySelector(".fv-note")?.textContent }; p.remove(); return r;
+      };
+      const once = await reveal(false); const forever = await reveal(true);
+      t.dash.ctx.DOMParser = Real; view = { status: 200, body: { content: HTML } };
+      add("★★틀에 넘기는 글은 다시 해석해도 뗄 것이 없는 글이다 — 다시 적을 때 살아난 태그도 뗀다 · 끝내 남으면 틀을 만들지 않고 못 보여 준다고 말한다",
+        once.frame && once.body && !once.leak && !forever.frame && String(forever.note).includes(t.i18n("fv.failed")), { once, forever });
+      const win = await show1("r.html", false);
+      const inWindow = [win.querySelectorAll("iframe").length, win.querySelector(".fv-code")?.textContent.includes("BAD()"), (win.querySelector(".fv-note") as MElement).hidden]; t.closeView();
+      add("★HTML 을 누르면 링크·첨부 모두 새 탭 화면으로 간다 · 창의 «미리 보기» 는 원문 그대로다",
+        JSON.stringify(opened) === JSON.stringify(["/file.html?path=%2Fa%2Fr.html", "/file.html?rel=x%2Fab.htm&name=" + encodeURIComponent("첨부.HTM")]) && JSON.stringify(inWindow) === JSON.stringify([0, true, true]), { opened, inWindow });
+      const others: unknown[] = [];
+      for (const name of ["a.svg", "a.xml", "a.js", "a.txt"]) { const p = await show1(name, true); if (p.querySelectorAll("iframe").length !== 0 || !p.querySelector(".fv-code")?.textContent.includes("BAD()")) others.push(name); p.remove(); }
+      view = { status: 413, body: { error: "큼이유" } };
+      const big = await show1("r.html", true);
+      add("★SVG·XML·JS 는 새 탭에서도 글자다 · 2MB 를 넘는 HTML 은 이유와 다운로드가 나온다", others.length === 0 && big.querySelectorAll("iframe").length === 0 && (big.querySelector(".fv-note")?.textContent ?? "").includes("큼이유") && big.querySelectorAll(".fv-action").some((b) => b.textContent.includes(t.i18n("file.menu.download"))), { others, note: big.querySelector(".fv-note")?.textContent });
+    }
+
+    // ── ⑫ 웹페이지로 보던 HTML 을 기본 앱으로 (2026-12-27 설계 html-open §0) ───
+    for (const sameComputer of [true, false]) {
+      let launch: Reply = { status: 200, body: { ok: true } };
+      let view: Reply = { status: 200, body: { content: "<p>본문</p>" } };
+      const t = await boot({ place: { sameComputer, platform: "darwin" }, view: () => view, launch: () => launch });
+      const show1 = async (at: R, asPage = true): Promise<MElement> => { t.dash.ctx["__at"] = { mime: "", bytes: 0, origin: "", opener: null, ...at }; t.dash.run(`void openFileView(null, __at, ${asPage})`); await t.clock.advance(5); return t.doc.querySelectorAll(".fv-back").at(-1) as MElement; };
+      const app = (p: MElement): MElement | null => p.querySelector(".fv-app");
+      const sent = (): R[] => t.requests.filter((r) => r.url.startsWith("/api/file-launch")).map((r) => r.body);
+      const heads = (p: MElement): string[] => { (p.querySelector(".fv-more") as MElement).click(); const m = (t.menu() ?? []).slice(1); t.closeMenu(); return m; };
+      const html = { path: "/a/r.html", name: "r.html" };
+      const page = await show1(html);
+      const note = page.querySelector(".fv-note")?.textContent ?? "";
+      const quiet = sent().length;
+      const menu = heads(page).filter((l) => !/슬라이드|모든 파일|나쁜/.test(l));
+      const wantMenu = [...(sameComputer ? ["revealFinder"] : []), "download", "copyContents", "copyPath"].map((k) => t.i18n("file.menu." + k));
+      const none: unknown[] = [];
+      for (const [what, at, asPage] of [["첨부 사본", { rel: "x/ab.html", name: "첨부.html" }, true], ["미리 보기 창", html, false], ["마크다운", { path: "/a/r.md", name: "r.md" }, true], ["글", { path: "/a/r.txt", name: "r.txt" }, true]] as Array<[string, R, boolean]>) {
+        const p = await show1(at, asPage); if (app(p) !== null || (p.querySelector(".fv-note")?.textContent ?? "").includes(t.i18n("fv.inApp"))) none.push(what); p.remove();
+      }
+      view = { status: 413, body: { error: "큼이유" } };
+      const big = await show1(html); if (app(big) !== null) none.push("못 보여 준 HTML"); big.remove();
+      if (!sameComputer) {
+        add("★★다른 기기에서 본 HTML 에는 «기본 앱으로 열기» 도 그 안내도 없다 — 정적 표시와 ⋯ 메뉴는 그대로", app(page) === null && note === t.i18n("fv.webPage") && quiet === 0 && none.length === 0 && JSON.stringify(menu) === JSON.stringify(wantMenu) && page.querySelectorAll("iframe").length === 1, { note, quiet, none, menu });
+        continue;
+      }
+      const btn = app(page) as MElement;
+      add("★★같은 컴퓨터에서 원본 HTML 을 웹페이지로 보면 «기본 앱으로 열기» 가 하나 있고 스크립트·외부 연결을 안내한다 · **보기만 해서는 앱을 열지 않는다** · ⋯ 메뉴는 그대로(같은 동작을 두 번 내지 않는다) · 첨부 사본·창·다른 형식·못 보여 준 HTML 에는 없다",
+        page.querySelectorAll(".fv-app").length === 1 && btn.textContent === t.i18n("stream.path.openApp") && note === t.i18n("fv.webPage") + " · " + t.i18n("fv.inApp") && quiet === 0 && sent().length === 0 && none.length === 0 && JSON.stringify(menu) === JSON.stringify(wantMenu), { n: page.querySelectorAll(".fv-app").length, note, quiet, none, menu });
+      const hold = deferred<{ status: number; body?: unknown }>();
+      launch = hold.promise;
+      btn.click(); await t.clock.advance(5); const busy = btn.disabled; const during = sent();
+      hold.resolve({ status: 200, body: { ok: true } }); await t.clock.advance(5);
+      const ok = { busy, during, after: btn.disabled, toast: t.toast(), menu: t.menu(), frame: page.querySelectorAll("iframe").length, saved: t.saved.length };
+      add("★★한 번 누르면 확인창 없이 **그 파일 하나를 한 번** 열어 달라고 한다 · 여는 동안에는 다시 눌리지 않는다 · 끝나면 열었다고 말하고 화면은 그대로다",
+        JSON.stringify(ok) === JSON.stringify({ busy: true, during: [{ path: "/a/r.html", reveal: false }], after: false, toast: t.i18n("file.open.launched", { name: "r.html" }), menu: null, frame: 1, saved: 0 }) && sent().length === 1, ok);
+      const said: unknown[] = [];
+      for (const [reply, why] of [[{ status: 403, body: { error: "자리이유" } }, "자리이유"], [{ status: 502, body: { error: "앱없음" } }, "앱없음"], ["throw", t.i18n("stream.open.reqFailed")]] as Array<[Reply, string]>) {
+        launch = reply; btn.click(); await t.clock.advance(5);
+        const got = [t.toast(), btn.disabled, page.querySelectorAll("iframe").length, t.saved.length];
+        if (JSON.stringify(got) !== JSON.stringify([t.i18n("file.open.tryDownload", { reason: why }), false, 1, 0])) said.push([why, got]);
+      }
+      launch = { status: 403, body: { error: "자리이유" } };
+      page.remove(); const link = t.say("[글](/a/r.html)").querySelector("a") as MElement;
+      t.rightClick(link); t.item(t.i18n("file.menu.open")).click(); await t.clock.advance(5);
+      add("★★못 열면 이유와 다음 길(⋯ 의 다운로드)을 말하고 페이지는 그대로 — 다시 누를 수 있고 저절로 받지 않는다 · 대화 링크 메뉴의 «열기» 는 종전대로 이유만",
+        said.length === 0 && t.toast() === "자리이유", { said, toast: t.toast() });
+    }
+
     {
       // `file.html` 그대로 — 그 화면이 적은 스크립트를 적힌 순서대로 싣고 인라인을 돌린다. 하나라도 빠지면 새 탭이 빈 화면이다.
       const html = readFileSync(path.join(DASH_JS, "../file.html"), "utf8").replace(/<!--[\s\S]*?-->/g, "");
       const clock = makeClock(); const asked: string[] = []; const answer = deferred<R>();
+      const location = { origin: "http://dash.test", pathname: "/file.html", search: "?path=" + encodeURIComponent("/a/새 글 (1).md") };
       const page = bootDashboard({
         clock, i18n: i18nForContext, viewer: { sameComputer: true, platform: "darwin" }, ids: ["toast"],
         files: [...html.matchAll(/<script src="\/js\/([^"]+)"/g)].map((m) => m[1] as string),
         fetch: async (u) => { if (!u.startsWith("/api/file-view")) return jsonResponse({ items: [] }); asked.push(u); return (asked.length === 1 ? answer.promise : jsonResponse({ content: "둘째" })); },
-        extra: { URLSearchParams, location: { origin: "http://dash.test", pathname: "/file.html", search: "?path=" + encodeURIComponent("/a/새 글 (1).md") } },
+        extra: { URLSearchParams, location },
       });
       installMarkdown(page);
       page.run([...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)?.[1] ?? "");
@@ -722,6 +950,14 @@ export const check: RegressionCheck = {
       add("★★`file.html` 을 그대로 실으면 — 주소의 파일을 읽어 서식으로 그리고 제목은 이름 · 서버가 적은 «같은 컴퓨터» 가 메뉴에 닿는다 · 읽는 중에 위에 창을 열어도 그린다",
         html.includes('<script src="/marked.min.js"></script>') && asked[0] === "/api/file-view?path=" + encodeURIComponent("/a/새 글 (1).md") && title === "새 글 (1).md" && page.document.querySelector(".fv-md h1")?.textContent === "큰 제목" && labels.includes(i18nForContext("file.menu.revealFinder")) && !labels.includes(i18nForContext("file.menu.open")),
         { asked, title, labels, errors: clock.errors });
+      const at = async (search: string): Promise<unknown[]> => {
+        page.document.querySelectorAll(".fv-back").forEach((e: MElement) => e.remove()); location.search = search;
+        page.run([...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)?.[1] ?? ""); await clock.advance(5);
+        return [page.run("document.title"), page.document.querySelectorAll("iframe").length, page.document.querySelectorAll(".fv-app").length];
+      };
+      const named = [await at("?path=%2Fa%2Fr.txt&name=r.html"), await at("?path=%2Fa%2Fr.html"), await at("?rel=x%2Fab.html&name=" + encodeURIComponent("첨부.html"))];
+      add("★★원본의 이름은 경로에서만 정한다 — 주소에 `name=r.html` 을 붙여도 글 파일이 웹페이지로 보이거나 «기본 앱으로 열기» 가 생기지 않는다 · 첨부 사본은 보낸 이름으로 보인다",
+        JSON.stringify(named) === JSON.stringify([["r.txt", 0, 0], ["r.html", 1, 1], ["첨부.html", 1, 0]]), named);
     }
     return out;
   },

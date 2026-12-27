@@ -1,7 +1,7 @@
 /** 대시보드·/model·router가 공유하는 세션 모델 선택. 모델 호출이나 실행 중 턴 변경은 하지 않는다. */
 import { getSessionModelOverride, getSessionModelProfile, selectSessionModelProfile, setSessionModelOverride } from "../store/sessions.js";
 import { effectiveDefaultProfileName, isSelectableProfile, resolveModelProfiles } from "./llm-runtime/builtin-profiles.js";
-import { describeBasePool, parseModelSpecList, resolveSessionProfilePool, specLabel } from "./llm-runtime/index.js";
+import { describeBasePool, parseModelSpecList, resolveSessionProfilePool, specLabel, watchPool } from "./llm-runtime/index.js";
 import type { ModelSpec } from "./llm-runtime/index.js";
 import type { SessionModelVia } from "../store/sessions.js";
 import { projectLayersOverHome, setDefaultProfile } from "./settings.js";
@@ -78,6 +78,10 @@ export const sessionModelState = (channel: string, sessionId: string) => {
     profileUnavailable: selection.profileName !== null && selection.source === "default",
   };
 };
+
+/** 이 대화의 모델 후보가 지금과 같은지 나중에 묻는 함수 — 직접 지정·대화 프로필·기본 프로필과 그 내용이 바뀐 것을 모두 본다. */
+export const watchSessionModel = (channel: string, sessionId: string): (() => boolean) =>
+  watchPool(() => sessionModelState(channel, sessionId).candidates);
 
 /** 홈과 다른 파일인 프로젝트 층(데몬 cwd)에 비어 있지 않은 `models.default` 가 있나 — 있으면 홈에 쓴 기본 프로필은 효과가 없다(뒤 층이 이긴다). */
 const projectDefaultOverride = (): string | undefined => {

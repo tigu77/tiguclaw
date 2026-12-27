@@ -9,6 +9,7 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { assertIsolated, fakeNetwork, pinModelForTest } from "./_framework.js";
+import { nodeCommand } from "./_shell-fixture.js";
 
 const scenario = process.argv[2] ?? "";
 const enc = new TextEncoder();
@@ -431,13 +432,17 @@ const main = async (): Promise<void> => {
         const threadKey = `dashboard:afc-tools-${got.length}`;
         for (let i = 0; i < pairs; i++) M.appendApiTurn({ channel: "cli", threadKey, claudeSessionId: threadKey, userContent: `질문${i}\n` + ch.repeat(2_000), assistantContent: `답${i}\n` + ch.repeat(2_000) });
         trims = 0;
+        // `cat` 은 Windows 도구 셸(cmd)에 없다 — 두 OS 에서 같은 명령으로 읽는다.
+        const readFile = nodeCommand(`process.stdout.write(require("fs").readFileSync(${JSON.stringify(file)}))`);
         const r = await runCodex((n) => n <= steps
-          ? streamResponse([...fnCall("Bash", { command: `cat ${file}` }, `c${n}`), completed(`r${n}`)])
+          ? streamResponse([...fnCall("Bash", { command: readFile }, `c${n}`), completed(`r${n}`)])
           : streamResponse([textDelta("끝까지 답함"), completed(`r${n}`)]), { text: "로".repeat(paste), threadKey, cwd: home });
         const last = r.bodies.at(-1) ?? "", input = (JSON.parse(last) as { input: Array<{ type: string; role?: string }> }).input;
+        // 부를 때마다 바로 다음 요청에 그 호출의 결과가 실제 내용으로 실렸나 — 읽기 실패 글도 개수로는 맞아 보인다(옛 결과는 뒤에서 줄 수 있어 마지막 본문으로 보지 않는다).
+        const wanted = file === quotes ? '\\"'.repeat(1_000) : "도".repeat(99);
         got.push({ name, outcome: r.outcome, text: r.text.slice(0, 300), calls: r.calls, max: Math.max(...r.bodies.map((b) => b.length)), trims,
           kept: (r.bodies[0]?.match(/질문\d+\\n/g) ?? []).length - (last.match(/질문\d+\\n/g) ?? []).length, prev: last.includes(`답${pairs - 1}\\n`), told: last.includes("길이 때문에 이번 입력에서"),
-          asked: input.filter((it) => JSON.stringify(it).includes("로".repeat(1_000))).length, outs: input.filter((it) => it.type === "function_call_output").length, items: r.items.length });
+          read: r.bodies.slice(1).every((b, k) => (JSON.parse(b) as { input: Array<{ call_id?: string; output?: unknown }> }).input.some((it) => it.call_id === `c${k + 1}` && JSON.stringify(it.output ?? "").includes(wanted))), asked: input.filter((it) => JSON.stringify(it).includes("로".repeat(1_000))).length, outs: input.filter((it) => it.type === "function_call_output").length, items: r.items.length });
       }
       print({ got });
       return;

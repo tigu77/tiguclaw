@@ -15,6 +15,7 @@ process.env.OPENAI_API_KEY = "sk-regression-not-a-key";
 import { mkdtempSync } from "node:fs";
 import path from "node:path";
 import { assertIsolated } from "./_framework.js";
+import { nodeCommand } from "./_shell-fixture.js";
 
 const scenario = process.argv[2] ?? "";
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -219,6 +220,8 @@ const main = async (): Promise<void> => {
     writeFileSync(path.join(home, "settings.json"), JSON.stringify({ models: { limits: { "openai:gpt-regression": { maxInputChars: cap } } } }));
     const file = path.join(home, "t.txt");
     writeFileSync(file, ("도".repeat(99) + "\n").repeat(120));
+    // `cat` 은 Windows 도구 셸(cmd)에 없다 — 두 OS 에서 같은 명령으로 읽는다.
+    const readFile = nodeCommand(`process.stdout.write(require("fs").readFileSync(${JSON.stringify(file)}))`);
     let bodies: string[] = [], steps = 0;
     const server = createServer(async (req, res) => {
       let raw = "";
@@ -227,7 +230,7 @@ const main = async (): Promise<void> => {
       bodies.push(raw);
       const n = bodies.length;
       const delta = n <= steps
-        ? { role: "assistant", tool_calls: [{ index: 0, id: `c${n}`, type: "function", function: { name: "Bash", arguments: JSON.stringify({ command: `cat ${file}` }) } }] }
+        ? { role: "assistant", tool_calls: [{ index: 0, id: `c${n}`, type: "function", function: { name: "Bash", arguments: JSON.stringify({ command: readFile }) } }] }
         : { role: "assistant", content: "끝까지 답함" };
       res.setHeader("Content-Type", "text/event-stream");
       for (const c of [{ index: 0, delta, finish_reason: null }, { index: 0, delta: {}, finish_reason: n <= steps ? "tool_calls" : "stop" }]) {
@@ -248,7 +251,8 @@ const main = async (): Promise<void> => {
         .then((o) => o.text, (e: unknown) => `ERR ${String((e as Error).message)}`);
       const last = bodies.at(-1) ?? "";
       got.push({ paste, text: r.slice(0, 300), calls: bodies.length, max: Math.max(...bodies.map((b) => b.length)), sizes: bodies.map((b) => b.length), prev: last.includes("답14\\n"), first: last.includes("질문0\\n"),
-        told: last.includes("길이 때문에 이번 입력에서"), outs: (last.match(/"role":"tool"/g) ?? []).length, asked: last.split("로".repeat(1_000)).length > 1 });
+        // 부를 때마다 바로 다음 요청에 그 호출의 결과가 실제 내용으로 실렸나.
+        read: bodies.slice(1).every((b, k) => (JSON.parse(b) as { messages: Array<{ tool_call_id?: string; content?: unknown }> }).messages.some((m) => m.tool_call_id === `c${k + 1}` && JSON.stringify(m.content ?? "").includes("도".repeat(99)))), told: last.includes("길이 때문에 이번 입력에서"), outs: (last.match(/"role":"tool"/g) ?? []).length, asked: last.split("로".repeat(1_000)).length > 1 });
     }
     process.stdout.write(JSON.stringify({ outcome: "returned", got }) + "\n");
     process.exit(0);

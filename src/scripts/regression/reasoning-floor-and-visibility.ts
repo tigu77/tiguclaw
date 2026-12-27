@@ -79,7 +79,7 @@ export const check: RegressionCheck = {
     const body = renderModelProfiles(
       {
         p: {
-          pool: [{ spec: "codex:a" }, { spec: "codex:b" }, { spec: "codex:c", reasoning: "high" }],
+          pool: [{ spec: "codex:a" }, { spec: "codex:b" }, { spec: "codex:c", reasoning: "high" }, { spec: "codex:d" }],
         },
       } as never,
       null,
@@ -101,8 +101,8 @@ export const check: RegressionCheck = {
         body.split("\n").find((l) => l.includes("pool:"))?.trim() ?? "(풀 줄 없음)",
       ),
       assert(
-        "★모르는 모델엔 강도를 지어내지 않는다",
-        !/`codex:c`\(effort [a-z]+·(settings|model default)\)/.test(body),
+        "★모르는 모델엔 강도를 지어내지 않고 «강도 기본» 으로 적는다",
+        !/`codex:c`\(effort [a-z]+·(settings|model default)\)/.test(body) && body.includes("`codex:d`(effort default)"),
         body.split("\n").find((l) => l.includes("codex:c"))?.trim() ?? "(codex:c 줄 없음)",
       ),
     );

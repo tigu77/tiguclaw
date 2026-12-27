@@ -76,6 +76,8 @@ export type TurnOrigin =
   | "file-watch"
   /** 스케줄·타이머가 **만든 대화 안**에 넣은 실행 턴(2026-10-20) — 진단용. */
   | "schedule"
+  /** 다른 대화에서 온 메시지를 받은 대화가 처리하는 턴(2026-12-26, `session-message.ts`) — 진단용. */
+  | "session-message"
   | "unknown";
 
 /**

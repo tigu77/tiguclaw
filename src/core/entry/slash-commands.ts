@@ -256,7 +256,7 @@ export const handleSchedule = async (ctx: SlashCtx): Promise<void> => {
         const before = getSchedule(id);
         const block = enable && before !== undefined ? enableBlock(before, Date.now()) : null;
         if (block !== null) {
-          await replyCommand(msg, translate(block === "timer_past" ? "srv.schedule.timerPast" : "srv.schedule.ended", { id }));
+          await replyCommand(msg, translate(block === "timer_past" ? "srv.schedule.timerPast" : block === "wait_started" ? "srv.schedule.waitStarted" : "srv.schedule.ended", { id }));
           return;
         }
         const updated = updateSchedule(id, { enabled: enable });

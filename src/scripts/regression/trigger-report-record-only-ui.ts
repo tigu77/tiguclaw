@@ -205,7 +205,7 @@ export const runIndependent = async (overrides: SourceOverrides = {}, timersSour
     const base = { label: "표시 이름", prompt: "PRIVATE_EXECUTION_PROMPT", destChannel: "no-send", destTarget: "PRIVATE_TARGET", lastError: "PRIVATE_ERROR", originThreadKey: T, timezone: "Asia/Seoul", cronExpr: "0 8 * * *", enabled: true, triggerType: "cron" };
     const rows: Row[] = [{ ...base, id: 1 }, { ...base, id: 2, enabled: false }, { ...base, id: 3, triggerType: "reboot" }, { ...base, id: 4, cronExpr: "bad cron", originThreadKey: null }, { ...base, id: 5, triggerType: "once", runAt: now + 600000 }];
     let body: Row = {};
-    const ctx = vm.createContext({ listSchedules: () => rows, isTimer: (r: Row) => r.triggerType === "once", Cron, scheduleTiming, scheduleRepeat, writeJson: (_res: unknown, status: number, result: Row) => { body = { status, ...JSON.parse(JSON.stringify(result)) }; } });
+    const ctx = vm.createContext({ listSchedules: () => rows, isTimer: (r: Row) => r.triggerType === "once", waitStarted: () => false, Cron, scheduleTiming, scheduleRepeat, writeJson: (_res: unknown, status: number, result: Row) => { body = { status, ...JSON.parse(JSON.stringify(result)) }; } });
     const compiled = ts.transpileModule(timersSource + "\nthis.handle = handleTimers;", { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
     vm.runInContext(compiled, ctx);
     await (ctx as Row).handle({ res: {} });

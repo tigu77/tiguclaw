@@ -26,8 +26,8 @@ export interface ModelCaps {
   /** 도구 지원 — 벤더가 **선언했을 때만**. `undefined` = 모름. */
   tools?: boolean;
   /**
-   * 이 모델에 **실제로 실려 나가는** 추론 강도 — `settings.json models.reasoning` 덮어쓰기
-   * 또는 카탈로그의 설계 기본(`default_reasoning_level`). 모르면 `undefined`.
+   * 이 모델이 돌 추론 강도 — `settings.json models.reasoning` 덮어쓰기, 최근 실행이 알려 준 값,
+   * 카탈로그의 설계 기본(`default_reasoning_level`) 순(`shownReasoning`). 모르면 `undefined`(화면은 «강도 기본»).
    *
    * ★2026-09-10 정태님: *"모델프로필에서 기본값이더라도 항상 추론강도 표시해주고"*.
    *  종전엔 **풀 원소에 직접 적었을 때만** 보였다. 그런데 강도 층이 셋이라
@@ -36,13 +36,14 @@ export interface ModelCaps {
    *  값은 없는 값과 같다.
    */
   reasoning?: string;
-  /** 그 값의 출처 — `"설정"`(settings.json) / `"모델기본"`(카탈로그). 층이 셋이라 필요하다. */
-  reasoningFrom?: "설정" | "모델기본";
+  /** 그 값의 출처 — `"설정"`(settings.json) / `"실행"`(최근 실행이 알려 준 값) / `"모델기본"`(카탈로그). 층이 여럿이라 필요하다. */
+  reasoningFrom?: "설정" | "실행" | "모델기본";
 }
 
-/** 강도 출처(내부 값) → 화면 문구 키. 내부 값은 카탈로그(`resolveReasoningOrigin`)가 정한다. */
-const REASONING_ORIGIN_KEY: Record<"설정" | "모델기본", string> = {
+/** 강도 출처(내부 값) → 화면 문구 키. 내부 값은 카탈로그(`shownReasoning`)가 정한다. */
+const REASONING_ORIGIN_KEY: Record<"설정" | "실행" | "모델기본", string> = {
   설정: "srv.models.effortSettings",
+  실행: "srv.models.effortObserved",
   모델기본: "srv.models.effortModelDefault",
 };
 
@@ -98,7 +99,7 @@ const formatPool = (
       const effective = e.reasoning ?? c?.reasoning;
       const strength =
         effective === undefined
-          ? ""
+          ? translate("srv.models.effortUnknown")
           : e.reasoning !== undefined
             ? translate("srv.models.effortProfile", { effort: e.reasoning })
             : translate(REASONING_ORIGIN_KEY[c?.reasoningFrom ?? "모델기본"], { effort: effective });

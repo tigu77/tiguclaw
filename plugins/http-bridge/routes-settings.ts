@@ -14,6 +14,7 @@ import { compactionSettings, setDashboardTitle, setLocale, setTheme } from "../.
 import { listOutboundChannels } from "../../src/core/channel-outbound.js";
 import { resolveModelProfiles, setResolvedProfileColor } from "../../src/core/llm-runtime/builtin-profiles.js";
 import { specLabel } from "../../src/core/llm-runtime/index.js";
+import { modelCapsFor } from "../../src/core/llm-runtime/model-catalog.js";
 import { writeJson } from "../../src/core/net/write-json.js";
 import { readSuggestionSettings } from "../../src/core/next-message-suggestion.js";
 import { collectInventory, isCoreModule, isSelfReferentialModule } from "../../src/core/plugins/inventory.js";
@@ -462,6 +463,9 @@ export const handleSetModuleEnabled = async (ctx: RouteCtx): Promise<void> => {
   return;
 };
 
+/** 강도 출처(내부 값) → 응답 이름. */
+const EFFORT_FROM = { 설정: "settings", 실행: "run", 모델기본: "catalog" } as const;
+
 export const handleGetModelProfiles = async (ctx: RouteCtx): Promise<void> => {
   const { res } = ctx;
   try {
@@ -473,7 +477,15 @@ export const handleGetModelProfiles = async (ctx: RouteCtx): Promise<void> => {
     //  적지 않고 `resolveModelProfiles` 한 곳으로 모았다.
     const { profiles, builtin } = listSessionModelProfiles();
     writeJson(res, 200, {
-      profiles,
+      // 풀 원소가 강도를 안 정했으면 이 모델이 돌 강도와 출처를 함께 준다 — `/models` 와 같은 함수(화면이 순서를 다시 정하지 않는다).
+      profiles: profiles.map((p) => ({
+        ...p,
+        pool: p.pool.map((e) => {
+          const c = e.reasoning === undefined ? modelCapsFor(e.spec) : undefined;
+          if (c?.reasoning === undefined || c.reasoningFrom === undefined) return e;
+          return { ...e, shownReasoning: c.reasoning, shownReasoningFrom: EFFORT_FROM[c.reasoningFrom] };
+        }),
+      })),
       count: profiles.length,
       // 화면이 "자동 조립본" 임을 말할 수 있게(설정으로 고정한 것과 구분).
       builtin,

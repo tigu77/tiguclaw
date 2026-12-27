@@ -321,6 +321,8 @@ const startChatLogPersistence = (bus: EventBus): void => {
         const channel = typeof p.channel === "string" ? p.channel : "";
         // 좌표 없는 이벤트는 어느 대화에 붙일지 모른다 — 남기지 않는다(엉뚱한 탭 오염 방지).
         if (threadKey === "") return;
+        // 보내는 쪽이 자기 트랜잭션에서 이미 적었다(세션 간 메시지) — 또 적으면 두 장이 된다.
+        if (p.recorded === true) return;
         // 선택지는 구조(data)를 그대로 복원하되, 보이는 질문·보기·설명은 검색 인덱스(text)에도 남긴다.
         // 빈 text만 저장하면 탭 복원은 돼도 대화 검색에서 질문이 영영 누락된다. 과거 행 보정은 하지 않는다.
         const searchText = event.type === "prompt.options"

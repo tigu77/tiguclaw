@@ -598,6 +598,19 @@
           draw();
           return;
         }
+        if (ev.type === "session.message") {
+          const p = ev.payload || {};
+          const draw = () => {
+            if (p.threadKey !== activeThreadKey || vtIsStaleForAppend(ev.ts)) return;
+            const div = buildHistoryDiv({ kind: ev.type, data: p, threadKey: p.threadKey, ts: ev.ts });
+            if (!div) return;
+            localChatCount += 1;
+            refreshChatEmpty();
+            vtAppend(div);
+          };
+          if (!holdSseEventDuringHistory(ev.ts, draw)) draw();
+          return;
+        }
         if (ev.type === "scheduler.error" || ev.type === "scheduler.recovered") {
           const p = ev.payload || {};
           const tk = p.threadKey;

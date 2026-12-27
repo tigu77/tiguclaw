@@ -37,6 +37,7 @@ import { listMemoriesForIndex } from "../store/memory.js";
 import { isModelOverloaded } from "./llm-runtime/rate-limit.js";
 import { failureKind } from "./worker-jobs.js";
 import { translate } from "./i18n.js";
+import { rerunText } from "./schedule-rerun.js";
 import { MEMORY_INDEX_CAP_BYTES } from "./prompt-assembly.js";
 import { listProjects } from "../store/projects.js";
 import { statSync } from "node:fs";
@@ -263,6 +264,12 @@ export const runHealthSweep = (sinceTs: number): HealthFinding[] => {
     for (const s of listSchedules()) {
       const firedAt = typeof s.lastFiredAt === "number" ? s.lastFiredAt : 0;
       if (s.lastStatus !== "error" || firedAt <= sinceTs) continue;
+      // 한도로 실패해 다시 실행할 예정 — 적힌 글이 아니라 **지금 칸**에서 말한다(취소됐으면 옛 약속을 말하지 않는다).
+      const now = Date.now();
+      if (s.rerunAt !== null && s.rerunAt > now) {
+        out.push({ kind: "schedule_failure", summary: translate("srv.health.scheduleRerun", { label: s.label, plan: rerunText(s.rerunAt, now) }) });
+        continue;
+      }
       const reason = String(s.lastError ?? "").slice(0, 90);
       out.push({
         kind: "schedule_failure",

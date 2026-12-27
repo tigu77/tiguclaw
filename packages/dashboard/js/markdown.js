@@ -63,12 +63,35 @@
         if (/^[\\/]{2}/.test(p)) return null;
         return p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p) ? p : null;
       };
+      /**
+       * 마크다운 **파일** 속 링크 → 절대 경로 또는 null(2026-12-27 설계 §15). 상대 주소는 그 문서(`docPath`)가 있는 폴더에서 찾는다.
+       *  문서의 자리를 모르면(채팅·첨부 사본) 짐작하지 않고 절대 경로만 받는다. 상대 주소의 `#…` 은 문서 안의 자리라 뗀다(이름의 `#` 은 `%23`).
+       *  ★`이름:` 으로 시작하면 다른 앱의 주소이거나 `C:a` 라서 안 받는다. 점이 들면 파일 이름이다(`a.ts:12`).
+       */
+      const linkedFilePath = (raw, docPath) => {
+        const abs = localPathFromHref(raw);
+        if (abs !== null || !docPath || typeof raw !== "string") return abs;
+        const ref = raw.trim().replace(/#.*$/, "");
+        if (ref === "" || /^(?:[\\/]|%5C|%2F|~(?:[\\/]|$)|[a-z][a-z0-9+-]*:)/i.test(ref)) return null;
+        const windows = /^[a-z]:/i.test(docPath);
+        const dir = docPath.replace(windows ? /[^\\/]*$/ : /[^/]*$/, "");
+        const joined = localPathFromHref(encodeURIComponent(dir) + ref); // 풀기·거절 규칙은 절대 경로와 같은 한 곳
+        if (joined === null) return null;
+        const sep = windows ? "\\" : "/";
+        const parts = []; // 맨 앞 조각(빈 글자 또는 `C:`)은 `..` 로도 안 지워진다
+        for (const part of joined.split(windows ? /[\\/]/ : "/")) {
+          if (part === "..") { if (parts.length > 1) parts.pop(); }
+          else if (parts.length === 0 || (part !== "" && part !== ".")) parts.push(part);
+        }
+        // 줄인 뒤의 경로도 같은 판정을 받는다 — `..` 를 줄이고 나서야 다른 서버 모양(`/\host`)이 되는 것이 있다.
+        return localPathFromHref(encodeURIComponent(parts.length === 1 ? parts[0] + sep : parts.join(sep)));
+      };
       // 미닫힌 코드펜스(``` 홀수) 봉합 — 답변에 ``` 하나만 있어도 깨진 HTML 방지(렌더용 복사본만).
       const sealFences = (src) => {
         const fences = (src.match(/^```/gm) || []).length;
         return fences % 2 === 1 ? src + "\n```" : src;
       };
-      const sanitizeMarkdownHtml = (html) => {
+      const sanitizeMarkdownHtml = (html, docPath) => {
         const doc = new DOMParser().parseFromString(html, "text/html");
         const walk = (node) => {
           // 자식 스냅샷(순회 중 교체로 인한 라이브 컬렉션 변동 방지).
@@ -98,7 +121,7 @@
                 if (ok !== null && ok !== undefined) keep[name] = ok;
               }
               // 웹 링크로 통과하지 못한 주소만 로컬 경로로 본다 — 주소(`href`)는 그대로 버린다(브라우저가 이동하지 않는다).
-              const filePath = tag === "a" && keep.href === undefined ? localPathFromHref(child.getAttribute("href")) : null;
+              const filePath = tag === "a" && keep.href === undefined ? linkedFilePath(child.getAttribute("href"), docPath) : null;
               for (const attr of Array.from(child.attributes)) {
                 child.removeAttribute(attr.name);
               }
@@ -492,27 +515,127 @@
         }
         return tk;
       };
-      const renderMarkdown = (src) => {
-        // marked·sanitize 실패 시 평문 폴백(happy-path 금지).
-        // 블록마다 따로 HTML 로 만든 뒤 잇는다(`marked.parse` 와 같은 결과 — 그 둘을 이은 것이 parse 다). 합친 문서를 한 번에 정화한다.
+      const markdownOptions = (src) => {
         const opts = Object.assign({}, window.marked.defaults, { gfm: true, breaks: true });
         if (/[a-z]:\\/i.test(src)) opts.tokenizer = windowsPathTokenizer(opts);
-        const tokens = window.marked.lexer(sealFences(src), opts);
-        const html = tokens
-          .map((t) => {
-            const one = [t];
-            one.links = tokens.links;
-            return closeRawTextAtBlockEnd(window.marked.parser(one, opts));
-          })
-          .join("");
-        return sanitizeMarkdownHtml(html);
+        return opts;
       };
-      // 봇 답변=마크다운(innerHTML, sanitize 후), 사용자/오류=평문(textContent).
-      const setChatBody = (msgEl, text, asMarkdown) => {
+      /** 블록마다 따로 HTML 로 만든 뒤 잇고(`marked.parse` 와 같은 결과 — 그 둘을 이은 것이 parse 다) 합친 문서를 한 번에 정화한다. */
+      const markdownTokensToHtml = (tokens, links, opts, docPath) =>
+        sanitizeMarkdownHtml(
+          tokens
+            .map((t) => {
+              const one = [t];
+              one.links = links;
+              return closeRawTextAtBlockEnd(window.marked.parser(one, opts));
+            })
+            .join(""),
+          docPath,
+        );
+      const renderMarkdown = (src, docPath) => {
+        // marked·sanitize 실패 시 평문 폴백(happy-path 금지).
+        const opts = markdownOptions(src);
+        const tokens = window.marked.lexer(sealFences(src), opts);
+        return markdownTokensToHtml(tokens, tokens.links, opts, docPath);
+      };
+      /** 원문에서 링크를 찾는 문단 하나의 상한(글자) — 한 문단의 해석은 길이의 제곱으로 는다. 2MB 를 이 크기로 채워도 서식 상한(20만 자)짜리 한 문단과 비슷하다. */
+      const MD_LINK_BLOCK_MAX = 20000;
+      /**
+       * 서식으로 그리지 않는 긴 마크다운의 **원문** 속 파일 링크를 누를 수 있게 감싼다(2026-12-27 설계 §15.1). 글자는 그대로다.
+       *  무엇이 링크인지는 서식 화면과 같은 marked·정화기가 정한다 — 코드·주석·이스케이프 속 표기, 웹·위험 주소는 글자로 남는다.
+       *  marked 는 위치를 안 준다 — 조각(`raw`)을 **빠짐없이** 나온 순서대로 원문에서 찾아 지나간다. 하나라도 건너뛰면 거기 든 같은 글자를
+       *  링크로 잘못 짚으므로, marked 가 결과에서 버리는 것(`[이름]: 주소` 정의 · 표의 남는 칸 · 할 일의 `[x]`)도 지나간다.
+       *  목록·인용 속 조각은 줄 앞의 들여쓰기·`>` 가 빠져 있어 줄 단위로 찾는다.
+       */
+      const linkMarkdownSource = (el, docPath) => {
+        const text = el.textContent;
+        const opts = markdownOptions(text);
+        // 정의를 결과에 남긴다 — 등록과 «바로 앞 문단에 붙는 것은 정의가 아니다» 는 marked 의 규칙 그대로.
+        opts.extensions = { block: [function (src, tokens) {
+          const last = tokens[tokens.length - 1];
+          const def = last && (last.type === "paragraph" || last.type === "text") ? undefined : this.lexer.tokenizer.def(src);
+          if (!def) return undefined;
+          const { links } = this.lexer.tokens;
+          if (!links[def.tag]) links[def.tag] = { href: def.href, title: def.title };
+          return { type: "def", raw: def.raw };
+        }] };
+        const lexer = new window.marked.Lexer(opts);
+        lexer.blockTokens(text.replace(/\r\n?/g, "\n"), lexer.tokens);
+        const refs = lexer.tokens.links;
+        for (const q of lexer.inlineQueue) {
+          if (q.src.length > MD_LINK_BLOCK_MAX) continue;
+          // marked 는 문단마다 정의 이름 전부를 훑는다 — 그 문단에 나온 이름만 보이게 한다(찾기는 원형으로 전부 된다).
+          const own = Object.create(refs);
+          for (const [, name] of q.src.matchAll(/\[([^[\]]*)\]/g)) if (name in refs) own[name] = refs[name];
+          lexer.tokens.links = own;
+          lexer.inlineTokens(q.src, q.tokens);
+        }
+        let at = 0;
+        /** 한 줄짜리 조각을 지나가고 시작한 자리를 돌려준다(없으면 -1, 자리는 그대로). */
+        const pass = (piece) => {
+          const i = text.indexOf(piece, at);
+          if (i >= 0) at = i + piece.length;
+          return i;
+        };
+        const linesOf = (raw) => raw.split("\n").map((l) => l.trim()).filter(Boolean);
+        const found = [];
+        let marks = []; // 이 덩어리의 링크와 HTML 조각 — 서식 화면과 같은 앞뒤로 정화한다(감추는 태그 속 링크는 거기서 빠진다)
+        const visit = (t, inTable) => {
+          if (t.type === "table") {
+            const lines = t.raw.split("\n"); // 머리 · 구분 · 행…
+            [t.header, ...t.rows].forEach((cells, i) => {
+              const start = pass(lines[i === 0 ? 0 : i + 1].trim());
+              const end = at;
+              if (start >= 0) at = start;
+              for (const cell of cells) visit(cell, true);
+              at = end;
+            });
+            return;
+          }
+          const kids = t.items || t.tokens;
+          if (t.task) {
+            pass(/\[[ xX]\]/.exec(t.raw)[0]);
+            if (kids.length === 0) return; // 빈 할 일 — 표시가 전부다
+          }
+          if (t.type !== "link" && kids && kids.length > 0) {
+            for (const kid of kids) visit(kid, inTable);
+            return;
+          }
+          const raw = t.raw === undefined ? t.text : t.raw; // 표의 칸은 `raw` 가 없다
+          const places = linesOf(inTable ? raw.replace(/\|/g, "\\|") : raw).map(pass); // 칸 속의 `|` 는 원문에서 `\|` 다
+          // 문서가 HTML 로 적은 `<a>` 는 링크로 살리지 않는다 — 뜻 없는 태그로 바꿔(`span` 은 svg 를 닫아 감춘 것이 드러난다) 정화 뒤의 `<a>` 가 모두 아래에서 만든 것이게 한다.
+          if (t.type === "html") marks.push({ ...t, text: t.text.replace(/<(\/?)a(?=[\s/>]|$)/gi, "<$1x") });
+          if (t.type !== "link" || places.includes(-1)) return;
+          marks.push({ ...t, title: null, tokens: [{ type: "text", text: String(found.length) }] });
+          found.push({ start: places[0], end: at });
+        };
+        const blocks = [];
+        for (const t of lexer.tokens) {
+          marks = [];
+          visit(t, false);
+          if (marks.length > 0) blocks.push({ type: "paragraph", tokens: marks });
+        }
+        if (found.length === 0) return;
+        const box = document.createElement("div");
+        box.innerHTML = markdownTokensToHtml(blocks, refs, opts, docPath);
+        const links = Array.from(box.querySelectorAll("a[data-file-path]"));
+        el.textContent = "";
+        let done = 0;
+        for (const a of links) {
+          const f = found[a.textContent];
+          if (!f || f.start < done) continue;
+          a.textContent = text.slice(f.start, f.end);
+          el.append(text.slice(done, f.start), a);
+          done = f.end;
+        }
+        el.append(text.slice(done));
+      };
+      // 봇 답변=마크다운(innerHTML, sanitize 후), 사용자/오류=평문(textContent). `docPath` = 파일을 보여 줄 때만, 그 문서의 절대 경로.
+      const setChatBody = (msgEl, text, asMarkdown, docPath) => {
         const src = String(text || "");
         if (asMarkdown && typeof window.marked !== "undefined") {
           try {
-            msgEl.innerHTML = renderMarkdown(src);
+            msgEl.innerHTML = renderMarkdown(src, docPath);
             msgEl.classList.add("md");
             // ★복사는 **마크다운 원문**으로 (2026-08-23 사용자 제안). 렌더된 글을 복사하면
             //  `**`·제목·코드펜스가 사라져 다른 데 붙였을 때 서식이 통째로 날아간다.

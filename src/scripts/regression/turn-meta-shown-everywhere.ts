@@ -382,11 +382,11 @@ export const check: RegressionCheck = {
     const wired = {
       // 식 전체를 대조한다 — 조건을 `false ?` 로 바꾼 변이가 부분 문자열 대조를 통과했다(적대 검토 G3).
       codex: /body\.reasoning = \{ effort: turnReasoning \}/.test(codex) &&
-        (codex.match(/\.\.\.\(turnReasoning !== undefined \? \{ reasoning: turnReasoning \} : \{\}\)/g) ?? []).length === 2,
+        (codex.match(/\n\s+reasoning: turnReasoning \?\? REASONING_NOT_SENT,/g) ?? []).length === 2,
       // 요청엔 보낸 값만(`effort`), 화면·기록엔 «안 보냄» 을 명시한 값 — 둘이 섞이면 SDK 에 "default" 가 가거나 «기본» 이 다시 «모름» 을 덮는다.
-      claude: /const e = claudeEffort;/.test(claude) && /const shownEffort = claudeEffort \?\? REASONING_NOT_SENT;/.test(claude) &&
+      claude: /const e = claudeEffort;/.test(claude) && /let shownEffort = claudeEffort \?\? REASONING_NOT_SENT;/.test(claude) &&
         /publishTurnMeta\(\{[^}]*reasoning: shownEffort \}\)/.test(claude) && (claude.match(/\n\s+reasoning: shownEffort,/g) ?? []).length === 2,
-      openai: (openai.match(/\.\.\.\(reasoningEffort !== undefined \? \{ reasoning: reasoningEffort \} : \{\}\)/g) ?? []).length === 2,
+      openai: (openai.match(/\n\s+reasoning: reasoningEffort \?\? REASONING_NOT_SENT,/g) ?? []).length === 2,
       // 답 이벤트는 `deliverTurnReply`(2026-11-01 진입점에서 옮김) — 진입점은 그 함수를 부른다.
       outEvent: /deliverTurnReply\(\{/.test(entry) && /\.\.\.\(typeof out\.reasoning === "string" && out\.reasoning !== "" \? \{ reasoning: out\.reasoning \} : \{\}\)/.test(read("src/core/entry/reply-command.ts")) &&
         /const spend = turnSpend\(out\.usage\);\s*if \(spend === undefined\) return \{\};\s*const missing = out\.usage\?\.unreportedRequests;\s*return \{ spend: \{ \.\.\.spend, \.\.\.\(typeof missing === "number" && missing > 0 \? \{ unreportedRequests: missing \} : \{\}\) \} \};/.test(read("src/core/entry/reply-command.ts")),
@@ -397,9 +397,9 @@ export const check: RegressionCheck = {
       live: /setTurnEffort\(tk, ev\.payload \|\| \{\}\);/.test(sse) &&
         /if \(ev\.type === "llm\.turn_meta"\) \{[\s\S]{0,160}setTurnMeta\(tk, ev\.payload\); handleJobTurnMeta\(ev\.payload, ev\.ts\);/.test(sse),
       // 턴 시작 알림은 **보낼 변수 그대로** — 세 어댑터가 같은 함수로.
-      turnMeta: /publishTurnMeta\(\{[^}]*adapter: "codex", model, reasoning: turnReasoning \}\)/.test(codex) &&
+      turnMeta: /publishTurnMeta\(\{[^}]*adapter: "codex", model, reasoning: turnReasoning \?\? REASONING_NOT_SENT \}\)/.test(codex) &&
         /publishTurnMeta\(\{[^}]*adapter: "claude", model: input\.model, reasoning: shownEffort \}\)/.test(claude) &&
-        /publishTurnMeta\(\{[^}]*adapter: "openai", model: input\.model, reasoning: reasoningEffort \}\)/.test(openai),
+        /publishTurnMeta\(\{[^}]*adapter: "openai", model: input\.model, reasoning: reasoningEffort \?\? REASONING_NOT_SENT \}\)/.test(openai),
       job: /u\.reasoning = payload\.reasoning;[\s\S]{0,200}u\.reasoningModel = payload\.model;[\s\S]{0,200}\} else \{\s*delete u\.reasoning;\s*delete u\.reasoningModel;/.test(jobs) &&
         // 잡 카드 강도의 원천은 턴 경계 하나(`applyJobEffort` — 실시간 턴 시작 · 서버 스냅샷 `effort`) · 합계(`usage`)로는 안 정한다(2026-12-13 — `bg-job-effort-kept`)
         /if \(p\.effort && typeof p\.effort === "object"\) applyJobEffort\(entry, p\.effort\.model, p\.effort\.reasoning, p\.effort\.at\);/.test(drawer) &&

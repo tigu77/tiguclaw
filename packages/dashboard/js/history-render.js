@@ -13,7 +13,9 @@
           if (!build) return null; // 모르는 종류는 조용히 건너뛴다(구버전 프런트 안전).
           const okey = entry.kind.startsWith("scheduler.")
             ? scheduleNoticeKey(entry.kind, entry.ts, entry.data || {})
-            : `${entry.ts}|${entry.threadKey || ""}`;
+            : entry.kind === "session.message"
+              ? `${entry.kind}|${(entry.data || {}).messageId}|${entry.threadKey || ""}` // 같은 ms 에 두 통이 올 수 있다 — 번호로 가른다.
+              : `${entry.ts}|${entry.threadKey || ""}`;
           if (renderedPromptOptionKeys.has(okey)) return null;
           renderedPromptOptionKeys.add(okey);
           const div = build(entry.data || {}, fmtTime(entry.ts), entry.ts) || null;

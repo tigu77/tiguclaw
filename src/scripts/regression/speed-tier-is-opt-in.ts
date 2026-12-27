@@ -98,7 +98,7 @@ export const check: RegressionCheck = {
     out.push(
       assert(
         "★★켜진 항목이 화면에 **배수와 함께** 표시된다 — 「한도 더 씀」처럼 뭉뚱그리면 경고가 아니라 장식이다(실제로는 크레딧 2.5배)",
-        /codex:x`?\(fast·2\.5× credits\)/.test(body) && !/codex:y`?\(fast/.test(body),
+        /codex:x`\(effort default\)\(fast·2\.5× credits\)/.test(body) && !/codex:y`[^`]*\(fast/.test(body),
         line,
       ),
     );

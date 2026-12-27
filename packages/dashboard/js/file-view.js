@@ -140,9 +140,57 @@
       /** 마크다운 파일인가 — 서식으로 그릴 대상. */
       const fvIsMarkdown = (file) => /\.(md|markdown)$/i.test(file.name) || file.mime === "text/markdown";
 
+      const fvIsHtml = (file) => ["html", "htm"].includes(fileExtOf(file.name));
+
+      /**
+       * HTML 을 웹페이지로 보여 준다(2026-12-26 — 설계 docs/decisions/2026-12-26-html-open-design.md) — 스크립트를 실행하지 않는 틀에 담는다.
+       * ★`allow-scripts` 를 주지 않는다 — 스크립트가 돌면 CSP 로도 외부 접속을 못 막는다(WebRTC 로 Chrome·WebKit 둘 다 외부에 닿았다, 실측).
+       *  자원 요청은 맨 앞에 붙이는 CSP 가 막는다. 아래에서 떼는 것은 막히더라도 그 전에 상대 서버에 **연결부터** 하거나 다른 곳으로 옮겨 가는 것들이다.
+       *  맨 앞 doctype 은 검사할 때와 보여 줄 때의 해석을 같게 한다 — 없으면 검사만 옛 방식(quirks)이라 WebKit 에서 숨은 태그가 살아났다.
+       */
+      const FV_PAGE_HEAD = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:">`;
+      /**
+       * 틀에 넘길 글. ★**넘기는 바로 그 글을 해석해 뗄 것이 없을 때만** 돌려준다 — 떼고 다시 적은 글은 브라우저가 새로 해석하면서
+       *  글자로 숨어 있던 태그가 살아날 수 있다(두 엔진에서 재현). 몇 번 해도 남으면 던진다(보여 주지 않고 이유를 말한다).
+       */
+      const safePageHtml = (content) => {
+        let rest = content;
+        for (let i = 0; i < 5; i += 1) {
+          const html = FV_PAGE_HEAD + rest;
+          const doc = new DOMParser().parseFromString(html, "text/html");
+          const head = doc.head.firstElementChild; // 우리가 붙인 CSP
+          let clean = true;
+          for (const el of doc.querySelectorAll('template, link, iframe, frame, object, embed, base, meta[http-equiv], [attributeName*="href"]')) {
+            if (el !== head) { el.remove(); clean = false; }
+          }
+          for (const a of doc.querySelectorAll("a, area")) {
+            for (const name of ["href", "xlink:href"]) {
+              const to = a.getAttribute(name);
+              if (to === null || to.startsWith("about:srcdoc#")) continue;
+              // 문서 안 이동만 남긴다 — 틀 안의 `#` 은 바깥 화면의 주소에 붙어 페이지가 사라지므로, 틀 자신의 주소로 적는다.
+              if (to.startsWith("#")) a.setAttribute(name, "about:srcdoc" + to); else a.removeAttribute(name);
+              clean = false;
+            }
+          }
+          if (clean) return html;
+          head.remove();
+          rest = doc.documentElement.outerHTML;
+        }
+        throw new Error("html: not stable");
+      };
+      const renderHtmlPage = (wrap, html, name) => {
+        const frame = document.createElement("iframe");
+        frame.className = "fv-page";
+        frame.title = name;
+        frame.setAttribute("sandbox", "");
+        frame.setAttribute("referrerpolicy", "no-referrer");
+        frame.setAttribute("srcdoc", html);
+        wrap.appendChild(frame);
+      };
+
       /**
        * 파일 대상(`file-actions.js`)의 본문을 창에 채운다(2026-12-22) — 마크다운은 서식(정화는 채팅과 같은 `setChatBody`)과 원문을 오가고,
-       *  그 밖의 글은 원문이다. 있는 파일인데 글로 못 보여 주면(2MB 초과·바이너리) 이유 아래에 받기 등 할 수 있는 동작을 보여 준다.
+       *  HTML 은 새 탭에서만 웹페이지와 원문을 오간다(창은 원문). 그 밖의 글은 원문이다. 있는 파일인데 글로 못 보여 주면(2MB 초과·바이너리) 이유 아래에 받기 등 할 수 있는 동작을 보여 준다.
        */
       const fillFileTarget = (f, ui) => {
         const gen = fvGen;
@@ -173,20 +221,40 @@
               return;
             }
             const tooLong = fvIsMarkdown(f) && d.content.length > FV_HL_MAX;
+            const webPage = ui.asPage === true && fvIsHtml(f) ? safePageHtml(d.content) : null;
             const draw = (formatted) => {
               ui.file.textContent = "";
               ui.file.scrollTop = 0;
-              if (formatted) {
+              if (formatted && webPage !== null) renderHtmlPage(ui.file, webPage, f.name);
+              else if (formatted) {
                 const body = document.createElement("div");
                 body.className = "chat-message fv-md";
-                setChatBody(body, d.content, true);
+                setChatBody(body, d.content, true, f.path); // 첨부 사본은 `path` 가 없다 — 원본 자리를 모르니 상대 링크는 글자로 남는다
                 ui.file.appendChild(body);
-              } else renderFileBody(ui.file, d.content, null, f.name, null);
+              } else {
+                renderFileBody(ui.file, d.content, null, f.name, null);
+                // 길어서 서식을 못 입힌 마크다운 — 원문 속 파일 링크는 누를 수 있다. 못 읽을 글이면 원문만 남는다.
+                if (tooLong) try { linkMarkdownSource(ui.file.querySelector(".fv-code"), f.path); } catch { /* 원문 그대로 */ }
+              }
               ui.raw.textContent = i18n(formatted ? "fv.showRaw" : "fv.showFormatted");
             };
-            ui.note.textContent = [f.rel !== undefined ? i18n("fv.sentCopy") : "", tooLong ? i18n("fv.mdTooLong") : ""].filter(Boolean).join(" · ");
+            const inApp = webPage !== null && canLaunch(f); // 여기서는 스크립트가 안 도므로, 원하면 바로 기본 앱으로 넘어간다(다른 기기·첨부 사본은 없다)
+            if (inApp) {
+              const ctx = fileMenuCtx(f);
+              const app = document.createElement("button");
+              app.type = "button";
+              app.className = "fv-jump fv-app";
+              app.textContent = i18n("stream.path.openApp");
+              app.addEventListener("click", async () => {
+                app.disabled = true; // 여는 동안 또 눌러 두 번 열지 않게
+                await runMenuItem({ action: { kind: "builtin", handler: "file.openApp" } }, ctx);
+                app.disabled = false;
+              });
+              ui.raw.before(app);
+            }
+            ui.note.textContent = [f.rel !== undefined ? i18n("fv.sentCopy") : "", tooLong ? i18n("fv.mdTooLong") : "", webPage !== null ? i18n("fv.webPage") : "", inApp ? i18n("fv.inApp") : ""].filter(Boolean).join(" · ");
             ui.note.hidden = ui.note.textContent === ""; // 할 말이 없으면 빈 띠를 남기지 않는다
-            let formatted = fvIsMarkdown(f) && !tooLong;
+            let formatted = webPage !== null || (fvIsMarkdown(f) && !tooLong);
             if (formatted) {
               ui.raw.hidden = false;
               ui.raw.addEventListener("click", () => { formatted = !formatted; draw(formatted); });
@@ -239,7 +307,7 @@
         head.append(title, jump, close);
         const raw = document.createElement("button");
         const more = document.createElement("button");
-        const own = fileTarget ? { ...fileTarget, view: "shown" } : null; // 이 화면이 연 파일 — 메뉴에서 «미리 보기»·«열기» 가 빠진다
+        const own = fileTarget ? { ...fileTarget, view: "shown" } : null; // 이 화면이 연 파일 — 메뉴에서 «미리 보기»·«열기» 가 빠진다(HTML 웹페이지의 기본 앱은 머리의 단추)
         if (fileTarget) {
           title.title = title.textContent;
           raw.type = "button";

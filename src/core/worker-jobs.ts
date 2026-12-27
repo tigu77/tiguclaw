@@ -457,7 +457,7 @@ export interface WorkerJobRecord {
    */
   followups?: Array<{ raw: string; at: number; from?: string; fromThread?: string; unapplied?: boolean }>;
   /**
-   * 이 잡의 **가장 최근 `llm.turn_meta` 의 모델·강도**(내장은 요청 모델·실제 전송 강도, 외부 실행기는 상대가 확인해 준 값)와 그 이벤트 시각 — 카드의 모델 배지
+   * 이 잡의 **가장 최근 `llm.turn_meta` 의 모델·강도**(시작은 요청 모델·보낼 강도, 상대가 실제 값을 알려 주면 그 모델·강도)와 그 이벤트 시각 — 카드의 모델 배지
    *  옆 강도의 원천(2026-12-13 v0.91.0 후보). ★합계(`usage`)는 요약 실행만으로도 생겨 강도가 없을 수 있고 진행 중 첫 턴은 아직 안 세므로,
    *  화면이 합계로 강도를 덮으면 실시간 강도가 지워지고 새로고침하면 빠졌다. 강도가 없으면 «모름»(화면은 안 붙인다) · «안 보냄» 은 표식 그대로.
    *  런타임 전용(재시작하면 잡이 끝난다).
@@ -1296,7 +1296,7 @@ const ensureUsageLedger = (): void => {
     if (ev.type !== "llm.turn_done" && ev.type !== "llm.turn_error" && ev.type !== "llm.turn_cancelled" && ev.type !== "llm.auxiliary_usage" && ev.type !== "llm.turn_meta") return;
     const p = ev.payload as Record<string, unknown> | undefined;
     if (p === undefined) return;
-    // 이 턴에 건 모델·강도(내장은 보낼 값 그대로, 외부 실행기는 상대가 확인해 준 값 — `turn-meta.ts`). 턴 끝(`turn_done`)은 쓰지 않는다 — 거기 모델은
+    // 이 턴의 모델·강도(보낼 값으로 시작해 상대가 실제 값을 알려 주면 그것 — `turn-meta.ts`). 턴 끝(`turn_done`)은 쓰지 않는다 — 거기 모델은
     //  SDK 가 보고한 응답 식별자라 요청 별칭과 다를 수 있다(GPT D-R1 #1). 요약 실행·실패 시도도 안 바꾼다.
     if (ev.type === "llm.turn_meta") { recordJobEffort(p, ev.ts); return; }
     if (ev.type === "llm.turn_done" || ev.type === "llm.turn_error") recordJobRunTrace(ev.type, p);

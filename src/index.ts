@@ -139,6 +139,7 @@ import {
 import { initFileLogging, logFatal, logToFileOnly } from "./core/logging.js";
 import { acquireHomeLock } from "./store/home-lock.js";
 import { channelRefsField, startEventPersistence } from "./core/event-persist.js";
+import { startSessionMessages } from "./core/session-message.js";
 import { reconcileNoticeStatesAtBoot, recoverUndeliveredNotices } from "./core/job-report-delivery.js";
 import { replyPreviewOf } from "./core/reply-preview.js";
 import { chatRowCoords } from "./store/chat-log.js";
@@ -1755,7 +1756,8 @@ const queueHandler: MessageHandler = (msg) => {
       // ★재개 턴이 **실제로 시작됐다** — 차례의 `beforeTurn` 이 통과한 바로 다음(한도 자동 이어가기 §3.4 «울렸다» 의 정의).
       //  끝나면(무엇으로 끝나든) 그 턴이 맡은 세대를 내려놓는다 — 안 그러면 끝난 항목이 재시작 때 대기로 돌아온다.
       //  넘겨받기를 못 적었으면 이 차례는 돌지 않는다(fail-closed — 행은 뒤로 미뤄져 실행기가 정산 없이 다시 건다 · `claimLimitResume`).
-      if (m.triggerRun?.kind === "schedule") {
+      //  사용자가 할 일의 대기(`wait`)는 재개 타이머가 아니라 지나지 않는다 — 못 적을 때 미루는 행 시각이 대기에선 시한이다(2026-12-26).
+      if (m.triggerRun?.kind === "schedule" && m.triggerRun.wait !== true) {
         const run = { id: m.triggerRun.id, session: turnSessionOf(m) };
         if (!claimLimitResume(run.id, run.session)) return Promise.resolve();
         return handler(m).finally(() => releaseLimitResume(run.id, run.session));
@@ -1977,6 +1979,9 @@ for (const ch of channels) {
 
 // 재시작으로 중단된 백그라운드 매니저를 사용자에게 정직 통지 (채널 start 후 — raw 아웃바운드).
 await recoverInterruptedJobs();
+
+// 재시작 전에 전달됐지만 아직 시작하지 못한 세션 간 메시지를 받은 대화의 줄에 다시 넣는다(2026-12-26).
+startSessionMessages({ closing: () => shuttingDown });
 
 // 자가 업데이트 실패 통지 — 위임 CLI update(telegram /update)가 실패·롤백하면 조용히 옛
 // 버전으로 재가동될 뿐 요청자는 원인을 못 봤다(윈도우 "빌드 실패"). CLI 가 롤백 전 남긴

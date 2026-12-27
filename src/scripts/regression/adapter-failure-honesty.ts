@@ -459,11 +459,11 @@ export const check: RegressionCheck = {
         && short.some((x) => x.told) && short.some((x) => x.first), short.map((x) => Object.values(x).join("/")).join(" ")));
     out.push(assert("★⑨ codex: 요청 전체 상한을 정한 모델에 상한 근처 글을 붙여도 이력이 자리를 넘겨 거절되지 않는다 · 자리가 있으면 바로 앞 답이 실리고 · 빠진 것을 말한다",
       near.length === 16 && near.every((x) => x.outcome === "returned" && x.calls === 1 && x.chars <= 300_000 && x.told) && near.filter((x) => x.paste <= 209_000).every((x) => x.last), near.map((x) => Object.values(x).join("/")).join(" ")));
-    type Tools = { name: string; outcome: string; text: string; calls: number; max: number; trims: number; kept: number; prev: boolean; told: boolean; asked: number; outs: number; items: number };
+    type Tools = { name: string; outcome: string; text: string; calls: number; max: number; trims: number; kept: number; prev: boolean; told: boolean; read: boolean; asked: number; outs: number; items: number };
     const tools = ((await child("input-cap-tools", 90_000)).got ?? []) as Tools[];
     const [once, piled, quoted, results, never, little] = tools;
     const answered = (x: Tools | undefined, steps: number): boolean => x !== undefined && x.outcome === "returned" && x.text.includes("끝까지 답함") && x.calls === steps + 1
-      && x.max <= 300_000 && x.asked === 1 && x.outs === steps && x.items === steps * 2;
+      && x.max <= 300_000 && x.read && x.asked === 1 && x.outs === steps && x.items === steps * 2;
     out.push(assert("★⑨ codex: 도구 결과가 쌓여 요청 전체 상한을 넘으면 이력을 줄여 끝까지 답한다 · 바로 앞 답은 남고 · 빠진 것을 말하고 · 이 턴의 도구 기록은 그대로다",
       answered(once, 1) && answered(piled, 3) && answered(quoted, 1) && [once, piled, quoted].every((x) => x!.prev && x!.told && x!.trims >= 1) && once!.kept > 0 && piled!.kept > 0, tools));
     out.push(assert("★⑨ codex: 이력이 없으면 이 턴의 옛 도구 결과를 줄여 답한다(따옴표가 많아 어림보다 길어도)", answered(results, 8), results));
@@ -477,10 +477,10 @@ export const check: RegressionCheck = {
       less !== undefined && JSON.stringify(less).length <= size - 10_000 && less[0]!.length > 0 && shrinkOf("dashboard:a")(loaded, size) === undefined && shrinkOf("worker:a")(loaded, 10_000) === undefined, less?.[0]?.length));
     out.push(assert("★⑨ codex: 이력을 다 빼도 넘으면 보내지 않고 이유를 말한다", never !== undefined && never.max <= 300_000 && never.text.includes("exceeds 300000-char safe limit"), never));
     // openai 는 SDK 가 도구 루프를 돌린다 — 실제 SDK 본문을 로컬 서버로 받아 같은 약속을 본다.
-    type Room = { paste: number; text: string; calls: number; max: number | null; prev: boolean; first: boolean; told: boolean; outs: number; asked: boolean };
+    type Room = { paste: number; text: string; calls: number; max: number | null; prev: boolean; first: boolean; told: boolean; read: boolean; outs: number; asked: boolean };
     const room = ((await run(path.join(HERE, "_openai-run-child.ts"), "tool-room", 90_000)).got ?? []) as Room[];
     const [fits, one, three, beyond] = room;
-    const replied = (x: Room | undefined, steps: number): boolean => x !== undefined && x.text === "끝까지 답함" && x.calls === steps + 1 && x.max! <= 300_000 && x.outs === steps && x.asked && x.prev;
+    const replied = (x: Room | undefined, steps: number): boolean => x !== undefined && x.text === "끝까지 답함" && x.calls === steps + 1 && x.max! <= 300_000 && x.read && x.outs === steps && x.asked && x.prev;
     out.push(assert("★⑨ openai: 도구 결과가 쌓여도 이력을 줄여 끝까지 답하고 빠진 것을 말한다 · 들어가면 줄이지 않는다 · 다 빼도 넘으면 이유를 말한다",
       replied(fits, 1) && fits!.first && !fits!.told && replied(one, 1) && one!.told && replied(three, 3) && three!.told
         && beyond !== undefined && beyond.calls === 0 && beyond.text.includes("exceeds 300000-char safe limit"), room));

@@ -627,6 +627,7 @@
       // 탭 전환 = 스트림 DOM/게이트(B계층) 리셋 + active 세션 이력 fetch 재빌드(§3.2). 마스터
       // 데이터(A, activityByStep·activeTurns·jobCards)는 전 스레드 무필터 보존(§3.4).
       const TABS_LS = "dash.tabs.v1";       // [{threadKey,name,channel?}]
+      const UNSENT_SS = "dash.unsent.v1";    // sessionStorage — 첫 글을 보내기 전인 새 대화 → 쓰다 만 글(쓰기는 chat-send.js `persistDraftText`).
       const ACTIVE_LS = "dash.activeTab.v1"; // activeThreadKey
       const SEQ_LS = "dash.tabSeq.v1";       // "세션 N" 단조 카운터
       const SESSION_NUM_LS = "dash.sessionNums.v1"; // threadKey → 안정 세션 번호(첫 등장 순서로 배정·영속). dashboard:default=1 시드.
@@ -690,6 +691,14 @@
         } catch {}
       };
 
+      /** 이 창이 새로고침 직전에 쓰던 새 대화 [threadKey, 글][] — 탭(`loadTabs`)과 글(chat-send.js)을 같은 값에서 되살린다. 닫은 대화와 모양이 틀린 저장분은 뺀다. */
+      const unsentDrafts = () => {
+        try {
+          const closed = loadClosedSet(); // 부팅 중(chat-send.js 가 실리기 전)에 닫으면 저장분이 아직 옛 값이다.
+          return Object.entries(JSON.parse(sessionStorage.getItem(UNSENT_SS) || "{}"))
+            .filter(([tk, text]) => tk.startsWith("dashboard:") && !closed.has(tk) && typeof text === "string" && text.trim() !== "");
+        } catch { return []; }
+      };
       const loadTabs = () => {
         try {
           const raw = localStorage.getItem(TABS_LS);
@@ -706,6 +715,13 @@
         // 기본 세션은 항상 존재(닫기 불가) — 복원 목록에 없으면 맨 앞에 삽입.
         if (!openTabs.some((t) => t.threadKey === DEFAULT_DASH_THREAD)) {
           openTabs.unshift({ threadKey: DEFAULT_DASH_THREAD, name: deriveTabFallbackName(DEFAULT_DASH_THREAD) });
+        }
+        // 이 창이 새로고침 직전에 쓰던 새 대화를 `pending` 으로 되살린다 (2026-12-27) — 안 그러면 서버 행이 없어 고아로 정리되고, 글은 남아도 열 탭이 없다.
+        //  다른 창이 공유 탭 목록에서 이미 뺐을 수 있어, 없으면 다시 넣는다.
+        for (const [tk] of unsentDrafts()) {
+          const tab = openTabs.find((t) => t.threadKey === tk);
+          if (tab) tab.pending = true;
+          else openTabs.push({ threadKey: tk, name: deriveTabFallbackName(tk), pending: true });
         }
         try { const s = parseInt(localStorage.getItem(SEQ_LS) || "0", 10); if (Number.isFinite(s) && s > 0) sessionSeq = s; } catch {}
         let act = DEFAULT_DASH_THREAD;

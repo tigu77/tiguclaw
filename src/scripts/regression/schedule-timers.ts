@@ -18,7 +18,7 @@ import Database from "better-sqlite3";
 import { listOutboundChannels } from "../../core/channel-outbound.js";
 import { triggerRunLine } from "../../core/prompt-assembly.js";
 import { getDb, initStore } from "../../store/sessions.js";
-import { addSchedule, deleteSchedule, getSchedule, markSchedulerAlive, updateSchedule } from "../../store/schedules.js";
+import { addSchedule, deleteSchedule, getSchedule, markSchedulerAlive, updateSchedule, recordFiring } from "../../store/schedules.js";
 import { readSourceSync } from "./_wiring.js";
 import { assert, assertIsolated, loadPluginModule, type Assertion, type RegressionCheck } from "./_framework.js";
 
@@ -98,7 +98,7 @@ export const check: RegressionCheck = {
       const seen = { inputs: [] as RunInput[], dispatched: 0, records: [] as Array<{ ok: boolean }> };
       await runner.runScheduleFiring(r, bus, {
         cwd: repo,
-        recordFiring: (_id: number, v: { ok: boolean }) => seen.records.push(v),
+        recordFiring: (id: number, v: Parameters<typeof recordFiring>[1]) => { seen.records.push(v); recordFiring(id, v); }, // 끄기도 기록과 한 문장이라 실제로 적는다
         dispatch: async () => { seen.dispatched += 1; },
         runClaude: async (i: RunInput) => { seen.inputs.push(i); return runClaude(i); },
       }, opts);

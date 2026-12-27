@@ -91,7 +91,7 @@ export const executorToolServers = async (o: {
     "file-ops",
   );
   await add(createTodoMcpServer(input.threadKey), "todo");
-  if (reaches("session-tools", kind)) await add(createSessionToolsMcpServer(input.threadKey), "session-tools");
+  if (reaches("session-tools", kind)) await add(createSessionToolsMcpServer(input.threadKey, input.userWaiting !== undefined), "session-tools");
   if (reaches("directives", kind)) await add(createDirectivesMcpServer(), "directives");
   await add(createProjectRegistryMcpServer(input.threadKey, cwd), "projects");
   await add(createMaintenanceMcpServer(), "maintenance");

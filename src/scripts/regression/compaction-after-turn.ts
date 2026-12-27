@@ -607,7 +607,7 @@ export const check: RegressionCheck = {
       // ★저장 함수의 **마지막 문장**(두 저장 갈래 뒤)이어야 한다 — Codex 갈래 안에만 두면 Codex 가 조립하고 Claude 가 답한 턴에서 빠진다
       //  (2026-10-15 적대 검토 P1). 함수 본문 들여쓰기(2칸) + 바로 함수 끝.
       const body = facade.slice(facade.indexOf("const persistOutput = ("), facade.indexOf("\n};", facade.indexOf("const persistOutput = (")) + 3);
-      const wired = /appendApiTurn\(\{/.test(body) && /\n  void compactHistoryAfterTurn\(input\.threadKey\);\n\};$/.test(body) && (body.match(/compactHistoryAfterTurn\(/g) ?? []).length === 1;
+      const wired = /appendApiTurn\(\{/.test(body) && /\n  void compactHistoryAfterTurn\(input\.threadKey, \{[^\n]*\}\);\n\};$/.test(body) && (body.match(/compactHistoryAfterTurn\(/g) ?? []).length === 1;
       out.push(assert("★공통 경로가 턴 저장 뒤 — **어느 어댑터가 답했든** — 뒤에서 접기를 시작한다(기다리지 않는다)", wired, `facade 배선=${wired}`));
       // 두 어댑터 모두 이 턴의 취소를 드라이버에 넘긴다 — 안 넘기면 앞선 요약을 기다리는 동안 /stop 이 안 듣는다.
       const codexSrc = readSourceSync("src/core/llm-runtime/adapters/openai-codex-oauth-history.ts");

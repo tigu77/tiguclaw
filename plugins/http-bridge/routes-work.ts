@@ -13,7 +13,7 @@ import { writeJson } from "../../src/core/net/write-json.js";
 import { RUNNING_WORK, stampFor } from "../../src/core/resource-revision.js";
 import { cancelJob, cancelQueuedTurn, getJobActivity, getJobForRead, listJobs, resolveOwnerThreadKey } from "../../src/core/worker-jobs.js";
 import { NOTICE_MAX_ATTEMPTS, safeNoticeRecoverability } from "../../src/core/job-report-delivery.js";
-import { deleteSchedule, getSchedule, isTimer, listSchedules } from "../../src/store/schedules.js";
+import { deleteSchedule, getSchedule, isTimer, listSchedules, waitStarted } from "../../src/store/schedules.js";
 import { scheduleTiming } from "../../src/core/schedule-timing.js";
 import { scheduleRepeat } from "../../src/core/schedule-repeat.js";
 import { readJsonBody, bodyErrorStatus } from "./http-body.js";
@@ -186,7 +186,7 @@ export const handleCancelWorker = async (ctx: RouteCtx): Promise<void> => {
 export const handleTimers = async (ctx: RouteCtx): Promise<void> => {
   const rows = listSchedules();
   const timers = rows
-    .filter(isTimer)
+    .filter((r) => isTimer(r) && !waitStarted(r)) // 이어가는 중인 대기는 꺼진 타이머가 아니다 — 끝나면 지워지거나 실패로 보인다
     .map((r) => ({ id: r.id, label: r.label, prompt: r.prompt.slice(0, 200), runAt: r.runAt, originThreadKey: r.originThreadKey, enabled: r.enabled, lastStatus: r.lastStatus, lastError: r.lastError }));
   // 예약은 실행 중인 작업이 아니다. 기존 타이머 응답은 보존하고, 반복 예약은 화면에
   // 필요한 안전 메타만 가산한다(실행 prompt/발송 목적지/오류 본문을 이름 상세로 노출하지 않는다).

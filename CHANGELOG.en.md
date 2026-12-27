@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opening an HTML file in the dashboard now shows it as a web page instead of source code. For safety, scripts don't run, and outside addresses and neighboring files aren't loaded. When you're viewing the original file on the computer running tiguclaw, "Open in the default app" on that screen takes you there. We haven't yet tested this on a real phone. [What happens for each file type](docs/features.en.md#opening-files-and-the-file-menu)
 - Relative links inside a Markdown document opened in the dashboard now open the next file, starting from that document's folder. They don't open in attached documents, because the original location is unknown.
 - For models without a reasoning effort set, the dashboard now shows the effort actually used when it can be confirmed. Replies and task cards show only what that run confirmed. The model profile screen and `/models` also use values from a recent run or the model list. If there's no confirmed value, you'll see "effort default".
+- When a model run fails, the dashboard now shows more of the error, so details such as the cause or the list of supported values are less likely to be cut off. If an error is very long, it says the rest was left out.
 - We refined the assistant's built-in guidance for long-running commands. We haven't measured how this affects model behavior.
 
 ### Fixed

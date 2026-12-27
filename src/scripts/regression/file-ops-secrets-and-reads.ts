@@ -83,7 +83,8 @@ export const check: RegressionCheck = {
     } finally {
       delete process.env[SECRET];
       delete process.env[PLAIN];
-      rmSync(dir, { recursive: true, force: true });
+      // 집 Windows 전체 회귀에서 지우기가 EPERM 으로 한 번 던졌다(12-27, 단독 6회는 통과 — 셸이 아직 이 폴더를 쓰는 중으로 추정). 잠깐 다시 해 본다.
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
     return out;
   },

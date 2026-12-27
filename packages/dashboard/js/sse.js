@@ -10,7 +10,11 @@
         if (isEndpointThread(tk)) return;   // 기계 API 호출 — 엔드포인트 뷰가 따로 보여준다.
         if (!isActiveThread(tk)) return;    // 멀티세션 — 자기 세션에만.
         const who = p.adapter ? String(p.adapter) : i18n("sys.model");
-        const why = p.message ? ` — ${String(p.message).slice(0, 140)}` : "";
+        // 받은 오류는 **다시 자르지 않는다** — 길이 상한은 서버(500자)가 정하고, 자른 사실도 서버가 말해 준다.
+        //  종전 140자는 지원 값 목록 같은 정작 필요한 뒷부분을 숨겼다.
+        const why = p.message
+          ? ` — ${String(p.message)}${p.messageTruncated === true ? i18n("sys.turnFailed.truncated") : ""}`
+          : "";
         // ★"다른 모델로 이어서" 는 **다음 후보가 실제로 있을 때만** (2026-07-30).
         //  종전엔 무조건 붙여서, 단일 모델 세션(의도적 설정)에서는 항상 거짓말이었다 —
         //  사용자는 오지 않을 답을 기다렸다(실측: 27분 과부하 중 7회 전부 후보 0).
@@ -20,7 +24,7 @@
           ? i18n("sys.fallback.trying")
           : authRejected ? "" : i18n("sys.fallback.exhausted");
         // ★사용량 한도면 **언제 풀리는지** 말한다 (2026-08-01, 사용자 지적).
-        //  429 원문에 resets_at 이 오는데 위 `why` 가 140자에서 잘라 **그 값 바로 앞에서**
+        //  429 원문에 resets_at 이 오는데 위 `why` 가 당시 140자에서 잘라 **그 값 바로 앞에서**
         //  끊겼다. 서버는 그걸 파싱해 쿨다운까지 걸어놓고 있었으니 — 아는데 말을 안 한 것.
         //  이제 서버가 해제 시각을 payload 로 실어 준다(문구를 프런트가 다시 조립하지 않는다).
         let until = "";

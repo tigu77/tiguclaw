@@ -803,6 +803,7 @@
   "sys.sendFailedFinal": "delivery finally failed (the automatic retry failed too)",
   "sys.toolSlow": "⏳ Tool `{tool}` hasn't responded for {sec}s+ — it may just be slow, or it may be stuck.\nYou can wait, or interrupt with `/stop` (it cuts off automatically after long enough).",
   "sys.turnFailed": "⚠️ {who} turn failed{why}{until}{next}",
+  "sys.turnFailed.truncated": "\n(The error was too long, so the rest was left out.)",
   "tab.channelSession": "{name} session",
   "tab.close": "Close tab",
   "tab.fallbackName": "Session {n}",

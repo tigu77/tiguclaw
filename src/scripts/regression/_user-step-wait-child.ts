@@ -154,18 +154,21 @@ await boot();
   const base = { label: "x", trigger_type: "once", in_minutes: 5, prompt: "p", dest_channel: "regr-wait", dest_target: "c" };
   const exists = newPath(); writeFileSync(exists, "");
   const locked = path.join(home, "locked");
-  const { mkdirSync } = await import("node:fs");
+  const { mkdirSync, readdirSync } = await import("node:fs");
   mkdirSync(locked); chmodSync(locked, 0o000);
+  // Windows 의 `chmod` 는 폴더를 가리지 못한다(12-27 실측) — 정말 가려진 환경에서만 «볼 수 없는 경로» 를 잰다. 아니면 그 경로는 그냥 «아직 없음» 이다.
+  const hidden = ((): boolean => { try { readdirSync(locked); return false; } catch { return true; } })();
   const dup = newPath();
   const first = await call("add_schedule", { ...base, wait_path: dup });
   const n = listSchedules().length;
   const err = async (a: object, owner: string | null = S, key = S): Promise<unknown> => (await callAs(owner, key, "add_schedule", { ...base, wait_path: newPath(), ...a })).error;
   const again = await call("add_schedule", { ...base, wait_path: dup });
   out.refuse = {
-    cron: await err({ trigger_type: "cron", cron_expr: "0 0 * * *" }), relative: await err({ wait_path: "a/b" }), exists: await err({ wait_path: exists }), locked: await err({ wait_path: path.join(locked, "x") }),
+    cron: await err({ trigger_type: "cron", cron_expr: "0 0 * * *" }), relative: await err({ wait_path: "a/b" }), exists: await err({ wait_path: exists }),
     omit: await err({ report_default: "omit" }), say: await err({ prompt: "!say 끝" }), manager: await err({}, S, "worker:1"), own: await err({}, null, "scheduler:1"),
     dup: [again.error, again.id === first.id], rows: listSchedules().length - n,
   };
+  if (hidden) out.locked = { error: await err({ wait_path: path.join(locked, "x") }), rows: listSchedules().length - n };
   chmodSync(locked, 0o700);
   out.doneOk = await call("update_schedule", { id: first.id, wait_done: true });
   out.doneGone = getSchedule(first.id!) === undefined;

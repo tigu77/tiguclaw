@@ -1074,6 +1074,8 @@ export interface RegionATurnErrorPayload {
    * PII/대형 본문 방지 위해 길이 cap.
    */
   message: string;
+  /** `message` 가 상한에서 잘렸다 — 화면이 «뒷부분은 생략됐다» 고 말한다(원문이 스스로 `…` 로 끝난 것과 가른다). */
+  messageTruncated?: true;
   /** turn_done 과 동형 하위 작업 컨텍스트. */
   subagentDepth?: number;
   workerDepth?: number;

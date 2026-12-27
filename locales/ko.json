@@ -803,6 +803,7 @@
   "sys.sendFailedFinal": "전송 최종 실패(자동 재전송도 실패)",
   "sys.toolSlow": "⏳ 도구 `{tool}` 이(가) {sec}초+ 응답이 없습니다 — 느린 것일 수도, 멈춘 것일 수도 있습니다.\n기다리시거나 `/stop` 으로 중단할 수 있어요(오래 지나면 자동으로 끊깁니다).",
   "sys.turnFailed": "⚠️ {who} 턴 실패{why}{until}{next}",
+  "sys.turnFailed.truncated": "\n(오류 내용이 길어 뒷부분은 생략됐습니다.)",
   "tab.channelSession": "{name} 세션",
   "tab.close": "탭 닫기",
   "tab.fallbackName": "세션{n}",

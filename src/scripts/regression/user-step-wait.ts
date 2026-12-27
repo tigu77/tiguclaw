@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { triggerRunLine } from "../../core/prompt-assembly.js";
 import { readSourceSync } from "./_wiring.js";
-import { assert, assertIsolated, spawnWithin, type Assertion, type RegressionCheck } from "./_framework.js";
+import { assert, assertIsolated, skip, spawnWithin, type Assertion, type RegressionCheck } from "./_framework.js";
 
 const CHILD = path.join(path.dirname(fileURLToPath(import.meta.url)), "_user-step-wait-child.ts");
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -51,8 +51,11 @@ export const check: RegressionCheck = {
       t("★★기다리는 여러 박동 동안 줄에도 안 서고 모델 0회 → 생기면 그 대화에서 정확히 1회, 그 뒤 박동에도 1회 · 답은 한 번 전달", "basic", (v) =>
         v.ok && eq(v.waiting, [0, 0]) && eq(v.after, [1, 1]) && v.last.wait && v.last.thread === "dashboard:regr-wait-a" && v.last.text.includes(`${PRESENT}: ${v.path}`) && v.last.text.includes("메모: 설치 확인하고 이어서") && v.sent === 1),
       t("등록 응답이 직접 완료 때 끝내는 길(`wait_done`)을 알리고, 목록에 정규화한 경로가 있다", "basic", (v) => v.note.includes("wait_done: true") && v.listed),
-      t("★이미 있는 경로·볼 수 없는 경로·상대 경로·반복 예약·omit·!say·매니저 턴·전용 세션·같은 대기 → 이유를 말하고 행을 만들지 않는다", "refuse", (v) =>
-        eq(v, { cron: "wait_path_not_allowed", relative: "invalid_wait_path", exists: "already_exists", locked: "cannot_check", omit: "wait_path_not_allowed", say: "wait_path_not_allowed", manager: "no_conversation", own: "no_conversation", dup: ["already_waiting", true], rows: 0 })),
+      t("★이미 있는 경로·상대 경로·반복 예약·omit·!say·매니저 턴·전용 세션·같은 대기 → 이유를 말하고 행을 만들지 않는다", "refuse", (v) =>
+        eq(v, { cron: "wait_path_not_allowed", relative: "invalid_wait_path", exists: "already_exists", omit: "wait_path_not_allowed", say: "wait_path_not_allowed", manager: "no_conversation", own: "no_conversation", dup: ["already_waiting", true], rows: 0 })),
+      d["error"] === undefined && d["locked"] === undefined
+        ? skip("★볼 수 없는 경로 → 이유를 말하고 행을 만들지 않는다", "이 환경은 폴더 권한으로 경로를 가릴 수 없다(윈도우·root)")
+        : t("★볼 수 없는 경로 → 이유를 말하고 행을 만들지 않는다", "locked", (v) => eq(v, { error: "cannot_check", rows: 0 })),
       t("사용자가 먼저 끝났다고 하면 `wait_done` 이 그 대기를 끝낸다", "doneOk", (v) => v.ok === true && d.doneGone === true),
       ...(["delete", "disable", "wait_done"] as const).map((k) => t(`★줄에서 기다리는 사이 ${k} → 모델 0회 · 다시 안 돎`, `queue:${k}`, (v) => eq(v.queued, [1, 0]) && v.total === 0)),
       t("★줄에서 기다리는 사이 경로가 사라짐 → 모델 0회 · 기록 없이 계속 기다리다 다시 생기면 1회", "queue:vanish", (v) => eq(v.queued, [1, 0]) && v.row.on === true && v.row.status === null && v.row.at === null && v.total === 1),

@@ -1062,6 +1062,12 @@ const publishTurnError = (
     const raw = errorDetail(e);
     const detail =
       blockedReason === undefined ? raw : `${blockedReason}\n${raw}`;
+    // 상한을 넘는 글은 **자르기 전에 가린다** — 출구의 가림은 자른 뒤라, 상한에 걸친 비밀값은 반쪽이 되어 빠져나간다.
+    //  줄 단위로 — 출구는 줄바꿈이 이스케이프된 글을 보므로, 통째로 가리면 `Bearer\nBearer <토큰>` 에서 라벨만 먹는다.
+    const shown = detail.length > TURN_ERROR_MESSAGE_CAP
+      ? detail.replace(/[^\x00-\x1f]+/g, (line) => redactSecrets(line))
+      : detail;
+    const truncated = shown.length > TURN_ERROR_MESSAGE_CAP;
     // 해제 시각 — **등록된 쿨다운을 조회**한다(문자열을 여기서 다시 파싱하지 않는다:
     //  같은 판단이 두 곳에 생기면 반드시 갈린다). 0 이면 한도 실패가 아니거나 미등록.
     const remainMs = cooldownRemainingMs(spec);
@@ -1077,10 +1083,8 @@ const publishTurnError = (
       errorKind: classifyTurnError(e),
       hasFallback,
       ...(e instanceof Error && e.name !== "Error" ? { errorName: e.name } : {}),
-      message:
-        detail.length > TURN_ERROR_MESSAGE_CAP
-          ? `${detail.slice(0, TURN_ERROR_MESSAGE_CAP - 1)}…`
-          : detail,
+      message: truncated ? `${shown.slice(0, TURN_ERROR_MESSAGE_CAP - 1)}…` : shown,
+      ...(truncated ? { messageTruncated: true as const } : {}),
       ...(spec.model !== "" ? { model: spec.model } : {}),
       ...(input.subagentDepth !== undefined
         ? { subagentDepth: input.subagentDepth }

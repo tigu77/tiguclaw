@@ -4,6 +4,7 @@ import {
   CODEX_KNOWN_SAFE_INPUT_CHARS, compatibleReplayOutput,
   type CodexSseResult, type ResponseInputItem,
 } from "./openai-codex-oauth-history.js";
+import type { CodexWireItem } from "./_codex-instructions-placement.js";
 
 export interface PressureSnapshot {
   readonly invocation: symbol;
@@ -31,7 +32,7 @@ export const committedPressureAnchor = (
   snapshot: PressureSnapshot | undefined,
   result: CodexSseResult,
   reasoningIncluded: string | null,
-  committed: readonly ResponseInputItem[],
+  committed: readonly CodexWireItem[],
 ): PressureAnchor | undefined => {
   const usage = result.terminalUsage;
   // false cannot establish that *all* covered reasoning is measured. Missing/unknown is not true.

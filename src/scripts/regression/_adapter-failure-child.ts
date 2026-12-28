@@ -12,6 +12,8 @@ import { assertIsolated, fakeNetwork, pinModelForTest } from "./_framework.js";
 import { nodeCommand } from "./_shell-fixture.js";
 
 const scenario = process.argv[2] ?? "";
+/** 배치가 다른 모델로도 같은 경로를 돌린다(`codex-instructions-placement`). */
+const CODEX_MODEL = process.env.REGR_CODEX_MODEL ?? "gpt-fake";
 const enc = new TextEncoder();
 const sse = (events: unknown[]): string => events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("");
 const streamResponse = (events: unknown[]): Response =>
@@ -110,7 +112,7 @@ const runCodex = async (
       text: "회귀 검사 요청",
       threadKey: `regr:afc-${scenario}`,
       channel: "cli",
-      model: "gpt-fake",
+      model: CODEX_MODEL,
       ...extra,
     } as never);
     return { outcome: "returned", text: out.text, calls, bodies, items: (out as { turnItems?: unknown[] }).turnItems ?? [] };
@@ -412,7 +414,7 @@ const main = async (): Promise<void> => {
     }
     case "input-cap-tools": {
       // 첫 요청은 들어갔는데 도구 결과가 쌓여 요청 전체 상한을 넘는다 — 이력을 줄여 끝까지 답하고, 다 빼도 넘을 때만 이유를 말한다.
-      const home = subHome({ models: { limits: { "codex:gpt-fake": { maxInputChars: 300_000 } } } });
+      const home = subHome({ models: { limits: { [`codex:${CODEX_MODEL}`]: { maxInputChars: 300_000 } } } });
       const { initStore } = await import("../../store/sessions.js");
       const M = await import("../../store/memory.js");
       const { getEventBus } = await import("../../core/eventbus.js");

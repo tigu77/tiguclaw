@@ -18,7 +18,7 @@ type Body = { tools: Array<{ type: string; name?: string }>; input: Array<{ type
 const main = async (): Promise<void> => {
   assertIsolated();
   process.env.TIGUCLAW_HOME = mkdtempSync(path.join(process.env.TIGUCLAW_HOME!, "codex-fold-"));
-  const MODEL = "gpt-regression-fold";
+  const MODEL = process.env.REGR_CODEX_MODEL ?? "gpt-regression-fold";
   writeFileSync(path.join(process.env.TIGUCLAW_HOME, "model-catalog.json"), JSON.stringify({ fetchedAt: Date.now(), models: { codex: [MODEL] }, toolSearch: { [`codex:${MODEL}`]: true } }));
   const realFetch = globalThis.fetch;
   let mcpUrl = "";

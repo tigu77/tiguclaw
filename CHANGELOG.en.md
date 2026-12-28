@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.95.0] - Unreleased candidate
+## [0.95.0] - 2026-12-28
 
 ### Added
 
@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Relative links inside a Markdown document opened in the dashboard now open the next file, starting from that document's folder. They don't open in attached documents, because the original location is unknown.
 - For models without a reasoning effort set, the dashboard now shows the effort actually used when it can be confirmed. Replies and task cards show only what that run confirmed. The model profile screen and `/models` also use values from a recent run or the model list. If there's no confirmed value, you'll see "effort default".
 - When a model run fails, the dashboard now shows more of the error, so details such as the cause or the list of supported values are less likely to be cut off. If an error is very long, it says the rest was left out.
+- With `gpt-6.3-astra` on a Codex subscription, the same built-in instructions were counted as uncached input on every model request. That repeat is now much smaller, based on the usage the model reported in our tests. We haven't confirmed whether this lowers your subscription usage or speeds up replies. Other models are unchanged.
 - We refined the assistant's built-in guidance for long-running commands. We haven't measured how this affects model behavior.
 
 ### Fixed

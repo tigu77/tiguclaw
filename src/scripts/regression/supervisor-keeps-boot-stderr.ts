@@ -187,7 +187,7 @@ const run = async (): Promise<Assertion[]> => {
       fs.writeFileSync(file, script);
       const r = spawnSync(process.execPath, ["--import", tsxLoaderUrl(REPO) ?? "tsx", file], {
         encoding: "utf8", timeout: 30_000, cwd: REPO,
-        env: { PATH: process.env.PATH ?? "", TIGUCLAW_HOME: home, TIGUCLAW_DISABLE_ENV_FILE: "1" },
+        env: { PATH: process.env.PATH ?? "", TMPDIR: tmp, TIGUCLAW_HOME: home, TIGUCLAW_DISABLE_ENV_FILE: "1" },
       });
       out.push(assert(
         "★데몬 stderr 쓰기 오류가 데몬을 끝내지 않는다 — 실제 initFileLogging() 의 그물(빼면 exit 7)",

@@ -12,7 +12,7 @@ import { registerAuthProvider } from "../../core/llm-runtime/auth-registry.js";
 import type { IncomingMessage } from "../../channels/types.js";
 import { assertIsolated, fakeNetwork, pinModelForTest } from "./_framework.js";
 assertIsolated();
-pinModelForTest("codex:gpt-5.6-sol");
+pinModelForTest(`codex:${process.env.REGR_CODEX_MODEL ?? "gpt-5.6-sol"}`);
 initStore();
 registerAuthProvider({ provider: "codex", getAccessToken: async () => "regression-fake-token" });
 

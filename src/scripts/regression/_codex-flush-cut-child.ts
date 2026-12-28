@@ -48,7 +48,7 @@ const { runOpenAiCodex } = await import("../../core/llm-runtime/adapters/openai-
 let text: string | undefined;
 let err: string | undefined;
 try {
-  text = (await runOpenAiCodex({ text: "검색하고 읽어줘", channel: "cli", threadKey: "regr:flush-cut", model: "gpt-5.6-sol", reasoning: "low" } as never)).text;
+  text = (await runOpenAiCodex({ text: "검색하고 읽어줘", channel: "cli", threadKey: "regr:flush-cut", model: process.env.REGR_CODEX_MODEL ?? "gpt-5.6-sol", reasoning: "low" } as never)).text;
 } catch (e) {
   err = String(e).slice(0, 160);
 }

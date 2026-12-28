@@ -4,12 +4,13 @@ import path from "node:path";
 import { assertIsolated, fakeNetwork, pinModelForTest } from "./_framework.js";
 assertIsolated();
 if (process.env.TIGUCLAW_DISABLE_ENV_FILE !== "1" || process.env.TIGUCLAW_REGRESSION_NO_LIVE_MODEL !== "1") throw new Error("isolated fake-network runner required");
-pinModelForTest("codex:gpt-5.6-sol");
+const MODEL = process.env.REGR_CODEX_MODEL ?? "gpt-5.6-sol"; // 배치가 다른 모델로도 같은 경로를 돌린다(`codex-instructions-placement`).
+pinModelForTest(`codex:${MODEL}`);
 process.env.CODEX_TOOL_SEARCH = "0";
 process.env.CODEX_MAX_TOOL_ITERATIONS = "12";
 process.env.CODEX_MAX_TOOL_ITERATIONS_HARD = "16";
 const mode = process.argv[2] ?? "matched";
-const requestModel = mode === "unknown-model" ? "gpt-synthetic-unknown-window" : "gpt-5.6-sol";
+const requestModel = mode === "unknown-model" ? "gpt-synthetic-unknown-window" : MODEL;
 const cwd = path.join(process.env.TIGUCLAW_HOME!, "work");
 mkdirSync(cwd);
 writeFileSync(path.join(cwd, "fixture.txt"), 'synthetic row "한글" \\ data\n'.repeat(350));

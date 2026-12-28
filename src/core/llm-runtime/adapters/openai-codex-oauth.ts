@@ -157,6 +157,7 @@ import type {
 } from "../types.js";
 import { REGION_A_SYSTEM_PROMPT as SYSTEM_PROMPT } from "./_shared-sysprompt.js";
 import { adaptClaudeMcpServer, adaptSharedClaudeMcpServer } from "./_mcp-bridge.js";
+import { placeInstructions, type CodexWireItem } from "./_codex-instructions-placement.js";
 import { summarizeInputComposition } from "./_codex-input-composition.js";
 import { formatRequestSpans, formatTurnTiming, requestSpans, summarizeTurnTiming, type RequestSpans, type TurnBounds } from "./_request-timing.js";
 import { codexSpeedBody } from "./_openai-speed.js";
@@ -762,6 +763,7 @@ export const runOpenAiCodex = async (
       `${SYSTEM_PROMPT}\n${CODEX_PERSISTENCE_PROMPT}`,
       stableContext,
     );
+  const placement = placeInstructions(instructions, { model, neutral: input.systemPromptOverride !== undefined });
 
   // V5.1' 신규 — input 누적 (prior turn 들 + 현재 turn).
   // V5.3 — agentic loop 중 function_call / function_call_output 을 같은 배열에 append.
@@ -1235,7 +1237,7 @@ export const runOpenAiCodex = async (
     accessToken,
     accountId,
     model,
-    instructions.length, // 예산의 고정 비용 — 안정 조각이 여기로 옮겨갔다.
+    instructions.length + placement.frameChars, // 예산의 고정 비용 — 안정 조각이 여기로 옮겨갔다.
     turnReasoning, // ★요약 호출도 **이 턴과 같은** 강도로 간다(위 주석).
     (b) => { inputBoundary = b; }, policy,
     policy.ceiling !== undefined ? JSON.stringify(responsesTools).length : 0,
@@ -1722,13 +1724,16 @@ export const runOpenAiCodex = async (
         (finalFlushRequested || !toolFolding.searchTool
           ? withoutToolSearch(inputArray)
           : withRestoredToolSearch(inputArray, turnStart, toolFolding.namespaces)) as ResponseInputItem[];
-      const requestInput = (): ResponseInputItem[] =>
-        searchToolOn ? foldedHistory() : foldedHistory().filter((it) => it.type !== "web_search_call");
+      // 옮긴 지침은 **여기서만** 붙는다 — 본문을 다시 만드는 자리가 모두 이 함수를 지난다.
+      const requestInput = (): CodexWireItem[] => [
+        ...placement.lead,
+        ...(searchToolOn ? foldedHistory() : foldedHistory().filter((it) => it.type !== "web_search_call")),
+      ];
       const body: Record<string, unknown> = {
         model,
         // persistence 보강 — 공유 헌법 + codex 전용 persistence delta (claude 무영향)
         // + 안정 스캐폴딩(위에서 1회 조립). 중립 override 시 그 값이 전부 대체.
-        instructions,
+        instructions: placement.field,
         input: requestInput(),
         stream: true,
         store: false,
@@ -1850,17 +1855,19 @@ export const runOpenAiCodex = async (
        * (2026-10-10 아스트라 검토: 옛 본문 크기가 남아 성공 응답의 토큰과 짝지어져 토큰 밀도 → 이력 예산을 낮게 잡았다).
        */
       const measureRequest = (): void => {
+        // 옮긴 지침은 «대화» 가 아니라 «지침» 으로 센다 — 안 그러면 무엇이 큰지 로그가 거꾸로 말한다.
+        const items = (Array.isArray(body.input) ? body.input : []).slice(placement.lead.length) as ResponseInputItem[];
         lastInputComposition = process.env.CODEX_CACHE_CURVE === "1"
-          ? summarizeInputComposition(Array.isArray(body.input) ? body.input : [], inputBoundary)
+          ? summarizeInputComposition(items, inputBoundary)
           : undefined;
         lastReqBytes = {
           total: bodyJson.length,
           utf8Bytes: Buffer.byteLength(bodyJson, "utf8"),
           mediaChars: mediaCharsOf(body.input),
-          instructions: String(body.instructions ?? "").length,
-          input: JSON.stringify(body.input ?? []).length,
+          instructions: String(body.instructions ?? "").length + placement.lead.reduce((n, it) => n + JSON.stringify(it).length, 0),
+          input: JSON.stringify(items).length,
           tools: JSON.stringify(body.tools ?? []).length,
-          items: Array.isArray(body.input) ? body.input.length : 0,
+          items: items.length,
         };
       };
       measureRequest();
@@ -1886,7 +1893,7 @@ export const runOpenAiCodex = async (
       //  64k~256k(지시 뒤쪽 + 사용자 메시지)인데 사다리로는 그 둘을 못 가른다.
       //  도구를 따로 뽑았듯 지시도 따로 뽑아야 «지시가 변했나 / 사용자 글만 변했나» 가
       //  갈린다. 크기도 같이 남긴다 — 해시만으론 «얼마나» 를 모른다.
-      const instrStr = String(body.instructions ?? "");
+      const instrStr = String(body.instructions ?? "") + placement.lead.map((it) => it.content[0]!.text).join("");
       lastInstrNote = `instr=${instrStr.length.toLocaleString()}자/${prefixFingerprint(instrStr)[4] ?? "?"}`;
       const toolsJson = JSON.stringify(body.tools ?? []);
       // ★**어느 도구가** 바뀌었나 (2026-09-10, 회사돌쇠 로그가 요구했다). 개수와 해시는
@@ -1941,7 +1948,7 @@ export const runOpenAiCodex = async (
       //   `input` 은 append-only 가 아니다. 그래서 같은 줄에 `압축=N건` 을 싣는다: N>0 이면
       //   «없음» 이어도 **우리가 프리픽스를 깬 것**이다.
       if (firstCallOfTurn) {
-        lastFingerprint = prefixFingerprint(String(body.instructions ?? "") + toolsJson);
+        lastFingerprint = prefixFingerprint(instrStr + toolsJson);
         lastFingerprintNote = describeFingerprint(
           lastFingerprint,
           rememberFingerprint(input.threadKey, lastFingerprint),

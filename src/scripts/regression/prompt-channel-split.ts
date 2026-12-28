@@ -425,7 +425,9 @@ export const check: RegressionCheck = {
           //  통째로 무력화해도 그물이 안 울렸다. claude·openai 는 인자를 박고 있었는데
           //  codex 만 여러 줄 호출이라 느슨하게 두고 넘어갔다.
           /composeSystemChannel\(\s*`\$\{SYSTEM_PROMPT\}\\n\$\{CODEX_PERSISTENCE_PROMPT\}`,\s*stableContext,/,
-          /^\s+instructions,$/m,
+          /placeInstructions\(instructions, \{ model, neutral: input\.systemPromptOverride !== undefined \}\)/,
+          /^\s+instructions: placement\.field,$/m,
+          /^\s+\.\.\.placement\.lead,$/m,
           /assembleUserPrompt\(volatileParts, userTurnParts\)/,
           ...OVERRIDE_GUARDS,
         ],

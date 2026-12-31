@@ -65,7 +65,7 @@ export const check: RegressionCheck = {
     const src = async (rel: string) => stripComments(await readFile(fileURLToPath(new URL(rel, import.meta.url)), "utf8"));
     const oaSrc = await src("../../core/llm-runtime/adapters/openai-agents-sdk.ts");
     const oaWired = /const toolRec = openAiTurnToolItem\(ev\);\s*if \(toolRec !== undefined\) turnToolItems\.push\(toolRec\);/.test(oaSrc) &&
-      /\.\.\.openAiTurnItemsField\(turnToolItems,\s*text\)/.test(oaSrc);
+      /\.\.\.openAiTurnItemsField\(withSteering\(turnToolItems, turnSteering\),\s*text\)/.test(oaSrc);
     // Codex 는 이 실행의 결과 보관함도 같이 넘긴다(2026-11-19 — 같은 턴 회수). 동작은 `tool-output-same-turn-recall` 이 실경로로 본다.
     const regs = await Promise.all(([["openai-agents-sdk.ts", /createToolRecallMcpServer\(input\)/], ["openai-codex-oauth.ts", /createToolRecallMcpServer\(input, toolOutputLedger\)/], ["claude-agent-sdk.ts", /createToolRecallMcpServer\(input\)/]] as const).map(async ([f, re]) =>
       re.test(await src(`../../core/llm-runtime/adapters/${f}`))));

@@ -255,7 +255,7 @@ export const check: RegressionCheck = {
     wj.markCancelled(running, "stop");
     const rx = runBlock(await read(A, { job_id: running, run_info: true }));
     out.push(assert("중지 — 종료 «중지»", rx.includes("종료: 중지"), rx));
-    const interrupted = wj.formatRunInfo({ jobId: "x", label: "x", status: "interrupted", threadKey: A, startedAt: 0, fromStore: true });
+    const interrupted = wj.formatRunInfo({ jobId: "x", label: "x", kind: "worker", status: "interrupted", threadKey: A, startedAt: 0, fromStore: true });
     out.push(assert("재시작 중단(저장 행) — 종료 유형과 «미확인»", interrupted.includes("데몬 재시작으로 추적 중단 · 실행 결과 불명") && interrupted.includes("미확인"), interrupted));
 
     // ⑤ 다른 대화 — run_info 를 줘도 «없는 id» 와 같은 응답 / 목록은 run_info 와 무관

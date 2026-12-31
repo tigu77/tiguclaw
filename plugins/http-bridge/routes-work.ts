@@ -11,12 +11,14 @@
 import { killShellById, listShells, tailShell } from "../../src/core/llm-runtime/capabilities/file-ops-mcp.js";
 import { writeJson } from "../../src/core/net/write-json.js";
 import { RUNNING_WORK, stampFor } from "../../src/core/resource-revision.js";
-import { cancelJob, cancelQueuedTurn, getJobActivity, getJobForRead, listJobs, resolveOwnerThreadKey } from "../../src/core/worker-jobs.js";
+import { GAUGE_EPOCH, lateGauges, readGauge } from "../../src/core/context-gauge.js";
+import { cancelJob, cancelQueuedTurn, getJobActivity, getJobForRead, jobGaugeKey, listJobs, resolveOwnerThreadKey } from "../../src/core/worker-jobs.js";
 import { NOTICE_MAX_ATTEMPTS, safeNoticeRecoverability } from "../../src/core/job-report-delivery.js";
 import { deleteSchedule, getSchedule, isTimer, listSchedules, waitStarted } from "../../src/store/schedules.js";
 import { scheduleTiming } from "../../src/core/schedule-timing.js";
 import { scheduleRepeat } from "../../src/core/schedule-repeat.js";
 import { readJsonBody, bodyErrorStatus } from "./http-body.js";
+import { jobActivities } from "./history-activities.js";
 import type { RouteCtx } from "./route-ctx.js";
 
 /**
@@ -39,9 +41,12 @@ const handleWorkerJobOne = (ctx: RouteCtx, jobId: string): void => {
   // ★메모리에 없으면 저장 행(재시작·정리 뒤 — 2026-10-31 완료 보고 복구 §4-3). 진행 중 판정은 여전히 목록(메모리)이 한다.
   const j = getJobForRead(jobId);
   // 전달 상태 — `recover` 는 선점과 **같은 판정**(`noticeRecoverability`)이다. 화면은 문구만 고르고 소유 세션을 다시 추론하지 않는다.
+  // `steps=1` — 카드를 펼칠 때만(지시문·사용량만 묻는 조회에 단계까지 싣지 않는다).
+  const steps = ctx.url.searchParams.get("steps") === "1" ? jobActivities(jobId, j?.startedAt) : {};
   const n = j?.notice;
   const row = n === undefined ? undefined : { noticeState: n.state, noticeSession: n.session, noticeAttempts: n.attempts };
-  writeJson(ctx.res, 200, j === undefined ? { jobId } : {
+  writeJson(ctx.res, 200, j === undefined ? { jobId, ...steps } : {
+    ...steps,
     jobId, task: j.task, status: j.status, startedAt: j.startedAt, finishedAt: j.finishedAt,
     ownerThreadKey: resolveOwnerThreadKey(j.threadKey),
     result: j.result, error: j.error,
@@ -52,6 +57,7 @@ const handleWorkerJobOne = (ctx: RouteCtx, jobId: string): void => {
     // 토큰 합계 — `run_info` 와 같은 값(`getJobForRead().run.usage`). 끝난 잡은 목록에 없어, 종료 뒤 늦게 바뀐 합계
     //  (진행 중 시도의 취소 — `llm.turn_cancelled` 는 `worker.cancelled` 뒤에 온다)를 카드가 여기서 받는다. 메모리에 있을 때만.
     ...(j.run?.usage !== undefined ? { usage: j.run.usage } : {}),
+    gauge: readGauge(jobGaugeKey(j.jobId, j.kind)),
     ...(row !== undefined
       ? { notice: { state: n?.state ?? null, attempts: n?.attempts ?? 0, max: NOTICE_MAX_ATTEMPTS, at: n?.at ?? null, recover: safeNoticeRecoverability(row) } }
       : {}),
@@ -91,6 +97,8 @@ export const handleWorkerJobs = async (ctx: RouteCtx): Promise<void> => {
     ...(j.cwd !== undefined && j.cwd !== "" ? { cwd: j.cwd } : {}),
     // 토큰 합계 — 서버가 든다(화면이 SSE 로 더하면 새로고침 뒤 거짓 합계가 된다).
     ...(j.usage !== undefined ? { usage: { ...j.usage } } : {}),
+    // 컨텍스트 게이지 — 마지막으로 끝난 요청 하나와 압축 횟수(`context-gauge.ts`).
+    gauge: readGauge(jobGaugeKey(j.jobId, j.kind)),
     // 카드 강도의 원천 — 가장 최근 턴 경계의 모델·강도(새로고침해도 진행 턴의 강도가 선다, 2026-12-13).
     ...(j.effort !== undefined ? { effort: { ...j.effort } } : {}),
     // ★"지금 무엇을 하는 중인가" 도 같이 준다 (2026-08-24 사용자 신고: "새로고침하면
@@ -107,7 +115,15 @@ export const handleWorkerJobs = async (ctx: RouteCtx): Promise<void> => {
       return act === undefined ? {} : { activity: act };
     })(),
   }));
-  writeJson(res, 200, { ...stamp, items: jobs, jobs });
+  // `gaugeEpoch` — 목록에 없는(이미 끝난) 카드도 재시작 전 점유율을 내리게 한다. `epoch` 는 목록 리소스의 세대라 다르다.
+  // `lateGauges` — 화면이 `gauges=` 로 물은 카드(좌표, 모르면 jobId) + 종료 이벤트 뒤에 바로잡힌 것의 지금 값. 끝난 카드는 다시 조회되지 않으므로 여기서 받는다.
+  //  종류를 못 찾은 jobId 에는 답하지 않는다 — 매니저로 단정하면 서브 카드가 남의 좌표에 묶인다. 화면이 좌표를 알게 된 뒤 다시 묻는다.
+  const asked = (ctx.url.searchParams.get("gauges") ?? "").split(",").slice(0, 100).flatMap((k) => {
+    if (k === "" || k.includes(":")) return [k];
+    const job = getJobForRead(k);
+    return job === undefined ? [] : [jobGaugeKey(k, job.kind)];
+  });
+  writeJson(res, 200, { ...stamp, gaugeEpoch: GAUGE_EPOCH, lateGauges: lateGauges(asked), items: jobs, jobs });
   return;
 };
 

@@ -185,6 +185,8 @@ export const route = async (
       ...(waiting !== undefined ? { userWaiting: waiting } : {}),
       // 트리거가 사람의 대화에 넣은 턴(만든 대화에서 처리되는 파일 감시)의 표식 — 모델 컨텍스트의 «감시(#id)의 실행» 줄(2026-10-20).
       ...(msg.triggerRun !== undefined ? { triggerRun: msg.triggerRun } : {}),
+      ...(msg.promptAnswer !== undefined ? { answersPrompt: true as const } : {}),
+      ...(msg.recoveryNotice !== undefined ? { recoveryNotice: msg.recoveryNotice } : {}),
       ...(msg.notifyDest !== undefined ? { notifyDest: msg.notifyDest } : {}),
       // egress 끔도 같은 길로 — 이 턴에서 띄운 잡의 보고가 같은 제한을 따른다(2026-12-15, `worker-jobs` `turnReachOf`).
       ...(msg.noEgress === true ? { noEgress: true as const } : {}),

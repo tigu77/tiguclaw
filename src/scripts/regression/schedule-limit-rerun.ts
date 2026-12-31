@@ -8,21 +8,54 @@
 import { mkdtempSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { assert, assertIsolated, spawnWithin, type Assertion, type RegressionCheck } from "./_framework.js";
+import { redactSecrets } from "../../core/outbound-sanitize.js";
+import { assert, assertIsolated, spawnWithin, type Assertion, type RegressionCheck, type SpawnResult } from "./_framework.js";
 
 const CHILD = path.join(path.dirname(fileURLToPath(import.meta.url)), "_schedule-limit-rerun-child.ts");
 const RESTART_CHILD = path.join(path.dirname(CHILD), "_timer-restart-child.ts");
 const ORDERS = ["before", "window", "running-ok", "running-fail", "done", "run-now", "second-fails", "paused", "skipped", "accept-fails", "accept-fails-both", "off-running", "off-running-fail", "off-queued", "moved-twice", "moved-twice-fail", "moved-twice-db"] as const;
 type Life = Record<string, unknown> & { runs: number; sent: string[]; row: unknown };
+/** 재시작 순서를 한 번에 몇 개씩 돌리나 — 근거는 docs/decisions/2026-12-29-regression-infra-first.md. 순서 **안**의 경합은 그대로다. */
+const RESTARTS_AT_ONCE = 4;
+/** 재시작 자식이 언제나 내는 칸(`finish`) — 하나라도 없으면 불완전한 결과다. */
+const LIFE = ["runs", "sent", "row", "err"];
+/**
+ * 자식의 마지막 JSON 줄. 시한 초과·비정상 종료·불완전한 결과는 결과 줄이 있어도 실패이고, 어디서 어떻게 멈췄는지 함께 던진다.
+ * 정상이면 같은 정보를 `child` 칸에 붙인다 — 결과는 왔는데 단언이 실패했을 때도 두 단계의 상태가 실제 값에 남는다.
+ */
+const readChild = (where: string, need: readonly string[], r: SpawnResult, ms: number): Record<string, unknown> => {
+  const line = r.out.trim().split("\n").filter((l) => l.startsWith("{")).pop();
+  let value: Record<string, unknown> | undefined;
+  try { value = line === undefined ? undefined : JSON.parse(line) as Record<string, unknown>; } catch { /* 잘린 줄 — 아래에서 실패 */ }
+  // 표식(이름과 숫자)만 도려내고, 남은 글은 이어진 채로 통째로 가린 뒤 자른다 — 줄이나 경계에 걸친 비밀값도 안 나간다.
+  const mark = /^@stage ([가-힣 ]+ \+\d+ms)/gm;
+  const stage = [...r.err.matchAll(mark)].pop()?.[1] ?? "표식 없음";
+  const state = `경과 ${Math.round(ms)}ms · 마지막 단계 ${stage} · 종료 ${r.timedOut ? "시한 뒤 강제 종료 요청" : `코드 ${r.code} 신호 ${r.signal}`}`;
+  const whole = value !== undefined && need.every((k) => k in value);
+  if (!r.timedOut && r.error === undefined && r.code === 0 && whole) return { ...value, child: state };
+  const why = r.timedOut ? "timeout" : r.error !== undefined ? `기동 오류 ${r.error}` : r.code !== 0 ? "비정상 종료" : "결과 없음·불완전";
+  const tail = redactSecrets(r.err.replace(mark, "")).replace(/\s+/g, " ").trim().slice(-300);
+  throw new Error(`${where}: ${why} · ${state} · 오류 끝: ${tail || "(없음)"}`);
+};
+/** 실패해야 할 결과 다섯을 `readChild` 에 넣는다 — 앞 셋은 온전한 결과 줄까지 냈다. */
+const refused = (): string[] => {
+  const token = "abcdefghijklmnopqrstuvwxyz012345";
+  // 끝 300자의 경계에 걸친 토큰(앞 표식 줄에서 이어짐) · 다음 줄이 표식인 `Bearer` · 표식 줄에 섞인 토큰.
+  const err = `@stage 본문 시작 +1ms authorization: Bearer\n${token} ${"x".repeat(208)} authorization: Bearer\n@stage 저장소 준비 +9ms authorization: Bearer ${token}\n`;
+  const base: SpawnResult = { out: '{"runs":1,"sent":[],"row":null,"err":null}\n', err, timedOut: false, code: 0, signal: null };
+  return [{ timedOut: true, code: null }, { code: 1 }, { code: null, signal: "SIGKILL" as const }, { out: '{"runs":1' }, { out: "{}\n" }].map((x) => {
+    try { return `통과함 ${JSON.stringify(readChild("합성/run", LIFE, { ...base, ...x }, 1234))}`; } catch (e) { return (e as Error).message; }
+  });
+};
+const runChild = async (where: string, need: readonly string[], ms: number, argv: string[]): Promise<Record<string, unknown>> => {
+  const t0 = performance.now();
+  const r = await spawnWithin(ms, where, ["--import", "tsx", ...argv], { stdio: ["ignore", "pipe", "pipe"], env: process.env });
+  return readChild(where, need, r, performance.now() - t0);
+};
 /** 한 프로세스를 그 순서에서 죽이고 같은 홈으로 다시 띄운다 → [죽기 전, 재시작 뒤]. */
 const dieAndBoot = async (order: string): Promise<[Life, Life]> => {
   const home = mkdtempSync(path.join(process.env.TIGUCLAW_HOME!, "timer-restart-"));
-  const one = async (phase: string): Promise<Life> => {
-    const r = await spawnWithin(30_000, `timer-restart ${order} ${phase}`, ["--import", "tsx", RESTART_CHILD, order, phase, home], { stdio: ["ignore", "pipe", "pipe"], env: process.env });
-    const line = r.out.trim().split("\n").filter((l) => l.startsWith("{")).pop();
-    if (line === undefined) throw new Error(`${order}/${phase}: ${r.timedOut ? "timeout" : r.err.slice(-300)}`);
-    return JSON.parse(line) as Life;
-  };
+  const one = async (phase: string): Promise<Life> => await runChild(`${order}/${phase}`, LIFE, 30_000, [RESTART_CHILD, order, phase, home]) as Life;
   return [await one("run"), await one("boot")];
 };
 /** 자가 점검이 실패 사유를 자르는 길이(`health-sweep.ts`). */
@@ -33,20 +66,23 @@ export const check: RegressionCheck = {
   guards: "전용 세션 스케줄이 한도로 실패하면 그 회차가 말없이 빠지던 것 · 예약을 받을 때 DB 읽기가 실패하면 데몬이 재시작되던 것",
   run: async (): Promise<Assertion[]> => {
     assertIsolated();
-    const r = await spawnWithin(90_000, "schedule-limit-rerun", ["--import", "tsx", CHILD], { stdio: ["ignore", "pipe", "pipe"], env: process.env });
-    const line = r.out.trim().split("\n").filter((l) => l.startsWith("{")).pop();
-    if (r.timedOut || line === undefined) return [assert("자식이 결과를 낸다", false, r.timedOut ? "timeout" : r.err.slice(-400))];
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const d = JSON.parse(line) as Record<string, any>;
+    let d: Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+    try { d = await runChild("본 자식", ["leaked"], 90_000, [CHILD]); } catch (e) { return [assert("자식이 결과를 낸다", false, String(e))]; }
     const eq = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
     const t = (name: string, key: string, ok: (v: any) => boolean): Assertion => { // eslint-disable-line @typescript-eslint/no-explicit-any
       let pass = false;
       try { pass = ok(d[key]); } catch { /* 결과 모양이 다르면 실패 */ }
       return assert(name, pass, d[key]);
     };
-    await Promise.all(ORDERS.map(async (o) => { d[`restart:${o}`] = await dieAndBoot(o).catch((e: unknown) => String(e)); }));
+    const left = [...ORDERS];
+    await Promise.all(Array.from({ length: RESTARTS_AT_ONCE }, async () => {
+      for (let o = left.shift(); o !== undefined; o = left.shift()) d[`restart:${o}`] = await dieAndBoot(o).catch((e: unknown) => String(e));
+    }));
     const NO = "다시 실행하지 않음";
+    const bad = refused();
     return [
+      assert("★자식이 시한을 넘기거나 비정상 종료하거나 결과가 불완전하면 결과 줄이 있어도 실패다 — 순서·단계·경과·종료 상태가 남고 비밀값은 가린다",
+        ["timeout", "코드 1 ", "신호 SIGKILL", "불완전", "불완전"].every((s, i) => bad[i]!.startsWith("합성/run: ") && bad[i]!.includes(s) && bad[i]!.includes("경과 1234ms") && bad[i]!.includes("저장소 준비 +9ms")) && !/abcdefgh|012345/.test(bad.join()), bad),
       t("★★A 한도 실패 → 해제 시각 + 2분에 **정확히 한 번** 다시 실행 · 그 전엔 안 돎 · 그사이 바꾼 지시·목적지로 돎 · 성공하면 칸이 빈다", "once", (v) =>
         v.gapMin === 302 && v.status === "error" && v.raw && v.early === 1 && v.total === 2 && v.text === "바꾼 지시" && v.to.length === 1 && v.to[0].to === "d" && eq(v.after, [null, "ok"])),
       t("★A 안내 — 자가 점검·실패 이벤트가 «언제 다시 실행» 을 말하고 잘리지 않는다 · `willRetry` 는 거짓(참이면 자가 점검이 침묵) · 목록에 `rerun_at`", "once", (v) =>

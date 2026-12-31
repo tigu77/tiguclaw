@@ -7,16 +7,18 @@
  *  ⑤ 외부 기여(ext·실행 제한·children) ⑥ 스킬로 보내기(대상 재확인·대화 귀속·데이터 한 줄·발신 안내) ⑦ 첨부 카드 · 승격 · 다운로드 · 복사
  *  ⑧ 누르기 = 열기(2026-12-24 §14) — 형식 × 보고 있는 기기 · 막힌 팝업 · 거절 뒤의 다음 길 · 메뉴의 «열기»·«Finder에서 보기»
  *  ⑨ 내용 복사(2026-12-25 §14.3) — 누른 순간 시작 · 원문 그대로 · 비보안 접속 · 거절·실패면 이유와 클립보드 그대로 ⑩ 이미 연 화면의 메뉴·안내 줄(§14.4)
- *  ⑪ HTML 은 새 탭에서 웹페이지로, 창에서는 원문으로(2026-12-26) — 스크립트를 켜지 않는 틀 · 연결부터 하는 태그·링크를 뗀다. 실제 차단은 브라우저 몫이라 여기서 못 본다
- *  ⑫ 그 웹페이지 화면의 «기본 앱으로 열기»(2026-12-27) — 보기만 하면 0회 · 한 번 누르면 1회 · 거절되면 이유와 다음 길 · 다른 기기·첨부·다른 형식에는 없다
+ *  ⑪ HTML 은 원본을 새 탭에 바로, 창에서는 원문으로(2026-12-30) — 보내는 중인 HTML·SVG·XML 첨부는 `blob:` 으로 열지 않고 알린다. 출처 격리는 서버 머리말(`file-actions-server`)과 브라우저 시험이 본다
+ *  ⑫ 같은 컴퓨터의 HTML 원본(2026-12-30) — 서버가 기본 웹 브라우저로 넘겼으면 탭을 안 남기고, 안 넘겼으면 새 탭, 모르면 또 열지 않는다
  *  ⑬ 마크다운 파일 속 상대 링크(2026-12-27 §15) — 그 문서의 폴더 기준 · 새 탭·창·메뉴로 이어서 이동 · 첨부 사본과 채팅에서는 짐작하지 않는다
- *  ⑭ 서식을 못 입히는 긴 마크다운의 원문 속 링크(2026-12-27 §15.1) — 서식 화면과 같은 링크만 · 글자는 그대로 · 이어서 이동 · 아주 큰 문단은 해석하지 않는다
+ *  ⑭ 20만 자를 넘는 마크다운(2026-12-30 설계 large-markdown-preview) — 서식으로 열리고 링크만 링크다 · 원문을 다녀와도 같다 · 이어서 이동 · 해석 못 하면 원문과 이유
+ *  ⑮ 폴더 링크(2026-12-29) — 같은 컴퓨터면 파일 관리자로 열고 이 누르기가 연 탭만 닫는다 · 다른 기기는 실행 0 과 안내 · 일반 파일의 새 탭은 기다리지 않는다
+ *  ⑯ 2MB 를 넘는 글(2026-12-29) — 한 부분씩 원문으로 · 줄 번호가 이어진다 · 실패하면 보던 부분 그대로 · 연 뒤에 바뀌면 알리고 다시 보기
  * 등급: **동작** — 진짜 대시보드 파일을 미니 DOM 에서 돌린다. 실제 브라우저·실기기의 길게 누르기는 여기서 못 본다(설계 §7 후속 확인).
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { assert, i18nForContext, type Assertion, type RegressionCheck } from "./_framework.js";
-import { bootUploadDash, deferred, type Reply, type Req } from "./_dashboard-upload-dom.js";
+import { bootUploadDash, deferred, hang, type Reply, type Req } from "./_dashboard-upload-dom.js";
 import { bootDashboard, DASH_JS, jsonResponse, makeClock, MElement, makeEvent, type MNode } from "./_mini-dom.js";
 
 type R = Record<string, any>;
@@ -31,7 +33,7 @@ const installMarkdown = (dash: R): void => {
   dash.ctx.DOMParser = class {
     parseFromString(html: string): R {
       const body = dash.document.createElement("div");
-      body.innerHTML = html;
+      body.innerHTML = html.replace(/(<textarea>)([\s\S]*?)(<\/textarea>)/g, (_m, a: string, text: string, z: string) => a + esc(text) + z); // 브라우저에서 이 안은 태그가 아니라 글자다
       for (const e of body.querySelectorAll("*")) Object.defineProperty(e, "attributes", { get: () => [...e.attrs.keys()].map((name: string) => ({ name })) });
       Object.defineProperty(body, "innerHTML", { get: () => body.childNodes.map(serialize).join("") });
       return { body, head: body, querySelectorAll: (q: string) => body.querySelectorAll(q), documentElement: { get outerHTML() { return serialize(body); } } };
@@ -39,6 +41,20 @@ const installMarkdown = (dash: R): void => {
   };
   dash.run(readFileSync(path.join(DASH_JS, "../marked.min.js"), "utf8"), "marked.min.js");
   dash.run("window.marked = window.marked || globalThis.marked;");
+  dash.ctx.TextEncoder = TextEncoder;
+  // 긴 글을 나누는 작업 스레드 — 같은 함수를 돌려 복제한 값만 돌려준다(함수·원형은 못 넘어간다). `__hang` 이면 답하지 않는다.
+  dash.ctx.__workers = [];
+  dash.ctx.Worker = class {
+    onmessage: ((e: { data: unknown }) => void) | null = null; ended = false;
+    constructor(public url: string) { dash.ctx.__workers.push(this); }
+    terminate(): void { this.ended = true; }
+    postMessage(src: string): void {
+      if (dash.ctx.__hang) return;
+      dash.ctx.__src = structuredClone(src);
+      const data = structuredClone(dash.run("(() => { try { return splitMarkdown(__src); } catch { return null; } })()"));
+      void Promise.resolve().then(() => { if (!this.ended) this.onmessage?.({ data }); });
+    }
+  };
 };
 
 const EXTERNAL = [
@@ -48,7 +64,8 @@ const EXTERNAL = [
     action: { kind, handler: "file.copyPath", method: "POST", path: "/api/open-path", template: "TEMPLATE", view: "overview" } })),
 ];
 
-const boot = async (o: { target?: (r: Req) => Reply; view?: (r: Req) => Reply; download?: (r: Req) => Reply; launch?: (r: Req) => Reply; place?: { sameComputer: boolean; platform: string } } = {}) => {
+/** 대시보드 + 진짜 marked·정화기 + 가짜 서버(`markdown-preview` 도 쓴다). */
+export const boot = async (o: { target?: (r: Req) => Reply; view?: (r: Req) => Reply; download?: (r: Req) => Reply; launch?: (r: Req) => Reply; browser?: (r: Req) => Reply; place?: { sameComputer: boolean; platform: string } } = {}) => {
   const t = await bootUploadDash({
     viewer: o.place,
     route: (r) => {
@@ -57,6 +74,7 @@ const boot = async (o: { target?: (r: Req) => Reply; view?: (r: Req) => Reply; d
       if (p === "/api/file-target") return o.target?.(r) ?? { status: 200, body: { path: "/real/box/copy.pptx", name: "copy.pptx" } };
       if (p === "/api/file-view") return o.view?.(r) ?? { status: 200, body: { content: "# 제목\n\n본문 [다음](/docs/next.md) <img src=x onerror=alert(1)><script>BAD</script>" } };
       if (p === "/api/file-download") return o.download?.(r) ?? { status: 200, body: { name: "x" } };
+      if (p === "/api/file-browser") return o.browser?.(r) ?? { status: 200, body: { result: "no" } };
       if (p === "/api/file-launch") return o.launch?.(r) ?? { status: 200, body: { ok: true } };
       return undefined;
     },
@@ -175,7 +193,7 @@ export const check: RegressionCheck = {
       const back = view()!.querySelectorAll(".fv-md").length === 1 && view()!.querySelectorAll(".fv-code").length === 0;
       add("★★경로 링크의 «미리 보기» 는 창에 **서식 있는 글**(정화됨) · 원문 전환과 되돌리기 · 머리에 실제 경로 · 할 말이 없으니 안내 줄은 숨는다 · ✕ 에 포커스",
         first.title === "/a/r.md" && first.h1 === 1 && first.bad === 0 && first.badText === false && first.note === true && first.focus === "fv-close" &&
-          rawText.startsWith("# 제목") && rawMd === 0 && back && t.urls("/api/file-view").join() === "/api/file-view?path=%2Fa%2Fr.md", { first, rawText: rawText.slice(0, 30), rawMd, back });
+          rawText.startsWith("# 제목") && rawMd === 0 && back && t.urls("/api/file-view").join() === "/api/file-view?path=%2Fa%2Fr.md&offset=0", { first, rawText: rawText.slice(0, 30), rawMd, back });
 
       // 창 안 링크 — 누르면 새 탭, 미리 보기는 같은 창에서 · 닫으면 처음 연 곳으로
       const inner = view()!.querySelector(".fv-md a[data-file-path]") as MElement;
@@ -198,7 +216,7 @@ export const check: RegressionCheck = {
       const att = { title: view()?.querySelector(".fv-title")?.textContent, note: view()?.querySelector(".fv-note")?.textContent, noteHidden: view()?.querySelector(".fv-note")?.hidden, md: view()?.querySelectorAll(".fv-md").length };
       t.closeView();
       const attBack = t.doc.activeElement === ev.querySelector(".att-more");
-      add("★글 첨부 카드의 «미리 보기» — «보낸 시점의 사본» 안내 · `rel` 로 읽는다 · 닫으면 그 카드의 ⋯ 로 포커스", attBack && att.title === "주간보고.md" && att.note === t.i18n("fv.sentCopy") && att.noteHidden === false && att.md === 1 && t.urls("/api/file-view?rel=").join() === "/api/file-view?rel=" + encodeURIComponent(MD.rel), att);
+      add("★글 첨부 카드의 «미리 보기» — «보낸 시점의 사본» 안내 · `rel` 로 읽는다 · 닫으면 그 카드의 ⋯ 로 포커스", attBack && att.title === "주간보고.md" && att.note === t.i18n("fv.sentCopy") && att.noteHidden === false && att.md === 1 && t.urls("/api/file-view?rel=").join() === "/api/file-view?rel=" + encodeURIComponent(MD.rel) + "&offset=0", att);
 
       // 미리 볼 수 없는 형식 — 버튼 창 없이 바로 받기(2026-12-23)
       const n = t.requests.length;
@@ -212,15 +230,15 @@ export const check: RegressionCheck = {
     }
     {
       let reply: Reply = { status: 403, body: { error: "비밀이유" } };
-      const t = await boot({ download: () => reply, view: (r) => (r.url.includes("big") ? { status: 413, body: { error: "큼이유" } } : r.url.includes("bin") ? { status: 415, body: { error: "바이너리이유" } } : { status: 404, body: { error: "없음이유" } }) });
-      const [ppt, big, bin, gone] = t.say("[발표](/a/p.pptx) [큰](/a/big.txt) [모름](/a/bin) [없음](/a/gone.md)").querySelectorAll("a") as MElement[];
+      const t = await boot({ download: () => reply, view: (r) => (r.url.includes("odd") ? { status: 415, body: { error: "글아님이유" } } : r.url.includes("bin") ? { status: 415, body: { error: "바이너리이유" } } : { status: 404, body: { error: "없음이유" } }) });
+      const [ppt, odd, bin, gone] = t.say("[발표](/a/p.pptx) [글 아님](/a/odd.txt) [모름](/a/bin) [없음](/a/gone.md)").querySelectorAll("a") as MElement[];
       ppt!.click(); await t.clock.advance(5); const refused = t.toast();
       reply = "throw"; ppt!.click(); await t.clock.advance(5); const down = t.toast();
       const none = t.saved.length;
       reply = { status: 200, body: { name: "x" } };
       const acts = (): MElement[] => t.doc.querySelectorAll(".fv-action") as MElement[];
       const seen: R = {};
-      for (const [k, a] of [["big", big], ["bin", bin], ["gone", gone]] as const) {
+      for (const [k, a] of [["odd", odd], ["bin", bin], ["gone", gone]] as const) {
         await t.preview(a!);
         seen[k] = { note: t.doc.querySelector(".fv-note")?.textContent ?? "", acts: acts().map((b) => b.textContent) };
         const save = acts().find((b) => b.textContent.includes(t.i18n("file.menu.download")));
@@ -228,9 +246,9 @@ export const check: RegressionCheck = {
         t.closeView();
       }
       add("★★받기가 거절되거나 연결이 안 되면 이유를 화면에 말하고 **받기를 시작하지 않는다**(오류 응답이 파일로 저장되지 않게)", none === 0 && refused === "비밀이유" && down === t.i18n("fv.failed"), { none, refused, down });
-      add("★미리 보기가 크기·바이너리로 안 되면 이유 아래에 «다운로드» 가 있고 눌러 받는다(방금 안 된 미리 보기·새 탭·내용 복사는 빠진다) · 없는 파일엔 이유만",
-        seen.big.note.includes("큼이유") && seen.bin.note.includes("바이너리이유") && [seen.big, seen.bin].every((v: R) => v.acts.some((l: string) => l.includes(t.i18n("file.menu.download"))) && !v.acts.some((l: string) => l.includes(t.i18n("file.menu.preview")) || l.includes(t.i18n("file.menu.open")) || l.includes(t.i18n("file.menu.copyContents")))) &&
-          seen.gone.note.includes("없음이유") && seen.gone.acts.length === 0 && t.saved.join() === "/api/file-download?path=%2Fa%2Fbig.txt|big.txt,/api/file-download?path=%2Fa%2Fbin|bin", { seen, saved: t.saved });
+      add("★미리 보기가 바이너리라 안 되면 이유 아래에 «다운로드» 가 있고 눌러 받는다(방금 안 된 미리 보기·새 탭·내용 복사는 빠진다) · 없는 파일엔 이유만",
+        seen.odd.note.includes("글아님이유") && seen.bin.note.includes("바이너리이유") && [seen.odd, seen.bin].every((v: R) => v.acts.some((l: string) => l.includes(t.i18n("file.menu.download"))) && !v.acts.some((l: string) => l.includes(t.i18n("file.menu.preview")) || l.includes(t.i18n("file.menu.open")) || l.includes(t.i18n("file.menu.copyContents")))) &&
+          seen.gone.note.includes("없음이유") && seen.gone.acts.length === 0 && t.saved.join() === "/api/file-download?path=%2Fa%2Fodd.txt|odd.txt,/api/file-download?path=%2Fa%2Fbin|bin", { seen, saved: t.saved });
     }
     {
       const hold = deferred<{ status: number; body?: unknown }>();
@@ -238,15 +256,15 @@ export const check: RegressionCheck = {
       const t = await boot({ view: () => (mode === "long" ? { status: 200, body: { content: "# 긴 글\n" + "가".repeat(200_001) } } : mode === "hold" ? hold.promise : mode === "gone" ? { status: 404, body: { error: "없음이유" } } : { status: 200, body: { content: "두 번째" } }) });
       const a = t.say("[긴](/a/long.md) [늦은](/a/late.md) [다음](/a/n.txt) [확장자 없음](/a/LICENSE)").querySelectorAll("a") as MElement[];
       await t.preview(a[0]!);
-      const long = { md: t.doc.querySelectorAll(".fv-md").length, code: t.doc.querySelectorAll(".fv-code").length, note: t.doc.querySelector(".fv-note")?.textContent ?? "", raw: (t.doc.querySelector(".fv-raw") as MElement).hidden };
+      const long = { md: t.doc.querySelectorAll(".fv-md h1").length, code: t.doc.querySelectorAll(".fv-code").length, note: t.doc.querySelector(".fv-note")?.textContent ?? "", raw: (t.doc.querySelector(".fv-raw") as MElement).hidden };
       mode = "hold"; await t.preview(a[1]!);
       mode = "ok"; await t.preview(a[2]!);
       hold.resolve({ status: 200, body: { content: "# 늦게 온 글" } }); await t.clock.advance(5);
       const late = { title: t.doc.querySelector(".fv-title")?.textContent, text: t.doc.querySelector(".fv-code")?.textContent, n: t.doc.querySelectorAll(".fv-back").length };
       mode = "gone"; await t.preview(a[3]!);
       const gone = { note: t.doc.querySelector(".fv-note")?.textContent ?? "", asked: t.urls("/api/file-view?path=%2Fa%2FLICENSE").length, more: t.doc.querySelectorAll(".fv-more").length };
-      add("★20만 자 초과 MD 는 원문 + 이유 · 다른 파일을 연 뒤 온 응답은 버린다 · 확장자 없는 파일은 서버에 묻고 거절 이유를 말한다(⋯ 는 남는다)",
-        long.md === 0 && long.code === 1 && long.note.includes(t.i18n("fv.mdTooLong")) && long.raw === true &&
+      add("★20만 자 초과 MD 도 서식이고(너무 긴 문단만 글자 + 안내) 원문으로 바꿀 수 있다 · 다른 파일을 연 뒤 온 응답은 버린다 · 확장자 없는 파일은 서버에 묻고 거절 이유를 말한다(⋯ 는 남는다)",
+        long.md === 1 && long.code === 0 && long.note === t.i18n("fv.mdRest") && long.raw === false &&
           late.title === "/a/n.txt" && late.text === "두 번째" && late.n === 1 && gone.note.includes("없음이유") && gone.asked === 1 && gone.more === 1, { long, late, gone });
     }
 
@@ -471,6 +489,8 @@ export const check: RegressionCheck = {
       const list = [
         { rel: "x/a.png", name: "a.png", mime: "image/png", kind: "image", bytes: 10 }, { rel: "x/b.pdf", name: "b.pdf", mime: "application/pdf", kind: "file", bytes: 10 }, PPT,
         { ...MD, bytes: 2 * 1024 * 1024 + 1 }, { rel: "x/file.pdf", name: "file", mime: "application/pdf", kind: "file", bytes: 9 },
+        { rel: "x/0c.png", name: "그림 #1 50%&a=b?c.png", mime: "image/png", kind: "image", bytes: 10 },
+        { rel: "x/0d.png", name: "..", mime: "image/png", kind: "image", bytes: 10 },
       ];
       const ev = t.say("첨부", list);
       const chips = ev.querySelectorAll(".att-chip") as MElement[];
@@ -483,8 +503,9 @@ export const check: RegressionCheck = {
       const dlEv = t.fire(dl, "click");
       const mdDl = t.fire(t.say("", [MD]).querySelector(".att-dl") as MElement, "click");
       const q = (r: string, n: string): string => `rel=${encodeURIComponent(r)}&name=${encodeURIComponent(n)}`;
-      const wantOpens = ["/api/file-open?" + q("x/a.png", "a.png"), "/api/file-open?" + q("x/b.pdf", "b.pdf"), "/file.html?" + q(MD.rel, MD.name), "/api/file-open?" + q("x/file.pdf", "file")];
-      add("★★첨부 카드도 같은 규칙 — 이미지·PDF·글(2MB 넘어도 — 새 탭이 이유를 말한다)·이름에 확장자 없는 PDF 는 새 탭 한 번씩 · PPT 는 다운로드 · ⬇ 는 기본 동작 그대로 받기만",
+      const odd = "%EA%B7%B8%EB%A6%BC%20%231%2050%25%26a%3Db%3Fc.png";
+      const wantOpens = ["/api/file-open/a.png?" + q("x/a.png", "a.png"), "/api/file-open/b.pdf?" + q("x/b.pdf", "b.pdf"), "/file.html?" + q(MD.rel, MD.name), "/api/file-open/file?" + q("x/file.pdf", "file"), `/api/file-open/${odd}?rel=x%2F0c.png&name=${odd}`, "/api/file-open?rel=x%2F0d.png&name=.."];
+      add("★★첨부 카드도 같은 규칙 — 이미지·PDF·글(2MB 넘어도)·이름에 확장자 없는 PDF 는 새 탭 한 번씩이고 원본 주소의 끝은 저장된 이름이 아니라 보이는 이름(탭 제목 — 한글·공백·특수문자 그대로, 점뿐이면 안 붙인다) · PPT 는 다운로드 · ⬇ 는 기본 동작 그대로 받기만",
         JSON.stringify(opens) === JSON.stringify(wantOpens) && dlOnly.length === 1 && dlOnly[0]!.startsWith("/api/attachments/" + PPT.rel) && !dlEv.defaultPrevented && !mdDl.defaultPrevented && t.tabs().length === wantOpens.length && t.doc.querySelectorAll(".fv-back").length === 0, { opens, dlOnly });
 
       // 방금 보낸 카드 — 서버 주소가 정해지기 전엔 파일 메뉴가 없고, 바뀐 뒤엔 그 파일을 가리킨다
@@ -496,7 +517,7 @@ export const check: RegressionCheck = {
       (chip.querySelector(".att-more") as MElement).click(); t.item(t.i18n("file.menu.preview")).click(); await t.clock.advance(5);
       const url = t.urls("/api/file-view").pop();
       add("★방금 보낸 카드는 서버 주소가 정해진 뒤에만 ⋯ 가 생기고(하나) 그 파일을 연다 · 그전 우클릭은 메시지 메뉴 · 카드 아래 글 미리보기의 우클릭도 메시지 메뉴",
-        beforeMore === 0 && beforeMenu === t.i18n("reply.label") && chip.querySelectorAll(".att-more").length === 1 && url === "/api/file-view?rel=x%2Fc2.md" && (under === t.i18n("reply.label")), { beforeMore, beforeMenu, url, under });
+        beforeMore === 0 && beforeMenu === t.i18n("reply.label") && chip.querySelectorAll(".att-more").length === 1 && url === "/api/file-view?rel=x%2Fc2.md&offset=0" && (under === t.i18n("reply.label")), { beforeMore, beforeMenu, url, under });
       t.closeView();
 
       // 받기·복사
@@ -519,8 +540,9 @@ export const check: RegressionCheck = {
 
     // ── ⑧ 누르기 = 열기 · 메뉴의 «열기» (§14 표) ────────────────────────────
     {
-      const files: Array<[string, "tab" | "media" | "doc" | "other"]> = [
-        ...["a.md", "a.txt", "a.ts", "a.html", "a.svg", "a.csv", "LICENSE", "A.JSON"].map((n): [string, "tab"] => [n, "tab"]),
+      const files: Array<[string, "tab" | "html" | "media" | "doc" | "other"]> = [
+        ...["a.md", "a.txt", "a.ts", "a.svg", "a.csv", "LICENSE", "A.JSON"].map((n): [string, "tab"] => [n, "tab"]),
+        ...["a.html", "B.HTM"].map((n): [string, "html"] => [n, "html"]),
         ...["a.pdf", "a.PNG", "a.mp4", "a.mp3"].map((n): [string, "media"] => [n, "media"]),
         ...["a.pptx", "a.xlsx", "a.docx", "a.hwp"].map((n): [string, "doc"] => [n, "doc"]),
         ...["a.zip", "a.exe", "a.command", "a.app", "a.jar", "a.webloc", "a.xyz"].map((n): [string, "other"] => [n, "other"]),
@@ -535,7 +557,7 @@ export const check: RegressionCheck = {
           a.click(); await t.clock.advance(5);
           const did = { tab: t.tabs().slice(before.tabs), saved: t.saved.length - before.saved, launch: t.urls("/api/file-launch").length - before.launch, toast: t.toast() !== "" };
           const p = encodeURIComponent("/a/" + name);
-          const want = kind === "tab" ? { tab: ["/file.html?path=" + p], saved: 0, launch: 0, toast: false } : kind === "media" ? { tab: ["/api/file-open?path=" + p], saved: 0, launch: 0, toast: false }
+          const want = kind === "tab" ? { tab: ["/file.html?path=" + p], saved: 0, launch: 0, toast: false } : kind === "media" || kind === "html" ? { tab: [`/api/file-open${kind === "html" ? "" : "/" + name}?path=${p}`], saved: 0, launch: 0, toast: false }
             : kind === "doc" && place.sameComputer ? { tab: [], saved: 0, launch: 1, toast: true } : { tab: [], saved: 1, launch: 0, toast: true };
           if (JSON.stringify(did) !== JSON.stringify(want)) bad.push([name, did]);
           t.rightClick(a); menus[name] = (t.menu() ?? []).slice(1).filter((l) => !/슬라이드|모든 파일|나쁜/.test(l)); t.closeMenu();
@@ -546,14 +568,15 @@ export const check: RegressionCheck = {
       };
       const here = await run({ sameComputer: true, platform: "darwin" });
       const away = await run({ sameComputer: false, platform: "darwin" });
-      add("★★누르기 — 글·HTML·SVG 는 글로 그리는 새 탭, PDF·이미지·영상·음악은 새 탭, 문서는 같은 컴퓨터면 기본 앱·아니면 다운로드, 압축·실행·모르는 형식은 언제나 다운로드(기본 앱 0) · 새 탭이 아니면 안내가 있다 · 새 탭은 이 화면을 되짚지 못한다",
+      add("★★누르기 — 글·SVG 는 글로 그리는 새 탭, **HTML 은 원본을 바로 여는 새 탭 하나(기본 앱 0 — 같은 컴퓨터면 서버가 브라우저로 안 넘겼다고 한 뒤)**, PDF·이미지·영상·음악은 새 탭, 문서는 같은 컴퓨터면 기본 앱·아니면 다운로드, 압축·실행·모르는 형식은 언제나 다운로드(기본 앱 0) · 새 탭이 아니면 안내가 있다 · 새 탭은 이 화면을 되짚지 못한다",
         here.bad.length === 0 && away.bad.length === 0, { here: here.bad, away: away.bad });
       const labels = Object.fromEntries(["preview", "open", "revealFinder", "revealExplorer", "revealFolder", "download", "copyContents", "copyPath"].map((k) => [k, i18nForContext("file.menu." + k)])) as Record<string, string>;
-      const isText = (k: string): string[] => (k === "tab" ? [labels.copyContents!] : []);
+      const text = (k: string): boolean => k === "tab" || k === "html";
+      const isText = (k: string): string[] => (text(k) ? [labels.copyContents!] : []);
       const eq = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
       add("★★메뉴 — 같은 컴퓨터: (글이면 미리 보기) · 열기 · Finder에서 보기 · 다운로드 · (글이면 내용 복사) · 경로 복사 / 다른 기기: 새 탭에서 볼 수 있는 것만 «열기», 폴더에서 보기는 없다 · «첨부로 받기» 는 어디에도 없다",
-        files.every(([n, k]) => eq(here.menus[n], [...(k === "tab" ? [labels.preview] : []), labels.open, labels.revealFinder, labels.download, ...isText(k), labels.copyPath]) &&
-          eq(away.menus[n], [...(k === "tab" ? [labels.preview] : []), ...(k === "tab" || k === "media" ? [labels.open] : []), labels.download, ...isText(k), labels.copyPath])), { here: here.menus, away: away.menus });
+        files.every(([n, k]) => eq(here.menus[n], [...(text(k) ? [labels.preview] : []), labels.open, labels.revealFinder, labels.download, ...isText(k), labels.copyPath]) &&
+          eq(away.menus[n], [...(text(k) ? [labels.preview] : []), ...(text(k) || k === "media" ? [labels.open] : []), labels.download, ...isText(k), labels.copyPath])), { here: here.menus, away: away.menus });
 
       const names: Record<string, string | undefined> = {};
       for (const platform of ["win32", "linux"]) { const t = await boot({ place: { sameComputer: true, platform } }); t.rightClick(t.say("[x](/a/p.pptx)").querySelector("a") as MElement); names[platform] = t.menu()?.[2]; }
@@ -602,6 +625,154 @@ export const check: RegressionCheck = {
         page.querySelectorAll(".fv-md h1").length === 1 && (page.querySelector(".fv-close") as MElement).hidden === true && two === 2 && page.isConnected && t.doc.querySelectorAll(".fv-back").length === 1 && pageMenu !== null && !pageMenu.includes("모든 파일"), { two, pageMenu });
     }
 
+    // ── ⑫ 같은 컴퓨터의 HTML 원본 → 기본 웹 브라우저 (2026-12-30 설계 html-direct-open §9) ──
+    {
+      const eq = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+      const FILE = "/api/file-open?path=" + encodeURIComponent("/a/r.html");
+      const start = async (reply: (r: Req) => Reply, place = { sameComputer: true, platform: "darwin" }, target?: (r: Req) => Reply) => {
+        const t = await boot({ place, browser: reply, ...(target ? { target } : {}) });
+        t.dash.run("globalThis.__w = []; window.open = (u) => { if (__blockTabs) { __w.push(null); return null; } const w = { url: String(u), opener: window, closed: 0, close() { this.closed += 1; }, location: { replace(n) { if (w.closed) throw new Error('closed'); w.url = String(n); } } }; __w.push(w); return w; };");
+        /** 남아 있는 탭의 주소 */
+        const left = (): string[] => t.dash.run("__w.filter((w) => w && !w.closed).map((w) => w.url)") as string[];
+        const link = (p = "/a/r.html"): MElement => t.say(`[x](${p})`).querySelector("a") as MElement;
+        const asked = (): R[] => t.requests.filter((r) => r.url === "/api/file-browser").map((r) => r.body);
+        const launched = (): number => t.urls("/api/file-launch").length;
+        const made = (): number => t.dash.run("__w.length") as number;
+        const tied = (): boolean => t.dash.run("__w.some((w) => w && w.opener !== null)") as boolean;
+        return { ...t, left, link, asked, launched, made, tied };
+      };
+      const say = (k: string, name = "r.html"): string => i18nForContext("file.browser." + k, { name });
+      const ok = await start(() => ({ status: 200, body: { result: "opened" } }));
+      const a = ok.link(); a.click(); const atOnce = [ok.made(), ok.left()]; await ok.clock.advance(5);
+      const byClick = [ok.asked(), ok.left(), ok.toast()];
+      ok.fire(a, "keydown", { key: "Enter" }); await ok.clock.advance(5);
+      add("★★서버가 넘겼다고 하면 남는 새 탭이 없고 그렇게 말한다(클릭·Enter 한 번에 한 번) — 빈 탭은 누른 순간 잡고 이 화면을 되짚지 못한다 · 기본 앱 요청 0",
+        eq(atOnce, [1, ["about:blank"]]) && eq(byClick, [[{ path: "/a/r.html" }], [], say("opened")]) && ok.asked().length === 2 && eq(ok.left(), []) && !ok.tied() && ok.launched() === 0, { atOnce, byClick, asked: ok.asked().length });
+
+      const hold = deferred<Exclude<Reply, Promise<unknown>>>();
+      const slow = await start(() => hold.promise); const b = slow.link(); b.click(); b.click(); slow.fire(b, "click", { detail: 2 }); await slow.clock.advance(5); const waiting = slow.asked().length;
+      hold.resolve({ status: 200, body: { result: "opened" } }); await slow.clock.advance(5); slow.fire(b, "click", { detail: 2 }); await slow.clock.advance(5); const second = slow.asked().length;
+      slow.fire(b, "click", { detail: 1 }); await slow.clock.advance(5);
+      add("★★두 번 누르기나 답을 기다리는 동안의 누르기는 한 번만 넘긴다(답이 먼저 와도) · 나중에 다시 누르면 다시 넘긴다", waiting === 1 && second === 1 && slow.asked().length === 2, { waiting, second, last: slow.asked().length });
+
+      const noes: Record<string, unknown> = {};
+      for (const [n, r] of Object.entries({ no: { status: 200, body: { result: "no" } }, old: { status: 404, body: { error: "not found" } } })) { const t = await start(() => r); t.link().click(); await t.clock.advance(5); noes[n] = [t.left(), t.made(), t.launched(), t.toast(), t.tied()]; }
+      const shut = await start(() => ({ status: 200, body: { result: "no" } })); shut.dash.run("__blockTabs = true"); shut.link().click(); await shut.clock.advance(5);
+      const shutDid = [shut.left(), shut.toast(), shut.doc.querySelectorAll(".fv-back").length];
+      add("★★안 넘겼다고 하거나 옛 서버(404)면 잡아 둔 그 탭이 원본을 연다(탭 하나 · 실행 0) · 탭이 막혔으면 말하고 원문을 보인다", Object.values(noes).every((v) => eq(v, [[FILE], 1, 0, "", false])) && eq(shutDid, [[], i18nForContext("file.open.blocked"), 1]), { noes, shutDid });
+
+      const closedEarly: unknown[] = [];
+      for (const folder of [false, true]) for (const blocked of [false, true]) {
+        const wait = deferred<Exclude<Reply, Promise<unknown>>>(); const t = await start(() => wait.promise, undefined, () => (folder ? { status: 403, body: { error: "폴더", folder: true } } : { status: 200, body: {} }));
+        t.link().click(); t.dash.run(`__w[0].close(); __blockTabs = ${String(blocked)}`); wait.resolve({ status: 200, body: { result: "no" } }); await t.clock.advance(5);
+        closedEarly.push([t.left(), t.launched(), t.doc.querySelectorAll(".fv-back").length]);
+      }
+      add("★기다리는 동안 사용자가 빈 탭을 닫았어도 말없이 끝나지 않는다 — 원본을 새 탭으로, 막히면 원문으로 · 폴더면 파일 관리자", eq(closedEarly, [[[FILE], 0, 0], [[], 0, 1], [[], 1, 0], [[], 1, 0]]), closedEarly);
+
+      const unsure: Record<string, unknown> = {};
+      for (const [n, r] of Object.entries<Reply | "hang">({ unknown: { status: 200, body: { result: "unknown" } }, odd: { status: 200, body: {} }, gateway: { status: 502, body: { error: "x" } }, denied: { status: 403, body: { error: "x" } }, cut: "throw", hang: "hang" })) {
+        const t = await start((q) => (r === "hang" ? hang(q.signal) : r)); const l = t.link(); l.click(); await t.clock.advance(r === "hang" ? 12_100 : 5);
+        t.fire(l, "click", { detail: 2 }); await t.clock.advance(5); const first = [t.left(), t.toast()]; l.click(); await t.clock.advance(5); unsure[n] = [first, t.left(), t.asked().length];
+      }
+      add("★★열렸는지 모르면(시작 뒤 실패·모르는 답·오류·끊김·12초 무응답) 새 탭을 또 열지 않고 말한다(두 번 누르기의 둘째가 답보다 늦어도) · 사용자가 다시 누르면 바로 새 탭이다", Object.values(unsure).every((v) => eq(v, [[[], say("unknown")], [FILE], 1])), unsure);
+
+      const other: Record<string, unknown> = {};
+      for (const [n, place] of Object.entries({ away: { sameComputer: false, platform: "darwin" }, win: { sameComputer: true, platform: "win32" }, linux: { sameComputer: true, platform: "linux" } })) { const t = await start(() => ({ status: 200, body: { result: "opened" } }), place); t.link().click(); const now = t.left(); await t.clock.advance(5); other[n] = [now, t.asked().length, t.launched()]; }
+      const rest = await start(() => ({ status: 200, body: { result: "opened" } }));
+      const card = rest.say("", [{ rel: "box/ab.html", name: "r.html", mime: "text/html", kind: "file", bytes: 9 }]).querySelector(".att-chip") as MElement; card.click(); rest.link("/a/r.md").click(); rest.link("/a/r.svg").click(); await rest.clock.advance(5);
+      const l = rest.link(); await rest.preview(l); rest.closeView(); rest.rightClick(l); rest.item(rest.i18n("file.menu.open")).click(); await rest.clock.advance(5);
+      const kept = [rest.left().length, rest.asked().length, rest.launched()];
+      add("★★다른 기기·Windows·Linux·첨부·다른 글·미리 보기·메뉴 «열기» 는 묻지 않는다 — 새 탭은 누른 순간 바로, 메뉴는 기본 앱 그대로", Object.values(other).every((v) => eq(v, [[FILE], 0, 0])) && eq(kept, [3, 0, 1]), { other, kept });
+
+      const dir = await start(() => ({ status: 200, body: { result: "no" } }), undefined, () => ({ status: 403, body: { error: "폴더", folder: true } })); dir.link("/a/자료.html").click(); await dir.clock.advance(5);
+      add("★이름만 HTML 인 폴더는 종전처럼 파일 관리자로 한 번 열고 탭을 남기지 않는다", eq(dir.left(), []) && dir.launched() === 1, [dir.left(), dir.launched()]);
+    }
+
+    // ── ⑮ 폴더 링크 (2026-12-29 설계 folder-link-open) ──────────────────────
+    {
+      const NOTICE = "폴더안내";
+      const isDir = (url: string): boolean => /(docs|v1\.2|pics\.jpg|deck\.key)$/.test(new URLSearchParams(url.split("?")[1]).get("path") ?? "");
+      const ask = (r: Req): Reply => (isDir(r.url) ? { status: 403, body: { error: NOTICE, folder: true } } : { status: 200, body: { path: "/a/x", name: "x" } });
+      const boot1 = async (sameComputer: boolean, o: { target?: (r: Req) => Reply; launch?: (r: Req) => Reply } = {}) => {
+        const t = await boot({ place: { sameComputer, platform: "darwin" }, target: o.target ?? ask, launch: o.launch ?? (() => ({ status: 200, body: { ok: true, folder: "opened" } })), download: ask, view: (r) => (isDir(r.url) ? { status: 403, body: { error: NOTICE } } : { status: 200, body: { content: "본문" } }) });
+        t.dash.run("globalThis.__tabs2 = []; window.open = (u) => { if (__blockTabs) return null; const w = { url: String(u), opener: window, closed: 0, close() { this.closed += 1; } }; __tabs2.push(w); return w; };");
+        const tabs2 = (): Array<[string, number]> => t.dash.run("__tabs2.map((w) => [decodeURIComponent(w.url.split('path=')[1]), w.closed])") as Array<[string, number]>;
+        const link = (p: string): MElement => t.say(`[x](${p})`).querySelector("a") as MElement;
+        const launches = (): R[] => t.requests.filter((r) => r.url === "/api/file-launch").map((r) => r.body);
+        const view = (): string[] => t.doc.querySelectorAll(".fv-back .fv-title").map((e) => e.textContent);
+        return { ...t, tabs2, link, launches, view };
+      };
+      const eq = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+      const DIRS = ["/a/docs", "/a/v1.2", "/a/pics.jpg", "/a/deck.key"];
+      const opened = i18nForContext("file.folder.opened", { name: "docs" });
+
+      const t = await boot1(true);
+      const bad: unknown[] = [];
+      for (const p of DIRS) {
+        const n = t.launches().length; t.$("toast").textContent = "";
+        t.link(p).click(); await t.clock.advance(5);
+        const did = [t.launches().slice(n), t.toast(), t.saved.length, t.urls("/api/file-download").length];
+        if (!eq(did, [[{ path: p, reveal: true }], i18nForContext("file.folder.opened", { name: p.slice(3) }), 0, 0])) bad.push([p, did]);
+      }
+      add("★★같은 컴퓨터에서 폴더를 누르면(점·그림·문서처럼 보이는 이름도) 그 폴더를 한 번 열고 연 탭은 닫는다 · 다운로드 0 · 폴더를 열었다고 말한다", bad.length === 0 && eq(t.tabs2(), [["/a/docs", 1], ["/a/pics.jpg", 1]]), { bad, tabs: t.tabs2() });
+
+      const n = t.launches().length; t.$("toast").textContent = "";
+      t.link("/a/LICENSE").click(); const atOnce = t.tabs2().at(-1); await t.clock.advance(5);
+      add("★★일반 파일은 누른 순간 새 탭이 열리고(답을 기다리지 않는다) 닫히지 않는다 · 실행 0", eq(atOnce, ["/a/LICENSE", 0]) && eq(t.tabs2().at(-1), ["/a/LICENSE", 0]) && t.launches().length === n && t.toast() === "", { atOnce, tabs: t.tabs2() });
+
+      let reply: Reply = { status: 200, body: { ok: true, folder: "selected" } };
+      let target: ((r: Req) => Reply) = ask;
+      const m = await boot1(true, { launch: () => reply, target: (r) => target(r) });
+      const pick = async (label: string): Promise<string> => { m.$("toast").textContent = ""; m.rightClick(m.link("/a/docs")); m.item(m.i18n(label)).click(); await m.clock.advance(5); return m.toast(); };
+      const selected = m.i18n("file.folder.selected", { name: "docs" });
+      const said = [await pick("file.menu.open"), await pick("file.menu.revealFinder")];
+      reply = { status: 200, body: { ok: true, folder: "opened" } };
+      said.push(await pick("file.menu.open"), await pick("file.menu.revealFinder"));
+      add("★메뉴의 «열기»·«Finder에서 보기» 도 폴더라고 말한다 — 앱 번들처럼 선택만 했으면 열었다고 하지 않는다", eq(said, [selected, selected, opened, opened]) && selected !== opened && eq(m.launches().map((b) => b.reveal), [false, true, false, true]), { said });
+      reply = { status: 502, body: { error: "못열이유", folder: true } };
+      const failed: unknown[] = [];
+      for (const [p, probe] of [["/a/docs", ask], ["/a/v1.2", ask], ["/a/deck.key", () => "throw"]] as Array<[string, (r: Req) => Reply]>) {
+        target = probe; m.$("toast").textContent = "";
+        m.link(p).click(); await m.clock.advance(5);
+        if (!eq([m.toast(), m.saved.length, m.urls("/api/file-download").length], ["못열이유", 0, 0])) failed.push([p, m.toast(), m.urls("/api/file-download")]);
+      }
+      add("★★폴더 열기가 실패하면 그 이유를 말하고 다운로드로 잇지 않는다 — 폴더인지 확인하지 못한 문서 모양 폴더도", failed.length === 0, failed);
+
+      // 답의 순서가 뒤집혀도 — 누르기마다 자기 탭·창만
+      const wait = new Map<string, ReturnType<typeof deferred<{ status: number; body?: unknown }>>>();
+      const o = await boot1(true, { target: (r) => { const d = deferred<{ status: number; body?: unknown }>(); wait.set(new URLSearchParams(r.url.split("?")[1]).get("path") ?? "", d); return d.promise; } });
+      const answer = async (p: string): Promise<void> => { wait.get(p)!.resolve(isDir("?path=" + p) ? { status: 403, body: { error: NOTICE, folder: true } } : { status: 200, body: { path: p, name: "x" } }); await o.clock.advance(5); };
+      o.link("/a/docs").click(); o.link("/a/LICENSE").click(); await o.clock.advance(5);
+      await answer("/a/LICENSE"); await answer("/a/docs");
+      const order = o.tabs2();
+      o.dash.run("__blockTabs = true");
+      o.link("/a/docs").click(); await o.clock.advance(5); const first = o.view();
+      o.link("/a/LICENSE").click(); await o.clock.advance(5); await answer("/a/docs"); const kept = o.view();
+      await answer("/a/LICENSE"); o.closeView();
+      o.link("/a/docs").click(); await o.clock.advance(5); await answer("/a/docs"); const gone = o.view();
+      // 답이 오기 전에 사용자가 그 탭을 먼저 닫았다
+      o.dash.run("__blockTabs = false");
+      const before = [o.tabs2().length, o.launches().length, o.urls("/api/file-download").length];
+      o.link("/a/docs").click(); o.link("/a/LICENSE").click(); o.dash.run("__tabs2.at(-2).close()"); await o.clock.advance(5);
+      await answer("/a/docs"); await answer("/a/LICENSE");
+      const late = [o.tabs2().slice(before[0]).map(([p, c]) => [p, c > 0]), o.launches().length - before[1]!, o.urls("/api/file-download").length - before[2]!, o.toast()];
+      add("★답이 오기 전에 탭을 먼저 닫아도 폴더는 한 번 열리고 다른 탭은 그대로다", eq(late, [[["/a/docs", true], ["/a/LICENSE", false]], 1, 0, opened]), late);
+      add("★★연달아 눌러 답이 뒤집혀 와도 폴더를 누른 탭만 닫는다 · 탭이 막혀 창으로 보였으면 그 창만 닫고, 그 사이 연 다른 창은 그대로다 · 누를 때마다 한 번만 묻는다",
+        eq(order, [["/a/docs", 1], ["/a/LICENSE", 0]]) && eq(first, ["/a/docs"]) && eq(kept, ["/a/LICENSE"]) && eq(gone, []) && eq(o.launches().map((b) => b.path), Array(4).fill("/a/docs")) && o.urls("/api/file-target").length === 7, { order, first, kept, gone, launches: o.launches() });
+
+      const away = await boot1(false);
+      away.link("/a/docs").click(); away.link("/a/pics.jpg").click(); await away.clock.advance(5);
+      const plain = { tabs: away.tabs2(), asked: away.urls("/api/file-target").length };
+      away.link("/a/deck.key").click(); await away.clock.advance(5); const doc = [away.toast(), away.saved.length];
+      away.dash.run("__blockTabs = true"); away.$("toast").textContent = "";
+      away.link("/a/pics.jpg").click(); await away.clock.advance(5); const blocked = away.toast();
+      away.link("/a/real.jpg").click(); await away.clock.advance(5); const blockedFile = away.toast();
+      const menuOpen = async (p: string): Promise<string> => { away.$("toast").textContent = ""; away.rightClick(away.link(p)); away.item(away.i18n("file.menu.open")).click(); await away.clock.advance(5); return away.toast(); };
+      const menu = [await menuOpen("/a/pics.jpg"), await menuOpen("/a/real.jpg")];
+      add("★★다른 기기에서는 아무것도 실행하지 않는다 — 새 탭은 그대로 열려 안내를 보이고(묻지 않는다), 다운로드로 가는 이름과 탭이 막힌 이름은 폴더라고 말한다(메뉴의 «열기» 도) · 막힌 일반 파일은 종전 안내",
+        away.launches().length === 0 && eq(plain, { tabs: [["/a/docs", 0], ["/a/pics.jpg", 0]], asked: 0 }) && eq(doc, [NOTICE, 0]) && blocked === NOTICE && blockedFile === away.i18n("file.open.blocked") && eq(menu, [NOTICE, away.i18n("file.open.blocked")]), { plain, doc, blocked, blockedFile, menu, launches: away.launches() });
+    }
+
     // ── ⑬ 마크다운 파일 속 상대 링크 (§15) ─────────────────────────────────
     {
       const t = await boot();
@@ -643,7 +814,7 @@ export const check: RegressionCheck = {
       for (let i = 0; i < 3; i += 1) { await t.preview(link()); trail.push(top().querySelector(".fv-title")?.textContent); }
       t.closeView();
       add("★★창 — 링크가 그 문서의 폴더 기준으로 살아나고(꾸민 속성·스크립트 주소는 무시) 누르면 형식별로 새 탭 · 우클릭 메뉴도 같다 · 미리 보기로 문서를 옮겨 다니면 기준도 따라간다",
-        JSON.stringify(inWindow) === JSON.stringify(want) && tabs.join() === "/file.html?path=/w/docs/roadmap.md,/file.html?path=" + IN + "p.html,/api/file-open?path=" + IN + "p.png" &&
+        JSON.stringify(inWindow) === JSON.stringify(want) && tabs.join() === "/file.html?path=/w/docs/roadmap.md,/api/file-open?path=" + IN + "p.html,/api/file-open/p.png?path=" + IN + "p.png" &&
           menu?.[0] === "# /w/docs/roadmap.md" && menu.includes(t.i18n("file.menu.preview")) && menu.includes(t.i18n("file.menu.copyPath")) && trail.join() === "/w/docs/roadmap.md,/w/docs/decisions/d.md,/w/docs/roadmap.md", { inWindow, tabs, menu, trail });
 
       // 첨부 사본·채팅 — 원본 자리를 모른다
@@ -658,7 +829,7 @@ export const check: RegressionCheck = {
       add("★새 탭의 화면도 같다(원문을 다녀와도) · Enter 로도 연다", JSON.stringify(inTab) === JSON.stringify(want) && t.tabs().slice(k).map(decodeURIComponent).join() === "/file.html?path=" + IN + "보고 서.md", { inTab, tabs: t.tabs().slice(k) });
     }
 
-    // ── ⑭ 긴 마크다운 원문 속 링크 (§15.1) ────────────────────────────────
+    // ── ⑭ 긴 마크다운 속 링크 (large-markdown-preview) ────────────────────────────────
     {
       const IN = "/w/docs/";
       // 링크가 되는 자리는 «»로 표시한다 — 표시를 뺀 글이 파일 내용이고, 감싼 글자가 정확히 그 자리여야 한다.
@@ -672,7 +843,7 @@ export const check: RegressionCheck = {
         // 해석 결과에서 빠지는 자리의 같은 글자 — 정의(제목 속 표기까지)·표의 남는 칸·할 일의 `[x]` — 와 서식 화면이 감추는 태그 속 링크
         "[1]: ref.md", "[1]: later.md", "[x]: x.md \"[두 줄](no.md)\"", "", "«[두 줄", "더](two.md)» «[X]»", "", "- [ ] ", "- [x] «[x]»", "- [ ] 할 일", "",
         "넘침 | 표", "---|---", "\f", "셋 | «[칸](cell.md)»", "하나 | 둘 | `[칸](cell.md)`", "", "«[칸](cell.md)» 앞 <script>[감춤](hide.md)</script> «[감춤](hide.md)» <style>[감춤](hide.md)", "", "«[감춤](hide.md)»", "",
-        // 문서가 직접 적은 HTML 링크는 글자로 남고 다른 링크의 대상을 바꾸지 않는다(숫자 글자 · 표나 다른 태그로 링크를 감싼 것)
+        // 문서가 직접 적은 HTML 링크는 다른 링크의 대상을 바꾸지 않는다(숫자 글자 · 표나 다른 태그로 링크를 감싼 것)
         `<table><tr>${Array.from({ length: 40 }, (_, i) => `<td><a href="wrong.md">${i}</a></td>`).join("")}</tr></table>`, "", "«[맞음](right.md)» [웹](https://example.org) <a href=\"wrong.md\">1</a>", "",
         "<a href=\"wrong.md\"><table><tr><td>«[표 속](in.md)»</td><td>[웹](https://e.com)</td></tr></table></a>", "", "앞 <A\thref=\"wrong.md\"><table><tr><td>[웹](https://e.com)</td></tr></table></A> «[뒤](after.md)»", "",
         "- " + "가".repeat(20_001) + " [마지막](../last.md)", "", ("나".repeat(99) + "\n\n").repeat(1900) + "끝 «[마지막](../last.md)»", "",
@@ -683,48 +854,52 @@ export const check: RegressionCheck = {
       const t = await boot({ view: (r) => { const q = new URLSearchParams(r.url.split("?")[1]); return { status: 200, body: { content: q.has("rel") ? body : files[q.get("path") ?? ""] ?? "짧은 글" } }; } });
       const top = (): MElement => t.doc.querySelectorAll(".fv-back").at(-1) as MElement;
       const code = (): MElement => top().querySelector(".fv-code") as MElement;
-      const links = (): MElement[] => code().querySelectorAll("a") as MElement[];
-      const open = async (p: string): Promise<void> => { t.closeView(); t.dash.ctx["__p"] = p; t.dash.run('openFileView(null, { path: __p, name: __p.split("/").pop(), mime: "", bytes: 0, origin: "", opener: null })'); await t.clock.advance(5); };
-      const at = (): Array<[string, string | null]> => links().map((a) => [a.textContent, a.getAttribute("data-file-path")]);
-      const want = wraps.map((w, i): [string, string] => [w, PATHS[i]!]);
-      /** 앞에서부터 이어 붙여 «» 를 되돌린 글 — 글자와 자리를 한 번에 본다. */
-      const redrawn = (): string => code().childNodes.map((n) => (n.nodeType === 3 ? n.textContent : `«${n.textContent}»`)).join("");
+      const links = (): MElement[] => (top().querySelectorAll(".fv-md a") as MElement[]).filter((a) => a.getAttribute("data-file-path") !== null && !a.getAttribute("data-file-path")!.endsWith("wrong.md")); // 문서가 적은 HTML 링크 — 서식 화면에서는 원래 링크다
+      /** 다 그릴 때까지 — 긴 글은 화면에 양보하며 여러 번에 나눠 그린다. */
+      const drawn = async (): Promise<void> => { for (let i = 0; i < 20_000 && top().querySelector(".fv-code") === null && (top().querySelector(".fv-md") as MElement | null)?.dataset.mdSrc === undefined; i += 1) await t.clock.advance(1); };
+      const open = async (p: string): Promise<void> => { t.closeView(); t.dash.ctx["__p"] = p; t.dash.run('openFileView(null, { path: __p, name: __p.split("/").pop(), mime: "", bytes: 0, origin: "", opener: null })'); await t.clock.advance(5); await drawn(); };
+      const at = (): Array<string | null> => links().map((a) => a.getAttribute("data-file-path"));
+      const note = (): string => top().querySelector(".fv-note")?.textContent ?? "";
+      const shown = (src: string): boolean => code().textContent === src.replace(/\n$/, "");
 
       await open("/w/docs/long.md");
-      const lf = { links: at(), placed: redrawn() === marked.replace(/\n$/, ""), md: top().querySelectorAll(".fv-md").length, attrs: Object.fromEntries(links()[0]!.attrs), html: links().some((a) => a.children.length > 0) };
-      add("★★긴 원문 — 서식 화면이라면 링크일 것만 그 자리에서 산다(목록·인용·표·참조·그림 링크 포함) · 코드·주석·이스케이프·속성 속 표기와 웹·위험·다른 앱 주소는 글자 · 원문 글자는 한 자도 안 바뀐다",
-        JSON.stringify(lf.links) === JSON.stringify(want) && lf.placed && lf.md === 0 && !lf.html && JSON.stringify(lf.attrs) === JSON.stringify({ "data-file-path": PATHS[0], role: "button", tabindex: "0" }), lf);
+      const lf = { n: wraps.length, links: at(), md: top().querySelectorAll(".fv-md h1").length, code: top().querySelectorAll(".fv-code").length, note: note(), attrs: Object.fromEntries(links()[0]!.attrs) };
+      add("★★긴 마크다운도 서식으로 열리고 링크일 것만 링크다(목록·인용·표·참조·그림 링크 포함) — 코드·주석·이스케이프·속성 속 표기와 웹·위험·다른 앱 주소는 아니다 · 너무 긴 문단은 글자로 남고 그렇게 말한다",
+        lf.n === PATHS.length && lf.links.join() === PATHS.join() && lf.md === 1 && lf.code === 0 && lf.note === t.i18n("fv.mdRest") && JSON.stringify(lf.attrs) === JSON.stringify({ "data-file-path": PATHS[0], role: "button", tabindex: "0" }), lf);
+      (top().querySelector(".fv-raw") as MElement).click(); await t.clock.advance(1);
+      const rawView = [shown(body), top().querySelectorAll("a[data-file-path]").length, top().querySelectorAll(".fv-md").length];
+      (top().querySelector(".fv-raw") as MElement).click(); await drawn();
+      add("★원문은 한 글자도 다르지 않고, 다시 서식으로 바꾸면 같은 화면이다", rawView.join() === "true,0,0" && at().join() === PATHS.join() && top().querySelectorAll(".fv-code").length === 0, { rawView, again: at().length });
 
-      await open("/w/docs/crlf.md");
-      const crlf = [at().map(([, p]) => p).join() === PATHS.join(), code().textContent === files["/w/docs/crlf.md"]!.replace(/\n$/, "")];
-      await open("/w/docs/cr.md");
-      const cr = [at().map(([, p]) => p).join() === PATHS.join(), code().textContent === files["/w/docs/cr.md"]!.replace(/\n$/, "")];
-      await open("/w/docs/long.txt"); const txt = links().length;
-      await open("/w/docs/nest.md"); const nest = [links().length, code().textContent === files["/w/docs/nest.md"], top().querySelector(".fv-file")?.hidden === true];
-      add("★줄바꿈이 CRLF·CR 이어도 같은 자리 · 마크다운이 아니면 그대로 · 해석기가 못 읽는 글도 원문은 남는다", [...crlf, ...cr].every(Boolean) && txt === 0 && nest.join() === "0,true,false", { crlf, cr, txt, nest });
+      await open("/w/docs/crlf.md"); const crlf = at().join() === PATHS.join();
+      await open("/w/docs/cr.md"); const cr = at().join() === PATHS.join();
+      await open("/w/docs/long.txt"); const txt = [top().querySelectorAll("a[data-file-path]").length, shown(body)];
+      await open("/w/docs/nest.md"); const nest = [links().length, shown(files["/w/docs/nest.md"]!), note() === t.i18n("fv.mdFailed"), (top().querySelector(".fv-raw") as MElement).hidden];
+      add("★줄바꿈이 CRLF·CR 이어도 같다 · 마크다운이 아니면 그대로 · 해석기가 못 읽는 글은 원문과 이유", crlf && cr && txt.join() === "0,true" && nest.join() === "0,true,true,true", { crlf, cr, txt, nest });
 
       // 참조 정의와 문단이 많아도 비용이 곱으로 늘지 않는다 — marked 는 문단마다 정의 이름 전부를 훑는다(그대로 두면 이 글에 수십 초)
-      const N = 12_000, from = performance.now();
-      t.dash.ctx["__s"] = Array.from({ length: N }, (_, i) => `[ref${i}]: notes/${i}.md\n`).join("") + "\n" + Array.from({ length: N }, (_, i) => `See [ref${i}] here.\n\n`).join("");
-      const got = t.dash.run('(() => { const e = document.createElement("pre"); e.textContent = __s; linkMarkdownSource(e, "/w/a.md"); return e.querySelectorAll("a").length; })()') as number;
-      const took = Math.round(performance.now() - from);
+      //  기다린 시간이 아니라 CPU 시간으로 잰다 — 기계가 바쁘거나 잠들어도 같고, 그대로 두면 상한을 넘는다(2026-12-31 실측: 약 1초 대 20초 이상).
+      const N = 12_000, from = process.cpuUsage();
+      files["/w/refs.md"] = Array.from({ length: N }, (_, i) => `[ref${i}]: notes/${i}.md\n`).join("") + "\n" + Array.from({ length: N }, (_, i) => `See [ref${i}] here.\n\n`).join("");
+      await open("/w/refs.md");
+      const cpu = process.cpuUsage(from), got = links().length, took = Math.round((cpu.user + cpu.system) / 1000);
       add("★참조 정의 1만 2천 개·짧은 문단 1만 2천 개인 글도 화면을 얼리지 않고 모두 산다", got === N && took < 8000, { got, took });
 
       // 이어서 이동 — 누르기·Enter·메뉴·미리 보기, 다음 문서의 기준은 그 문서다
       await open("/w/docs/long.md");
       const n = t.tabs().length; links()[0]!.click(); t.fire(links()[4]!, "keydown", { key: "Enter" });
       t.rightClick(links()[3]!); const menu = t.menu(); t.closeMenu();
-      await t.preview(links().at(-1)!); const second = [top().querySelector(".fv-title")?.textContent, ...at().flat()];
-      await t.preview(links()[0]!); const back = top().querySelector(".fv-title")?.textContent;
+      await t.preview(links().at(-1)!); await drawn(); const second = [top().querySelector(".fv-title")?.textContent, ...at()];
+      await t.preview(links()[0]!); await drawn(); const back = top().querySelector(".fv-title")?.textContent;
       t.closeView();
-      add("★★긴 원문에서도 누르면 새 탭·Enter·같은 파일 메뉴·미리 보기로 이어지고, 긴 문서끼리 옮겨도 기준이 따라간다",
+      add("★★긴 글에서도 누르면 새 탭·Enter·같은 파일 메뉴·미리 보기로 이어지고, 긴 문서끼리 옮겨도 기준이 따라간다",
         t.tabs().slice(n).map(decodeURIComponent).join() === `/file.html?path=${IN}decisions/d.md,/file.html?path=${IN}b.md` && menu?.[0] === `# ${IN}a.md` && menu.includes(t.i18n("file.menu.preview")) && menu.includes(t.i18n("file.menu.copyPath")) &&
-          second.join() === "/w/last.md,[돌아가기](docs/long.md),/w/docs/long.md" && back === "/w/docs/long.md", { tabs: t.tabs().slice(n), menu, second, back });
+          second.join() === "/w/last.md,/w/docs/long.md" && back === "/w/docs/long.md", { tabs: t.tabs().slice(n), menu, second, back });
 
       // 첨부 사본 — 원본 자리를 모른다
       const chip = t.say("보냄", [MD]).querySelector(".att-chip") as MElement;
-      await t.preview(chip); const copy = at();
-      add("★긴 첨부 사본은 짐작하지 않는다 — 절대 경로만", JSON.stringify(copy) === JSON.stringify([["[절대](/z/k.md)", "/z/k.md"]]), copy);
+      await t.preview(chip); await drawn(); const copy = at();
+      add("★긴 첨부 사본은 짐작하지 않는다 — 절대 경로만", copy.join() === "/z/k.md", copy);
     }
 
     // ── ⑨ 내용 복사 (§14.3) ───────────────────────────────────────────────
@@ -738,8 +913,8 @@ export const check: RegressionCheck = {
       const [card, bigCard] = ev.querySelectorAll(".att-chip") as [MElement, MElement];
       const label = t.i18n("file.menu.copyContents");
       t.rightClick(card); const cardHas = t.menu()?.includes(label); t.closeMenu();
-      t.rightClick(bigCard); const bigHas = t.menu()?.includes(label); t.closeMenu();
-      add("첨부 글 카드에도 «내용 복사» 가 있고, 서버가 읽어 주지 않는 크기로 알려진 카드에는 없다", cardHas === true && bigHas === false, { cardHas, bigHas });
+      t.rightClick(bigCard); const bigMenu = t.menu() ?? []; t.closeMenu();
+      add("★첨부 글 카드에도 «내용 복사» 가 있고, 2MB 를 넘는 것으로 알려진 카드에는 없다(일부만 담지 않는다) — 미리 보기는 크기와 상관없이 있다", cardHas === true && !bigMenu.includes(label) && bigMenu.includes(t.i18n("file.menu.preview")), { cardHas, bigMenu });
 
       // 가짜 클립보드 — 브라우저처럼 약속이 이루어졌을 때만 바뀐다. `execCommand` 는 `copy` 이벤트를 쏘고, 싣지 않으면 입력칸 값(줄 끝이 LF)이 담긴다.
       const c = { board: "처음", writes: 0, execs: 0, deny: false, execOk: true, execThrow: false };
@@ -822,111 +997,163 @@ export const check: RegressionCheck = {
         view = { status: 200, body: { content: "# 글\n\n[다음](/docs/next.md)" } };
         await open(); got[at] = [dots(), note().hidden, menuOf(() => t.rightClick(back().querySelector(".fv-md a[data-file-path]") as MElement))]; want[at] = [shown, true, full];
         view = { status: 200, body: { content: "# 긴\n" + "가".repeat(200_001) } };
-        await open(); got[at + " 긴 글"] = note(); want[at + " 긴 글"] = { hidden: false, text: t.i18n("fv.mdTooLong") };
-        view = { status: 413, body: { error: "큼이유" } };
-        await open(); got[at + " 실패"] = [dots(), t.doc.querySelectorAll(".fv-action").map((b) => b.textContent).filter((l) => !/슬라이드|모든 파일|나쁜/.test(l)).map((l) => l.replace(/^\S+ /, "")), note().hidden, note().text.includes("큼이유")]; want[at + " 실패"] = [failed, failed, false, true];
+        await open(); got[at + " 긴 글"] = note(); want[at + " 긴 글"] = { hidden: false, text: t.i18n("fv.mdRest") };
+        view = { status: 415, body: { error: "글아님이유" } };
+        await open(); got[at + " 실패"] = [dots(), t.doc.querySelectorAll(".fv-action").map((b) => b.textContent).filter((l) => !/슬라이드|모든 파일|나쁜/.test(l)).map((l) => l.replace(/^\S+ /, "")), note().hidden, note().text.includes("글아님이유")]; want[at + " 실패"] = [failed, failed, false, true];
       }
       t.doc.querySelectorAll(".fv-back").forEach((e) => e.remove());
       view = "hold"; await t.preview(link); got.읽는중 = note(); want.읽는중 = { hidden: false, text: t.i18n("fv.loading") };
       add(`★★이미 연 화면(창·새 탭)의 ⋯ 에는 «미리 보기»·«열기» 가 없다 — 대화 속 링크와 본문 속 다른 링크에는 그대로 · 글로 못 보여 줬으면 다음 길로 «열기»(기본 앱)가 남는다 · 안내 줄은 할 말이 있을 때만(${same ? "같은 컴퓨터" : "다른 기기"})`, JSON.stringify(got) === JSON.stringify(want), { got, want });
     }
 
-    // ── ⑪ HTML 을 웹페이지로 (2026-12-26 설계 html-open) ──────────────────────
+    // ── ⑪ HTML 은 원본을 새 탭에 바로 (2026-12-30 설계 html-direct-open) ─────────
+    for (const sameComputer of [true, false]) {
+      const t = await boot({ place: { sameComputer, platform: "darwin" }, target: (r) => (r.url.includes("folder.html") ? { status: 403, body: { error: "폴더안내", folder: true } } : { status: 200, body: { path: "/a/x", name: "x" } }) });
+      t.dash.run("globalThis.__closed = 0; { const real = window.open; window.open = (...a) => { const w = real(...a); if (w) w.close = () => { __closed += 1; }; return w; }; }");
+      const ev = t.say("[보고서](/a/r.html) [폴더](/a/folder.html)", [{ rel: "x/ab.htm", name: "첨부.HTM", mime: "text/html", kind: "file", bytes: 40 * 1024 * 1024 }]);
+      const [link, folder] = ev.querySelectorAll("a") as [MElement, MElement];
+      const chip = ev.querySelector(".att-chip") as MElement;
+      link.click(); const atOnce = t.tabs().length; await t.clock.advance(5); t.fire(link, "keydown", { key: "Enter" }); chip.click(); await t.clock.advance(5);
+      const A = "/api/file-open?path=%2Fa%2Fr.html", B = "/api/file-open?rel=x%2Fab.htm&name=" + encodeURIComponent("첨부.HTM");
+      const did = { atOnce, tabs: t.tabs(), launch: t.urls("/api/file-launch").length, read: t.urls("/api/file-view").length, saved: t.saved.length, windows: t.doc.querySelectorAll(".fv-back").length, opener: t.dash.run("__tab.opener") };
+      add(`★★HTML 링크(클릭·Enter)와 첨부(40MB 라도)는 누른 순간 원본 주소를 새 탭 하나로 연다 — 읽어 보거나 이 컴퓨터에서 실행하지 않고, 연 탭은 이 화면을 되짚지 못한다(${sameComputer ? "같은 컴퓨터" : "다른 기기"})`,
+        JSON.stringify(did) === JSON.stringify({ atOnce: 1, tabs: [A, A, B], launch: 0, read: 0, saved: 0, windows: 0, opener: null }), did);
+
+      t.rightClick(link); t.item(t.i18n("file.menu.open")).click(); await t.clock.advance(5);
+      const menu = [t.tabs().length - 3, t.requests.filter((r) => r.url === "/api/file-launch").map((r) => r.body)];
+      t.rightClick(chip); t.item(t.i18n("file.menu.open")).click(); await t.clock.advance(5);
+      const menuCopy = [t.tabs().at(-1), t.urls("/api/file-launch").length];
+      add(`★메뉴의 «열기» — ${sameComputer ? "같은 컴퓨터의 원본은 종전대로 기본 앱" : "다른 기기는 누르기와 같은 새 탭"} · 첨부는 언제나 새 탭`,
+        JSON.stringify([menu, menuCopy]) === JSON.stringify(sameComputer ? [[0, [{ path: "/a/r.html", reveal: false }]], [B, 1]] : [[1, []], [B, 0]]), { menu, menuCopy });
+
+      const n = t.urls("/api/file-launch").length;
+      folder.click(); await t.clock.advance(5);
+      const dir = [t.dash.run("__closed"), t.requests.filter((r) => r.url === "/api/file-launch").slice(n).map((r) => r.body)];
+      add(`이름이 .html 인 폴더는 종전대로 ${sameComputer ? "폴더로 열고 연 탭을 닫는다" : "안내가 탭에 남는다"}`, JSON.stringify(dir) === JSON.stringify(sameComputer ? [1, [{ path: "/a/folder.html", reveal: true }]] : [0, []]), dir);
+
+      t.dash.run("__blockTabs = true"); t.$("toast").textContent = ""; link.click(); await t.clock.advance(5);
+      const blocked = [t.toast(), t.doc.querySelectorAll(".fv-back").length, t.doc.querySelectorAll(".fv-back iframe").length, t.urls("/api/file-view").length]; t.closeView();
+      add("★새 탭이 막히면 말하고 창에 원문을 보인다", JSON.stringify(blocked) === JSON.stringify([t.i18n("file.open.blocked"), 1, 0, 1]), blocked);
+    }
     {
-      const HTML = '<style>p{color:red}</style><p id="x" onclick="BAD()">본문</p><a href="#x">안</a><a href="https://out.test/">밖</a><a href="b.html">옆</a><svg><a xlink:href="https://out.test/"><set attributeName="href" to="https://out.test/"/></a></svg><map><area href="https://out.test/"/></map><img usemap="#m"/>' +
-        '<template><iframe src="https://out.test/"></iframe></template><link rel="preconnect" href="https://out.test/"><iframe src="https://out.test/"></iframe><object data="https://out.test/"></object><embed src="https://out.test/"/><frame src="https://out.test/"/><base href="https://out.test/"/><meta http-equiv="refresh" content="0"><meta name="viewport" content="w">';
-      let view: Reply = { status: 200, body: { content: HTML } };
-      const t = await boot({ view: () => view });
-      const link = t.say("[보고서](/a/r.html)", [{ rel: "x/ab.htm", name: "첨부.HTM", mime: "text/html", kind: "file", bytes: 40 }]).querySelector("a") as MElement;
-      const chip = t.doc.querySelector(".att-chip") as MElement;
-      link.click(); chip.click();
-      const opened = t.tabs();
-      const show1 = async (name: string, asPage: boolean): Promise<MElement> => { t.dash.run(`void openFileView(null, { path: "/a/${name}", name: "${name}", mime: "", bytes: 0, origin: "", opener: null }, ${asPage})`); await t.clock.advance(5); return t.doc.querySelectorAll(".fv-back").at(-1) as MElement; };
-      const CSP = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:">`;
+      const HTML = '<p onclick="BAD()">본문</p><iframe src="https://out.test/"></iframe>';
+      const t = await boot({ place: { sameComputer: true, platform: "darwin" }, view: () => ({ status: 200, body: { content: HTML } }) });
       const bad: unknown[] = [];
-      for (const name of ["r.html", "R.HTM"]) {
-        const page = await show1(name, true);
-        const frame = page.querySelector("iframe") as MElement;
-        const src = frame?.getAttribute("srcdoc") ?? "";
-        if (frame?.getAttribute("sandbox") !== "" || frame.getAttribute("src") !== null || !src.startsWith(CSP)) bad.push([name, "틀", frame?.getAttribute("sandbox"), src.slice(0, 200)]);
-        if (/out\.test|b\.html|<(template|link|iframe|frame|embed|object|base|set)|refresh/.test(src.slice(CSP.length))) bad.push([name, "남은 것", src]);
-        for (const keep of ["본문", "p{color:red}", 'href="about:srcdoc#x"', 'name="viewport"']) if (!src.includes(keep)) bad.push([name, "잃은 것", keep]);
-        const note = page.querySelector(".fv-note") as MElement; const raw = page.querySelector(".fv-raw") as MElement;
-        if (note.hidden === true || note.textContent !== t.i18n("fv.webPage") || raw.hidden === true || raw.textContent !== t.i18n("fv.showRaw")) bad.push([name, "안내", note.textContent, raw.textContent]);
-        raw.click(); const source = page.querySelector(".fv-code")?.textContent ?? ""; const gone = page.querySelectorAll("iframe").length;
-        raw.click(); if (!source.includes("BAD()") || gone !== 0 || page.querySelectorAll("iframe").length !== 1) bad.push([name, "원문 전환", source.slice(0, 100), gone]);
-        page.remove();
+      for (const name of ["a.html", "a.svg", "a.xml", "a.js", "a.txt"]) for (const asPage of [false, true]) {
+        t.dash.run(`void openFileView(null, { path: "/a/${name}", name: "${name}", mime: "", bytes: 0, origin: "", opener: null }, ${asPage})`); await t.clock.advance(5);
+        const p = t.doc.querySelectorAll(".fv-back").at(-1) as MElement;
+        const got = [p.querySelector(".fv-code")?.textContent, p.querySelectorAll("iframe").length, (p.querySelector(".fv-raw") as MElement).hidden, (p.querySelector(".fv-note") as MElement).hidden, p.querySelectorAll(".fv-app").length];
+        if (JSON.stringify(got) !== JSON.stringify([HTML, 0, true, true, 0])) bad.push([name, asPage, got]);
+        t.closeView(); p.remove();
       }
-      add("★★새 탭의 HTML — 스크립트 권한이 없는 틀(`sandbox` 빈 값)에 CSP 를 맨 앞에 붙여 담는다 · 연결부터 하는 태그와 밖으로 가는 링크는 떼고 모양·문서 안 이동은 남긴다 · 못 하는 것을 안내하고 원문으로 오간다", bad.length === 0, bad);
-      // 떼고 다시 적은 글을 브라우저가 새로 해석하면 숨은 태그가 살아난다(진짜 해석은 브라우저 시험 — 여기선 적을 때 살아나는 글자로 흉내 낸다).
-      const Real = t.dash.ctx.DOMParser as new () => { parseFromString: (h: string) => R };
-      const reveal = async (again: boolean): Promise<R> => {
-        t.dash.ctx.DOMParser = class { parseFromString(h: string): R { const d = new Real().parseFromString(h); return { head: d.head, querySelectorAll: d.querySelectorAll, documentElement: { get outerHTML() { return (d.documentElement.outerHTML as string).replace("숨은것", (again ? "숨은것" : "") + '<iframe src="https://out.test/"></iframe>'); } } }; } };
-        view = { status: 200, body: { content: "<p>본문 숨은것</p>" + '<a href="#x">안</a>' } };
-        const p = await show1("r.html", true); const f = p.querySelector("iframe") as MElement | null;
-        const r = { frame: f !== null, leak: (f?.getAttribute("srcdoc") ?? "").includes("out.test"), body: (f?.getAttribute("srcdoc") ?? "").includes("본문"), note: p.querySelector(".fv-note")?.textContent }; p.remove(); return r;
-      };
-      const once = await reveal(false); const forever = await reveal(true);
-      t.dash.ctx.DOMParser = Real; view = { status: 200, body: { content: HTML } };
-      add("★★틀에 넘기는 글은 다시 해석해도 뗄 것이 없는 글이다 — 다시 적을 때 살아난 태그도 뗀다 · 끝내 남으면 틀을 만들지 않고 못 보여 준다고 말한다",
-        once.frame && once.body && !once.leak && !forever.frame && String(forever.note).includes(t.i18n("fv.failed")), { once, forever });
-      const win = await show1("r.html", false);
-      const inWindow = [win.querySelectorAll("iframe").length, win.querySelector(".fv-code")?.textContent.includes("BAD()"), (win.querySelector(".fv-note") as MElement).hidden]; t.closeView();
-      add("★HTML 을 누르면 링크·첨부 모두 새 탭 화면으로 간다 · 창의 «미리 보기» 는 원문 그대로다",
-        JSON.stringify(opened) === JSON.stringify(["/file.html?path=%2Fa%2Fr.html", "/file.html?rel=x%2Fab.htm&name=" + encodeURIComponent("첨부.HTM")]) && JSON.stringify(inWindow) === JSON.stringify([0, true, true]), { opened, inWindow });
-      const others: unknown[] = [];
-      for (const name of ["a.svg", "a.xml", "a.js", "a.txt"]) { const p = await show1(name, true); if (p.querySelectorAll("iframe").length !== 0 || !p.querySelector(".fv-code")?.textContent.includes("BAD()")) others.push(name); p.remove(); }
-      view = { status: 413, body: { error: "큼이유" } };
-      const big = await show1("r.html", true);
-      add("★SVG·XML·JS 는 새 탭에서도 글자다 · 2MB 를 넘는 HTML 은 이유와 다운로드가 나온다", others.length === 0 && big.querySelectorAll("iframe").length === 0 && (big.querySelector(".fv-note")?.textContent ?? "").includes("큼이유") && big.querySelectorAll(".fv-action").some((b) => b.textContent.includes(t.i18n("file.menu.download"))), { others, note: big.querySelector(".fv-note")?.textContent });
+      add("★★HTML·SVG·XML·JS 의 «미리 보기»와 글 화면은 글자 그대로다 — 웹페이지로 그리는 틀도 단추도 없다", bad.length === 0, bad);
+    }
+    // 보내는 중인 첨부 — 카드가 여는 `blob:` 은 대시보드와 같은 출처라, 문서로 실행되는 형식이면 스크립트가 대시보드에 닿는다(2026-12-30 실측).
+    {
+      const t = await boot();
+      const bad: unknown[] = [];
+      for (const [name, mimeType, opens] of [["r.html", "text/html", false], ["r.txt", "Text/HTML;charset=utf-8", false], ["g.svg", "image/svg+xml", false], ["f.xhtml", "application/xhtml+xml", false], ["x.xml", "text/xml", false], ["a.pdf", "application/pdf", true], ["a.png", "image/png", true], ["a.txt", "text/plain", true], ["a.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", true], ["r2.html", "application/octet-stream", true]] as Array<[string, string, boolean]>) {
+        const n = t.tabs().length; t.$("toast").textContent = "";
+        const el = t.say("", [{ filename: name, mimeType, previewUrl: "blob:" + name }], false); const chip = el.querySelector(".att-chip") as MElement;
+        chip.click(); await t.clock.advance(1);
+        const before = [t.tabs().slice(n), t.toast()];
+        t.dash.ctx["__el"] = el; t.dash.ctx["__m"] = [{ rel: "x/" + name, name, mime: mimeType, bytes: 3 }]; t.dash.run("retargetAttachmentCard(__el, __m)");
+        t.$("toast").textContent = ""; chip.click(); await t.clock.advance(5);
+        const after = [t.tabs().slice(n + (opens ? 1 : 0)).filter((u) => u.includes("x%2F" + name)).length + t.saved.filter((u) => u.includes("x/" + name)).length, t.tabs().slice(n + (opens ? 1 : 0)).some((u) => u.startsWith("blob:")), t.toast() === t.i18n("file.open.sending")];
+        if (JSON.stringify([before, after]) !== JSON.stringify([opens ? [["blob:" + name], ""] : [[], t.i18n("file.open.sending")], [1, false, false]])) bad.push([name, before, after]);
+      }
+      add("★★보내는 중인 첨부가 HTML·SVG·XML 이면(이름이 아니라 형식으로) 대시보드 출처의 `blob:` 으로 열지 않고 이유를 말한다 · 서버 주소가 정해지면 같은 카드가 한 번에 열린다 · 다른 형식은 종전대로", bad.length === 0, bad);
     }
 
-    // ── ⑫ 웹페이지로 보던 HTML 을 기본 앱으로 (2026-12-27 설계 html-open §0) ───
-    for (const sameComputer of [true, false]) {
-      let launch: Reply = { status: 200, body: { ok: true } };
-      let view: Reply = { status: 200, body: { content: "<p>본문</p>" } };
-      const t = await boot({ place: { sameComputer, platform: "darwin" }, view: () => view, launch: () => launch });
-      const show1 = async (at: R, asPage = true): Promise<MElement> => { t.dash.ctx["__at"] = { mime: "", bytes: 0, origin: "", opener: null, ...at }; t.dash.run(`void openFileView(null, __at, ${asPage})`); await t.clock.advance(5); return t.doc.querySelectorAll(".fv-back").at(-1) as MElement; };
-      const app = (p: MElement): MElement | null => p.querySelector(".fv-app");
-      const sent = (): R[] => t.requests.filter((r) => r.url.startsWith("/api/file-launch")).map((r) => r.body);
-      const heads = (p: MElement): string[] => { (p.querySelector(".fv-more") as MElement).click(); const m = (t.menu() ?? []).slice(1); t.closeMenu(); return m; };
-      const html = { path: "/a/r.html", name: "r.html" };
-      const page = await show1(html);
-      const note = page.querySelector(".fv-note")?.textContent ?? "";
-      const quiet = sent().length;
-      const menu = heads(page).filter((l) => !/슬라이드|모든 파일|나쁜/.test(l));
-      const wantMenu = [...(sameComputer ? ["revealFinder"] : []), "download", "copyContents", "copyPath"].map((k) => t.i18n("file.menu." + k));
-      const none: unknown[] = [];
-      for (const [what, at, asPage] of [["첨부 사본", { rel: "x/ab.html", name: "첨부.html" }, true], ["미리 보기 창", html, false], ["마크다운", { path: "/a/r.md", name: "r.md" }, true], ["글", { path: "/a/r.txt", name: "r.txt" }, true]] as Array<[string, R, boolean]>) {
-        const p = await show1(at, asPage); if (app(p) !== null || (p.querySelector(".fv-note")?.textContent ?? "").includes(t.i18n("fv.inApp"))) none.push(what); p.remove();
+    // ── ⑯ 2MB 를 넘는 글을 나눠 본다 (2026-12-29 설계 large-file-view) ──────────
+    {
+      const MB = 1024 * 1024;
+      const texts: Record<number, string> = { 0: "# 하나 [링크](/docs/next.md)\n둘\n긴", [2 * MB]: "줄의 계속\n넷\n", [4 * MB]: "[끝](/docs/next.md)" };
+      const partOf = (at: number, version = "v1"): Reply => ({ status: 200, body: { content: texts[at], size: 5 * MB, version, ...(at < 4 * MB ? { next: at + 2 * MB } : {}) } });
+      const atOf = (r: Req): number => Number(new URL("http://x" + r.url).searchParams.get("offset"));
+      let answer: (r: Req) => Reply = (r) => partOf(atOf(r));
+      const t = await boot({ place: { sameComputer: true, platform: "darwin" }, view: (r) => answer(r) });
+      let reloads = 0;
+      t.dash.ctx.location = { reload: () => { reloads += 1; } };
+      t.dash.run('window.hljs = { highlight: () => ({ value: "색" }) }');
+      const back = (): MElement => t.doc.querySelectorAll(".fv-back").at(-1) as MElement;
+      const button = (key: string): MElement => back().querySelectorAll(".fv-parts button").find((b) => b.textContent === t.i18n(key)) as MElement;
+      const press = async (key: string): Promise<void> => { button(key).click(); await t.clock.advance(5); };
+      const box = (): MElement => back().querySelector(".fv-file") as MElement;
+      const see = (): R => ({ nums: back().querySelector(".fv-gutter")?.textContent, text: back().querySelector(".fv-code")?.textContent, where: back().querySelector(".fv-parts span")?.textContent, prev: button("fv.prev").disabled, next: button("fv.next").disabled, again: !button("fv.again").hidden, note: back().querySelector(".fv-note")?.textContent });
+      const where = (from: string, to: string): string => t.i18n("fv.part", { total: "5.0MB", from, to });
+      const S = t.i18n("fv.split");
+      const P1 = { nums: "1\n2\n3", text: texts[0], where: where("0B", "2.0MB"), prev: true, next: false, again: false, note: S };
+      const P2 = { nums: "3\n4", text: "줄의 계속\n넷", where: where("2.0MB", "4.0MB"), prev: false, next: false, again: false, note: S };
+      const P3 = { nums: "5", text: texts[4 * MB], where: where("4.0MB", "5.0MB"), prev: false, next: true, again: false, note: S };
+      const eq = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+      const show1 = async (at: R, asPage: boolean): Promise<void> => { t.dash.ctx["__at"] = { mime: "", bytes: 0, origin: "", opener: null, ...at }; t.dash.run(`void openFileView(null, __at, ${asPage})`); await t.clock.advance(5); };
+      const clear = (): void => { t.closeView(); t.doc.querySelectorAll(".fv-back").forEach((e) => e.remove()); };
+
+      const bad: unknown[] = [];
+      for (const [name, asPage] of [["r.txt", false], ["r.ts", false], ["LICENSE", true]] as const) {
+        const n = t.requests.length;
+        await show1({ path: "/a/" + name, name }, asPage);
+        const seen = [see()]; await press("fv.next"); seen.push(see()); await press("fv.next"); seen.push(see());
+        await press("fv.prev"); seen.push(see()); await press("fv.prev"); seen.push(see()); await press("fv.next"); seen.push(see());
+        const extra = { md: back().querySelectorAll(".fv-md").length, links: back().querySelectorAll("a[data-file-path]").length, raw: (back().querySelector(".fv-raw") as MElement).hidden, gutters: back().querySelectorAll(".fv-gutter").length, bars: back().querySelectorAll(".fv-parts").length };
+        const asked = t.requests.slice(n).map((r) => atOf(r) / MB);
+        if (!eq(seen, [P1, P2, P3, P2, P1, P2]) || !eq(extra, { md: 0, links: 0, raw: true, gutters: 1, bars: 1 }) || !eq(asked, [0, 2, 4, 2, 0, 2])) bad.push([name, asPage, seen, extra, asked]);
+        clear();
       }
-      view = { status: 413, body: { error: "큼이유" } };
-      const big = await show1(html); if (app(big) !== null) none.push("못 보여 준 HTML"); big.remove();
-      if (!sameComputer) {
-        add("★★다른 기기에서 본 HTML 에는 «기본 앱으로 열기» 도 그 안내도 없다 — 정적 표시와 ⋯ 메뉴는 그대로", app(page) === null && note === t.i18n("fv.webPage") && quiet === 0 && none.length === 0 && JSON.stringify(menu) === JSON.stringify(wantMenu) && page.querySelectorAll("iframe").length === 1, { note, quiet, none, menu });
-        continue;
-      }
-      const btn = app(page) as MElement;
-      add("★★같은 컴퓨터에서 원본 HTML 을 웹페이지로 보면 «기본 앱으로 열기» 가 하나 있고 스크립트·외부 연결을 안내한다 · **보기만 해서는 앱을 열지 않는다** · ⋯ 메뉴는 그대로(같은 동작을 두 번 내지 않는다) · 첨부 사본·창·다른 형식·못 보여 준 HTML 에는 없다",
-        page.querySelectorAll(".fv-app").length === 1 && btn.textContent === t.i18n("stream.path.openApp") && note === t.i18n("fv.webPage") + " · " + t.i18n("fv.inApp") && quiet === 0 && sent().length === 0 && none.length === 0 && JSON.stringify(menu) === JSON.stringify(wantMenu), { n: page.querySelectorAll(".fv-app").length, note, quiet, none, menu });
+      add("★★2MB 를 넘는 글(마크다운은 `markdown-preview` 가 본다)은 창과 새 탭 모두 한 부분씩 원문으로 보인다 — 어디쯤인지 · 줄 번호가 이어지고 부분에 걸친 긴 줄은 같은 번호 · 옮기면 바꿔 그린다 · 짧은 첫·마지막 부분에도 색·서식·링크가 없다", bad.length === 0, bad);
+
+      // 실패·잠금·늦은 응답
+      await show1({ path: "/a/r.txt", name: "r.txt" }, false);
       const hold = deferred<{ status: number; body?: unknown }>();
-      launch = hold.promise;
-      btn.click(); await t.clock.advance(5); const busy = btn.disabled; const during = sent();
-      hold.resolve({ status: 200, body: { ok: true } }); await t.clock.advance(5);
-      const ok = { busy, during, after: btn.disabled, toast: t.toast(), menu: t.menu(), frame: page.querySelectorAll("iframe").length, saved: t.saved.length };
-      add("★★한 번 누르면 확인창 없이 **그 파일 하나를 한 번** 열어 달라고 한다 · 여는 동안에는 다시 눌리지 않는다 · 끝나면 열었다고 말하고 화면은 그대로다",
-        JSON.stringify(ok) === JSON.stringify({ busy: true, during: [{ path: "/a/r.html", reveal: false }], after: false, toast: t.i18n("file.open.launched", { name: "r.html" }), menu: null, frame: 1, saved: 0 }) && sent().length === 1, ok);
-      const said: unknown[] = [];
-      for (const [reply, why] of [[{ status: 403, body: { error: "자리이유" } }, "자리이유"], [{ status: 502, body: { error: "앱없음" } }, "앱없음"], ["throw", t.i18n("stream.open.reqFailed")]] as Array<[Reply, string]>) {
-        launch = reply; btn.click(); await t.clock.advance(5);
-        const got = [t.toast(), btn.disabled, page.querySelectorAll("iframe").length, t.saved.length];
-        if (JSON.stringify(got) !== JSON.stringify([t.i18n("file.open.tryDownload", { reason: why }), false, 1, 0])) said.push([why, got]);
+      answer = () => hold.promise;
+      await press("fv.next"); const locked = [button("fv.prev").disabled, button("fv.next").disabled, back().querySelector(".fv-code")?.textContent];
+      box().scrollTop = 55; hold.resolve({ status: 415, body: { error: "글아님이유" } }); await t.clock.advance(5);
+      const kept = [see(), t.toast(), box().scrollTop];
+      answer = () => "throw"; await press("fv.next"); const down = [see(), t.toast(), box().scrollTop];
+      const late = deferred<{ status: number; body?: unknown }>();
+      answer = () => late.promise; await press("fv.next"); t.$("toast").textContent = ""; t.closeView();
+      answer = () => ({ status: 200, body: { content: "다른 글" } }); await t.preview(t.say("[다른](/a/other.txt)").querySelector("a") as MElement);
+      late.resolve({ status: 415, body: { error: "늦은이유" } }); await t.clock.advance(5);
+      const after = [back().querySelector(".fv-code")?.textContent, back().querySelectorAll(".fv-parts").length, t.toast()]; clear();
+      add("★★읽는 동안 단추가 잠기고, 다음 부분을 못 읽으면 이유를 말하고 보던 부분과 자리를 그대로 둔다 · 닫은 뒤 온 부분은 버린다",
+        eq(locked, [true, true, texts[0]]) && eq(kept, [P1, "글아님이유", 55]) && eq(down, [P1, t.i18n("fv.failed"), 55]) && eq(after, ["다른 글", 0, ""]), { locked, kept, down, after });
+
+      // 연 뒤에 바뀐 파일
+      const changed = S + " · " + t.i18n("fv.changed");
+      const got: unknown[] = [];
+      for (const asPage of [false, true]) {
+        answer = (r) => partOf(atOf(r));
+        await show1({ path: "/a/log.txt", name: "log.txt" }, asPage);
+        box().scrollTop = 55; answer = () => ({ status: 409, body: { error: "바뀜이유" } }); await press("fv.next"); const shrunk = box().scrollTop === 55 && eq(see(), { ...P1, again: true, note: changed }) && t.toast() === "바뀜이유";
+        clear(); answer = (r) => partOf(atOf(r)); await show1({ path: "/a/log.txt", name: "log.txt" }, asPage);
+        answer = (r) => partOf(atOf(r), "v2"); await press("fv.next"); const moved = eq(see(), { ...P2, again: true, note: changed });
+        answer = () => ({ status: 200, body: { content: "작아진 글", size: 13, version: "v3" } });
+        await press("fv.again");
+        const page = [t.doc.querySelectorAll(".fv-back").length, back().querySelector(".fv-code")?.textContent, back().querySelectorAll(".fv-parts").length];
+        (back().querySelector(".fv-more") as MElement).click(); const copy = t.menu()?.includes(t.i18n("file.menu.copyContents")); t.closeMenu();
+        got.push([moved, shrunk, reloads, ...(asPage ? [] : [page, copy])]); clear();
       }
-      launch = { status: 403, body: { error: "자리이유" } };
-      page.remove(); const link = t.say("[글](/a/r.html)").querySelector("a") as MElement;
-      t.rightClick(link); t.item(t.i18n("file.menu.open")).click(); await t.clock.advance(5);
-      add("★★못 열면 이유와 다음 길(⋯ 의 다운로드)을 말하고 페이지는 그대로 — 다시 누를 수 있고 저절로 받지 않는다 · 대화 링크 메뉴의 «열기» 는 종전대로 이유만",
-        said.length === 0 && t.toast() === "자리이유", { said, toast: t.toast() });
+      add("★★연 뒤에 파일이 바뀌거나 줄면 보던 것은 그대로 두고 알린다(저절로 처음으로 보내지 않는다) · «처음부터 다시 보기» 는 창이면 같은 파일을 다시 열고 새 탭이면 새로고침한다 · 작아졌으면 보통 화면과 «내용 복사» 로 돌아온다",
+        eq(got, [[true, true, 0, [1, "작아진 글", 0], true], [true, true, 1]]), got);
+
+      // ⋯ 메뉴 · 막힌 새 탭 · 첨부 사본
+      answer = (r) => partOf(atOf(r));
+      const BIG = { ...MD, rel: "x/big.txt", name: "big.txt", mime: "text/plain", bytes: 5 * MB };
+      const chip = t.say("", [BIG]).querySelector(".att-chip") as MElement;
+      const n = t.requests.length;
+      t.dash.run("window.open = () => null"); chip.click(); await t.clock.advance(5);
+      const blocked = [t.doc.querySelectorAll(".fv-back").length, t.requests.slice(n).map((r) => r.url), see().text, see().note];
+      const dots = (): string[] => { (back().querySelector(".fv-more") as MElement).click(); const m = t.menu() ?? []; t.closeMenu(); return m; };
+      const copyable = [dots().includes(t.i18n("file.menu.copyContents"))]; await press("fv.next"); await press("fv.next"); copyable.push(dots().includes(t.i18n("file.menu.copyContents"))); clear();
+      await show1({ path: "/a/r.md", name: "r.md" }, true); copyable.push(dots().includes(t.i18n("file.menu.copyContents"))); clear();
+      add("★새 탭이 막히면 큰 첨부도 창 하나와 읽기 하나로 이어지고 사본이라고 말한다 · 나눠 보는 화면의 ⋯ 에는 끝까지 «내용 복사» 가 없다(크기를 모르고 연 링크도)",
+        eq(blocked, [1, ["/api/file-view?rel=x%2Fbig.txt&offset=0"], texts[0], t.i18n("fv.sentCopy") + " · " + S]) && eq(copyable, [false, false, false]), { blocked, copyable });
+
+      // 큰 HTML — 미리 보기는 다른 글처럼 나눈 원문
+      answer = (r) => partOf(atOf(r));
+      await show1({ path: "/a/r.html", name: "r.html" }, false);
+      add("★큰 HTML 의 «미리 보기» 도 다른 글처럼 나눈 원문이다", eq(see(), P1) && t.urls("/api/file-download").length === 0 && t.doc.querySelectorAll("iframe").length === 0, see()); clear();
     }
 
     {
@@ -948,16 +1175,18 @@ export const check: RegressionCheck = {
       answer.resolve(jsonResponse({ content: "# 큰 제목" })); await clock.advance(5);
       const title = page.run("document.title") as string;
       add("★★`file.html` 을 그대로 실으면 — 주소의 파일을 읽어 서식으로 그리고 제목은 이름 · 서버가 적은 «같은 컴퓨터» 가 메뉴에 닿는다 · 읽는 중에 위에 창을 열어도 그린다",
-        html.includes('<script src="/marked.min.js"></script>') && asked[0] === "/api/file-view?path=" + encodeURIComponent("/a/새 글 (1).md") && title === "새 글 (1).md" && page.document.querySelector(".fv-md h1")?.textContent === "큰 제목" && labels.includes(i18nForContext("file.menu.revealFinder")) && !labels.includes(i18nForContext("file.menu.open")),
+        html.includes('<script src="/marked.min.js"></script>') && asked[0] === "/api/file-view?path=" + encodeURIComponent("/a/새 글 (1).md") + "&offset=0" && title === "새 글 (1).md" && page.document.querySelector(".fv-md h1")?.textContent === "큰 제목" && labels.includes(i18nForContext("file.menu.revealFinder")) && !labels.includes(i18nForContext("file.menu.open")),
         { asked, title, labels, errors: clock.errors });
       const at = async (search: string): Promise<unknown[]> => {
         page.document.querySelectorAll(".fv-back").forEach((e: MElement) => e.remove()); location.search = search;
         page.run([...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)?.[1] ?? ""); await clock.advance(5);
-        return [page.run("document.title"), page.document.querySelectorAll("iframe").length, page.document.querySelectorAll(".fv-app").length];
+        return [page.run("document.title"), page.document.querySelectorAll("iframe").length, page.document.querySelectorAll(".fv-md").length];
       };
-      const named = [await at("?path=%2Fa%2Fr.txt&name=r.html"), await at("?path=%2Fa%2Fr.html"), await at("?rel=x%2Fab.html&name=" + encodeURIComponent("첨부.html"))];
-      add("★★원본의 이름은 경로에서만 정한다 — 주소에 `name=r.html` 을 붙여도 글 파일이 웹페이지로 보이거나 «기본 앱으로 열기» 가 생기지 않는다 · 첨부 사본은 보낸 이름으로 보인다",
-        JSON.stringify(named) === JSON.stringify([["r.txt", 0, 0], ["r.html", 1, 1], ["첨부.html", 1, 0]]), named);
+      const named = [await at("?path=%2Fa%2Fr.txt&name=r.md"), await at("?path=%2Fa%2Fr.html"), await at("?path=%2Fa%2Fr.md"), await at("?rel=x%2Fab.md&name=" + encodeURIComponent("첨부.md"))];
+      add("★★원본의 이름은 경로에서만 정한다 — 주소에 `name=r.md` 를 붙여도 글 파일이 서식으로 바뀌지 않는다 · 첨부 사본은 보낸 이름으로 보인다 · HTML 주소로 바로 와도 원문이다(웹페이지 틀 없음)",
+        JSON.stringify(named) === JSON.stringify([["r.txt", 0, 0], ["r.html", 0, 0], ["r.md", 0, 1], ["첨부.md", 0, 1]]), named);
+      const csp = (f: string): string => /<meta http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(readFileSync(path.join(DASH_JS, "..", f), "utf8"))?.[1] ?? f;
+      add("파일을 보는 새 탭의 CSP 는 대시보드와 같다(HTML 을 담던 때의 예외가 남지 않는다)", csp("file.html") === csp("index.html"), [csp("file.html"), csp("index.html")]);
     }
     return out;
   },

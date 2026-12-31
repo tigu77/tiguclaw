@@ -4,7 +4,10 @@ type Pending = { id: string; model?: string; input?: unknown; read?: unknown; wr
 const count = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 
 /** Claude 스트림의 시작값과 누적 델타를 조립한다. 완료되지 않은 요청은 확정 기록으로 만들지 않는다. */
-export const createClaudeRequestUsage = () => {
+export const createClaudeRequestUsage = (
+  /** 요청 하나가 끝났다 — 다 보고했으면 그 값, 아니면 모델만(빠진 값을 앞 요청 것으로 메우지 않는다). */
+  onRequestEnd?: (r: { model?: string; inputTokens?: number }) => void,
+) => {
   let pending: Pending | undefined;
   const seen = new Set<string>();
   const entries: RequestUsageEntry[] = [];
@@ -32,9 +35,11 @@ export const createClaudeRequestUsage = () => {
     } else if (e.type === "message_stop" && pending) {
       const p = pending;
       pending = undefined;
-      if (!count(p.input) || !count(p.read) || !count(p.write) || !count(p.output)) return;
+      const m = p.model !== undefined ? { model: p.model } : {};
+      if (!count(p.input) || !count(p.read) || !count(p.write) || !count(p.output)) return onRequestEnd?.(m);
       const inputTokens = p.input + p.read + p.write;
-      if (!count(inputTokens)) return;
+      if (!count(inputTokens)) return onRequestEnd?.(m);
+      onRequestEnd?.({ ...m, inputTokens });
       seen.add(p.id);
       entries.push({ inputTokens, outputTokens: p.output, cachedTokens: p.read,
         cacheCreationTokens: p.write, ...(p.model !== undefined ? { model: p.model } : {}) });

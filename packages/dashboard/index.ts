@@ -126,6 +126,7 @@ try {
 
 import { describeFetchFailure, bridgeFailureLog } from "./bridge-error.js";
 import { isSameComputer } from "./same-computer.js";
+import { fromLocalBrowser } from "./local-browser.js";
 
 const BRIDGE_PORT = parseInt(process.env.HTTP_BRIDGE_PORT?.trim() || "17011", 10);
 // ★**브리지와 같은 기본값이어야 한다** (2026-09-18, 회사돌쇠 조사). 종전엔 여기만
@@ -155,7 +156,7 @@ if (BRIDGE_TOKEN === undefined || BRIDGE_TOKEN.trim().length === 0) {
 
 const TOKEN: string = BRIDGE_TOKEN.trim();
 
-/** 이 요청을 보낸 기기가 티구클로가 도는 컴퓨터인가 — 화면(메뉴·누르기)·`/api/file-launch` 의 거절·플러그인 로그인이 **이 함수 하나**를 쓴다. 브리지가 다른 컴퓨터면 아니다. */
+/** 이 요청을 보낸 기기가 티구클로가 도는 컴퓨터인가 — 화면(메뉴·누르기)·`/api/file-launch` 의 거절·`/api/file-browser`·플러그인 로그인이 **이 함수 하나**를 쓴다. 브리지가 다른 컴퓨터면 아니다. */
 const fromSameComputer = (req: http.IncomingMessage): boolean =>
   isLoopbackHostname(BRIDGE_HOST) &&
   isSameComputer({
@@ -236,6 +237,7 @@ const RAW_SAFETY_HEADERS = [
   "x-content-type-options",
   "content-security-policy",
   "content-disposition",
+  "referrer-policy", // `/file-open` 의 HTML — 외부 요청에 대시보드 주소를 싣지 않는다
   // 영상·음악의 구간 요청(`/file-open`) — 브리지가 답했을 때만 있다.
   "accept-ranges",
   "content-range",
@@ -1454,7 +1456,8 @@ const server = http.createServer((req, res) => {
       return;
     }
     // 새 탭에서 바로 보는 PDF·이미지·영상·음악(2026-12-24) — 형식과 차단 헤더는 브리지가 정한다. 영상·음악은 구간 요청을 넘긴다.
-    if (pathname === "/api/file-open" && method === "GET") {
+    //  `/api/file-open/<이름>` 의 이름은 브라우저 탭 제목용이라 버린다(2026-12-31) — 무엇을 여는지는 쿼리만 정한다.
+    if ((pathname === "/api/file-open" || pathname.startsWith("/api/file-open/")) && method === "GET") {
       const range = req.headers.range;
       await proxyRaw(res, `/file-open${url.search}`, range === undefined ? {} : { Range: range });
       return;
@@ -1469,6 +1472,17 @@ const server = http.createServer((req, res) => {
         return;
       }
       await proxyJson(res, "/file-launch", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+      return;
+    }
+    // HTML 원본을 이 컴퓨터의 기본 웹 브라우저로(2026-12-30) — **이 컴퓨터의 브라우저에서 누른 것이 확실할 때만** 브리지에 넘긴다. 아니면 화면이 새 탭으로 연다.
+    if (pathname === "/api/file-browser" && method === "POST") {
+      const body = await readBody(req);
+      if (!fromSameComputer(req) || !(await fromLocalBrowser(req))) {
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ result: "no" }));
+        return;
+      }
+      await proxyJson(res, "/file-browser", { method: "POST", headers: { "Content-Type": "application/json" }, body });
       return;
     }
     // 파일 메뉴의 «다운로드»(2026-12-23) — 첨부와 같은 바이트 파이프(차단 헤더도 같이 옮긴다).

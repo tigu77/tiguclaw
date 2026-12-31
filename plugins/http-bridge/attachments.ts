@@ -83,7 +83,7 @@ export const CONTENT_TYPE_BY_EXT: Record<string, string> = {
 };
 /**
  * **브라우저 새 탭에서 바로 보여 주는 형식**(2026-12-24, `/file-open`) — 확장자 → content-type. 여기 없으면 바로 보여 주지 않는다.
- * ★스크립트가 돌 수 있는 것(html·svg·xml)은 넣지 않는다 — 대시보드와 같은 오리진에서 열린다(위 svg 주석). 글은 `/file.html` 이 그린다(HTML 은 스크립트를 켜지 않은 틀).
+ * ★스크립트가 돌 수 있는 것(html·svg·xml)은 넣지 않는다 — 대시보드와 같은 오리진에서 열린다(위 svg 주석). 글은 `/file.html` 이 그리고, HTML 만 따로 출처를 떼어 낸 머리말로 보낸다(`routes-files.ts handleFileOpen`).
  *  화면의 같은 목록은 `packages/dashboard/js/file-kinds.js FILE_MEDIA_EXTS` — 회귀 `file-actions-server` 가 둘이 같은지 본다.
  */
 export const TAB_TYPE_BY_EXT: Record<string, string> = {

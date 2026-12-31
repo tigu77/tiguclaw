@@ -37,6 +37,7 @@ const longTalk = (unit: string, turns = 12): [string, string][] =>
   Array.from({ length: turns }, (_, i) => [i === 0 ? `기억해: ${FACT}. ${unit.repeat(1_000)}` : `질문${i} ${unit.repeat(1_000)}`, `대답${i} ${unit.repeat(1_200)}`] as [string, string]);
 const filler = "가나다라 "; // 5자
 
+const { droppedTurnsNote } = await import("../../core/llm-runtime/adapters/openai-codex-oauth-history.js");
 // ── 10. 요약 ──────────────────────────────────────────────────────────────────
 {
   const tk = seed(longTalk(filler, 15));
@@ -49,10 +50,10 @@ const filler = "가나다라 "; // 5자
   await settleThreadCompaction(tk);
   const trimmedOnce = events.filter((e) => e.type === "llm.history_trimmed").length;
   const told = events.find((e) => e.type === "llm.history_trimmed")?.payload;
-  check("10 빠진 수를 모델과 사용자에게 똑같이 말하고, 기다리는 사람의 주소를 싣는다", Number(told?.droppedTurns) > 0 && p0.includes(`앞선 대화 ${told?.droppedTurns}개가`) && told?.waiterChannel === "telegram" && told?.waiterAddress === "77", told);
+  check("10 빠진 수를 모델과 사용자에게 똑같이 말하고, 기다리는 사람의 주소를 싣는다", Number(told?.clippedTurns) > 0 && p0.includes(droppedTurnsNote(Number(told?.droppedTurns), Number(told?.clippedTurns))) && told?.waiterChannel === "telegram" && told?.waiterAddress === "77", told);
   const r2 = await run({ text: "열쇠가 어디 있다고 했지?", threadKey: tk, reasoning: "high" }, { chain: solo });
   const p = m.mains[1]?.text ?? "";
-  check("10 넘치는 첫 요청은 요약을 기다리지 않고 최근 대화로 답하며, 빠진 것을 모델과 사용자에게 알린다", r.out?.text === "답" && !p0.includes("## 이전 대화 요약") && p0.includes("대답14 ") && p0.includes("이번 입력에서 빠졌습니다") && p0.includes("search_conversations") && utf8Bytes(p0) <= LIMIT && trimmedOnce === 1, { sumsFirst, trimmedOnce, bytes: utf8Bytes(p0) });
+  check("10 넘치는 첫 요청은 요약을 기다리지 않고 최근 대화로 답하며, 빠진 것을 모델과 사용자에게 알린다", r.out?.text === "답" && !p0.includes("## 이전 대화 요약") && p0.includes("대답14 ") && p0.includes("이번 입력에서 가운데가 생략됐습니다") && p0.includes(FACT) && p0.includes("search_conversations") && utf8Bytes(p0) <= LIMIT && trimmedOnce === 1, { sumsFirst, trimmedOnce, bytes: utf8Bytes(p0) });
   check("10 앞부분의 사실이 답한 뒤 요약에 남고 다음 요청에 실린다", r2.out?.text === "답" && p.includes(FACT) && p.includes("## 이전 대화 요약") && utf8Bytes(p) <= LIMIT && p.endsWith("열쇠가 어디 있다고 했지?"), { e: r2.error?.message, bytes: utf8Bytes(p), sums: m.sums.length });
   check("10 요약은 `tools` 없이 같은 모델·추론 강도로 간다", m.sums.length > 0 && m.sums.every((o) => o.tools === undefined && o.model === "m1" && o.reasoning === "high") && m.opens.some((o) => o.tools !== undefined && o.reasoning === "high"), m.sums.map((o) => [o.model, o.reasoning, o.tools === undefined]));
   const asks = await Promise.all(m.sums.slice(0, 1).map((o) => o.io.approve({ kind: "read", name: "Read", input: {} })));
@@ -89,7 +90,7 @@ const filler = "가나다라 "; // 5자
     const trimmed = events.find((e) => e.type === "llm.history_trimmed");
     const p = m.mains[0]?.text ?? "";
     check(`10 요약 ${name}: 워터마크 그대로 · 턴 성공 · 안내 · 예산 유지 · 실패로 셈`,
-      r.out?.text === "답" && getThreadSummary(tk) === undefined && Number(trimmed?.payload.droppedTurns) > 0 && p.includes("길이 때문에 이번 입력에서 빠졌습니다") && utf8Bytes(p) <= LIMIT && !logs.some((l) => l.includes("다음 시도 예산")) && events.some((e) => e.type === "llm.compact_failed"),
+      r.out?.text === "답" && getThreadSummary(tk) === undefined && Number(trimmed?.payload.clippedTurns) > 0 && p.includes("길이 때문에 이번 입력에서") && p.includes(FACT) && utf8Bytes(p) <= LIMIT && !logs.some((l) => l.includes("다음 시도 예산")) && events.some((e) => e.type === "llm.compact_failed"),
       { e: r.error?.message, wm: getThreadSummary(tk)?.compactedThrough, trimmed: trimmed?.payload, bytes: utf8Bytes(p), log: logs.filter((l) => l.includes("6b")).map((l) => l.slice(0, 300)) });
     if (name === "시한 초과") {
       const m2 = withSummary(async () => ({ ok: true, text: summaryText }));

@@ -287,11 +287,13 @@ export const check: RegressionCheck = {
       ));
 
       // ⑧ 파일 열기 — 구간 요청 · 보고 있는 기기.
-      const part = await fetch(`${base}/api/file-open?path=%2Fa.mp4`, { headers: { Range: "bytes=2-3" } });
+      const part = await fetch(`${base}/api/file-open/${encodeURIComponent("다른 이름 #1%.png")}?path=%2Fa.mp4`, { headers: { Range: "bytes=2-3" } });
       const partText = await part.text();
-      out.push(assert("★⑧ 새 탭의 영상·음악 — `Range` 를 넘기고 206·`Content-Range`·`Accept-Ranges` 를 그대로 옮긴다",
-        part.status === 206 && partText === "23" && part.headers.get("content-range") === "bytes 2-3/10" && part.headers.get("accept-ranges") === "bytes" && seen.find((s) => s.url.startsWith("/file-open"))?.range === "bytes=2-3",
-        [part.status, partText, part.headers.get("content-range")]));
+      const near = await fetch(`${base}/api/file-openx?path=%2Fa.mp4`); await near.text();
+      const toBridge = seen.filter((s) => s.url.includes("file-open"));
+      out.push(assert("★⑧ 새 탭의 영상·음악 — `Range` 를 넘기고 206·`Content-Range`·`Accept-Ranges` 를 그대로 옮긴다 · 주소 끝의 탭 제목용 이름은 브리지에 넘기지 않는다(대상은 쿼리뿐)",
+        part.status === 206 && partText === "23" && part.headers.get("content-range") === "bytes 2-3/10" && part.headers.get("accept-ranges") === "bytes" && toBridge.length === 1 && toBridge[0]!.url === "/file-open?path=%2Fa.mp4" && toBridge[0]!.range === "bytes=2-3" && near.status === 404,
+        [part.status, partText, part.headers.get("content-range"), toBridge.map((s) => s.url), near.status]));
       const ask = async (headers: Record<string, string>): Promise<unknown[]> => {
         const got: unknown[] = [];
         for (const p of ["/", "/file.html?path=%2Fa.md"]) {

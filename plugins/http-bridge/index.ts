@@ -112,7 +112,7 @@ import { handleWorkerJobs, handleShells, handleShellOutput, handleCancelQueued, 
 import { handleGetSessionProjects, handlePostSessionProjects } from "./routes-session-projects.js";
 import { handleNextRequests } from "./routes-next.js";
 import { handleMessages, handleChatHistory, handleChatSearch } from "./routes-chat.js";
-import { handlePluginIcon, handleAttachmentServe, handleTranscribe, handleOpenPath, handleFileView, handleFileTarget, handleFileDownload, handleFileLaunch, handleFileOpen, handleHomeDirectory, handleOpenHome } from "./routes-files.js";
+import { handlePluginIcon, handleAttachmentServe, handleTranscribe, handleOpenPath, handleFileView, handleFileTarget, handleFileDownload, handleFileLaunch, handleFileBrowser, handleFileOpen, handleHomeDirectory, handleOpenHome } from "./routes-files.js";
 import { handleInventory, handleInventoryItem, handleContextMenuItems, handleCommands, handleMcpTools, handleHomeWidgets, handleHomeWidgetToggle, handleHomeWidgetOrder, handlePluginData, handlePlugins, handlePluginsAction } from "./routes-inventory.js";
 import type { RouteCtx } from "./route-ctx.js";
 import { startUploads, handleUploadCreate, handleUploadChunk, handleUploadRelease, type UploadInstance } from "./uploads.js";
@@ -548,6 +548,8 @@ class HttpBridge implements Channel, Observer {
                   ? "read" // 새 탭에서 바로 보기 — 판정은 /file-view 와 같은 함수, 실행될 수 없는 형식만
                 : pathname === "/file-launch" && method === "POST"
                   ? "write" // 기본 앱으로 열기·폴더에서 보기 — /open-path 동형
+                : pathname === "/file-browser" && method === "POST"
+                  ? "write" // HTML 원본을 기본 웹 브라우저로 — /file-launch 동형
                 : pathname === "/cancel-timer" && method === "POST"
                   ? "write" // 자기 타이머 멈추기 — /cancel-worker 동형
                 : pathname === "/kill-shell" && method === "POST"
@@ -1151,6 +1153,11 @@ class HttpBridge implements Channel, Observer {
     // /file-launch — 기본 앱으로 열기·폴더에서 보기(2026-12-24).
     if (pathname === "/file-launch" && method === "POST") {
       await handleFileLaunch(this.routeCtx(req, res, url));
+      return;
+    }
+    // /file-browser — HTML 원본을 기본 웹 브라우저로(2026-12-30).
+    if (pathname === "/file-browser" && method === "POST") {
+      await handleFileBrowser(this.routeCtx(req, res, url));
       return;
     }
     // /timers · /cancel-timer — 한 번 타이머(2026-10-20). 백그라운드 패널이 건 대화 쪽에 보여 주고 멈춘다(타이머만 — 정기 스케줄은 이 문으로 못 지운다).

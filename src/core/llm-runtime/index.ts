@@ -22,6 +22,7 @@ import { failureNoticeOf, markReplayBlocked, takeReceivedUsage } from "./partial
  *     - output.jsonlPath 있음 (claude) → indexJsonlIfNeeded (jsonl catch-up, 진실 소스)
  *     - 없음 (codex-oauth·openai) → appendTranscript user + assistant 직접 INSERT
  */
+import { turnBoundaryOf } from "../context-gauge.js";
 import { credentialAdapterOf, refreshHomeCredentials } from "../credential-env.js";
 import { turnSpend } from "./turn-spend.js";
 import { stoppedByUser } from "../steering.js";
@@ -45,7 +46,7 @@ import { compactHistoryAfterTurn, turnItemsReplayedChars } from "./adapters/open
 import { blendTokenDensity } from "../../store/token-density.js";
 import { setSummarizerCooldownPort, type CooldownPort } from "./adapters/openai-codex-oauth-history.js";
 import { getSession, saveSession } from "../../store/sessions.js";
-import { formatAttachments } from "../prompt-assembly.js";
+import { formatAttachments, takeOnceNotices } from "../prompt-assembly.js";
 import { enrichTranscripts } from "./transcription/index.js";
 import {
   appendApiTurn,
@@ -2049,6 +2050,9 @@ export const runRegionA = async (
   assertRuntimeModelAllowed();
   // 터미널에서 재발급한 인증값을 재시작 없이 따라간다(바뀐 인증 키만 — `credential-env.ts`).
   followHomeCredentials();
+  // 한 번짜리 안내(직전 질문·재전달)는 **요청마다 한 번** 꺼낸다 — 시도마다 꺼내면 폴백한 모델이 못 받는다. 첫 `await` 전이라
+  //  겹친 요청이 끼어들지 못한다.
+  const onceNotices = takeOnceNotices(rawInput);
   // 전사 seam(contract §1) — 오디오/음성 첨부를 chain 루프 *전* 1회 전사해 Attachment.transcript 를
   // 채운다. best-effort(enrichTranscripts 자체가 첨부 단위 격리·never-throw). 다운스트림 3 어댑터
   // formatAttachments + persistOutput 이 분기 0 으로 동일 소비 → #2 구조보장·resume 재전사 0.
@@ -2121,7 +2125,8 @@ export const runRegionA = async (
   //  모든 풀·모든 후보·어댑터 내부 재시작이 **같은 객체**를 본다. 호출자가 이미 실어
   //  보냈으면(중첩 호출) 그것을 쓴다 — 그래야 «한 논리 턴» 이 위에서부터 성립한다.
   const turnReplay = input.replay ?? createReplayGuard();
-  const inputWithReplay: RegionASdkInput = { ...input, replay: turnReplay, ...(modelUnchanged !== undefined ? { modelUnchanged } : {}) };
+  const turnBoundary = input.turnBoundary ?? turnBoundaryOf(input.sessionChannel ?? input.channel, input.threadKey);
+  const inputWithReplay: RegionASdkInput = { ...input, replay: turnReplay, onceNotices, ...(turnBoundary !== undefined ? { turnBoundary } : {}), ...(modelUnchanged !== undefined ? { modelUnchanged } : {}) };
 
   for (let i = 0; i < chain.length; i++) {
     const isLast = i === chain.length - 1;

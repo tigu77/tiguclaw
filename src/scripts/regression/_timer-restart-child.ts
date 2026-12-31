@@ -5,17 +5,22 @@
  */
 import { assertIsolated, loadPluginModule } from "./_framework.js";
 
+/** 부모가 실패를 설명할 때 읽는 «어디까지 갔나» 표식(stderr) — 시각은 이 프로세스가 뜬 뒤. */
+const stage = (name: string): void => { process.stderr.write(`@stage ${name} +${Math.round(performance.now())}ms\n`); };
+stage("본문 시작");
 const [order, phase, home] = process.argv.slice(2) as [string, string, string];
 process.env.TIGUCLAW_HOME = home;
 assertIsolated();
 const { initStore, getDb, saveSession } = await import("../../store/sessions.js");
 initStore();
+stage("저장소 준비");
 const { getEventBus } = await import("../../core/eventbus.js");
 const { __setMainHandlerForTest, enqueueThreadTurn } = await import("../../core/worker-jobs.js");
 const { addSchedule, getSchedule, listSchedules, recordFiring } = await import("../../store/schedules.js");
 const Plugin = (await loadPluginModule<{ default: new () => { startTrigger(b: unknown, d: unknown): Promise<void> } }>("../../../plugins/scheduler/src/index.ts")).default;
 const { runScheduleFiring } = await loadPluginModule<{ runScheduleFiring: (r: unknown, b: unknown, d: unknown) => Promise<void> }>("../../../plugins/scheduler/src/runner.ts");
 const { createSchedulerMcpServer } = await loadPluginModule<{ createSchedulerMcpServer: (h?: unknown) => { instance: unknown } }>("../../../plugins/scheduler/src/mcp.js");
+stage("모듈 적재");
 type Tools = Record<string, { handler: (a: unknown, e: unknown) => Promise<{ content: { text: string }[] }> }>;
 /** 도구는 그것을 부른 대화를 안다 — `move_here` 는 그 대화로 옮긴다. */
 const callFrom = async (tk: string, name: string, args: unknown) => {
@@ -37,6 +42,7 @@ const sent: string[] = [];
 if (phase === "boot") {
   const p = new Plugin();
   await p.startTrigger(bus, { cwd: process.cwd(), recordFiring, aliveBeatMs: 30, runClaude: async () => { runs += 1; return { text: "재시작 뒤" }; }, dispatch: async (a: { text: string }) => { sent.push(a.text); } });
+  stage("트리거 시작");
   const due = listSchedules()[0]?.runAt ?? 0;
   await sleep(Math.max(0, due - Date.now()) + 300);
   finish();
@@ -101,11 +107,14 @@ const breakDelete = (): void => {
 const plugin = new Plugin();
 // 옮긴 타이머는 진짜 «만든 대화에서 처리» 경로로(전용 세션 실행이 아니라 모델에 닿지 않는다).
 await plugin.startTrigger(bus, { ...deps, aliveBeatMs: 30, ...(order.startsWith("moved-twice") ? { runClaude: undefined } : {}), ...(order === "moved-twice-db" ? { recordFiring: (...a: Parameters<typeof recordFiring>) => { recordFiring(...a); breakNextRead(); } } : {}) });
+stage("트리거 시작");
 const t = addSchedule({ label: "겹친타이머", cronExpr: "", triggerType: "once", runAt: due, prompt: "p", destChannel: "regr", destTarget: "c" });
 if (order === "run-now") breakDelete();
 await runScheduleFiring(t, bus, deps); // 울릴 시각 전의 «지금 실행» — 전달만 실패해 꺼진다
+stage("첫 실행 끝");
 if (order === "run-now") finish();
 const on = (await call("update_schedule", { id: t.id, enabled: true })).ok === true;
+stage("다시 켬");
 switch (order) {
   case "before": // 재전송이 울릴 시각 전에 끝나고 그 전에 죽는다
     await until(() => sending);

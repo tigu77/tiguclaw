@@ -143,12 +143,13 @@
           if (r.stillRunning) return; // 504 — 큐 항목은 살아 있다. 이후 ✕ 가 취소를 확정하면 되살린다.
           forgetPromptCardReopener(cid); // 수락(시작했거나 진행 턴이 받음) — 더는 취소될 수 없다.
         };
-        const submit = (v) => {
+        const submit = (v, by) => { // by = "option"(버튼) · "typed"(직접 입력) — 값이 보기와 같아도 직접 쓴 글은 고른 것이 아니다.
           applyPick(v);
           poSave(poKey, v); // 선택 영속(리로드 복원용)
           const seq = ++submitSeq;
           let cid = null;
           const sent = submitOptionValue(v, payload.promptId, {
+            promptAnswerBy: by,
             // 답 큐 — 표시 탭과 다를 때 서버가 실어 준 값(대화 밖 작업의 질문, 2026-10-28 B4). 없으면 종전(이 탭).
             ...(typeof payload.answerThreadKey === "string" && payload.answerThreadKey !== "" ? { queueKey: payload.answerThreadKey } : {}),
             onCorrelation: (c) => {
@@ -167,7 +168,7 @@
           if (chosen) return;
           const v = otherInput.value.trim();
           if (v === "") { otherInput.focus(); return; }
-          submit(v);
+          submit(v, "typed");
         };
         otherSend.addEventListener("click", submitOther);
         // Enter 규칙은 메인 입력창(perf.js)과 같은 판정 하나다 — util.js `enterKeySends(e)`(Shift+Enter 줄바꿈 · 한글 조합 확정 Enter 제외 · 설정 «Enter 키»).
@@ -188,7 +189,7 @@
           btn.textContent = String(opt.label || opt.value || "");
           btn.addEventListener("click", () => {
             if (chosen) return;
-            submit(val); // 질문 id — 다른 채널에서 이미 답했으면 서버가 거절한다(그 사실로 카드를 고친다)
+            submit(val, "option"); // 질문 id — 다른 채널에서 이미 답했으면 서버가 거절한다(그 사실로 카드를 고친다)
           });
           btnWrap.appendChild(btn);
         }

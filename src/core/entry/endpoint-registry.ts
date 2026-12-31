@@ -243,7 +243,8 @@ export const findEndpoint = async (
  * 정의 본문(frontmatter 제거) → 파라미터 치환된 최종 프롬프트. expandCommand 동형.
  *  - 본문에서 frontmatter 블록 제거.
  *  - `$BODY`/`$ARGUMENTS`(alias) → raw body 문자열, `$QUERY` → query string 치환(§3).
- *    단순 문자열 replaceAll — JSON path 추출·타입 강제 0(E-I3, 후속 YAGNI).
+ *    단순 글자 치환 — JSON path 추출·타입 강제 0(E-I3, 후속 YAGNI).
+ *  - ★한 번만 훑고 함수로 넣는다 — 차례로 바꾸면 넣은 값 속 `$QUERY` 가 또 바뀌고, 문자열로 넣으면 `$&`·`$$` 를 JS 가 치환 표식으로 읽는다.
  *  - read 실패 시 undefined.
  *
  * ★`$QUERY` 에서 **인증 파라미터는 잘라낸다** (2026-07-31 전체검토 P0, 실증됨).
@@ -289,10 +290,8 @@ export const expandEndpoint = async (
     return undefined;
   }
   const body = stripFrontmatter(raw).trim();
-  return body
-    .replaceAll("$BODY", params.body)
-    .replaceAll("$ARGUMENTS", params.body)
-    .replaceAll("$QUERY", stripAuthParams(params.query));
+  const query = stripAuthParams(params.query);
+  return body.replace(/\$(?:BODY|ARGUMENTS|QUERY)/g, (mark) => (mark === "$QUERY" ? query : params.body));
 };
 
 /**

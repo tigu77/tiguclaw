@@ -22,7 +22,7 @@ export const check: RegressionCheck = {
     const extract=(name:string)=>{const m=source.match(new RegExp(`      const ${name} = \\([^)]*\\) => \\{[\\s\\S]*?\\n      \\};`));if(!m)throw Error(name);return m[0];};
     const cards=new Map<string,any>(snapshots.map(p=>[p.jobId,{status:'running',stateVersion:0,startTs:1}]));
     const applied:any[]=[];let fetches=0;let release:(()=>void)|undefined;
-    const ctx:any={jobCards:cards,recoveringJobs:new Set(),TERMINAL_JOB_STATUS:new Set(['done','failed','cancelled','interrupted']),fmtTime:String,
+    const ctx:any={jobCards:cards,recoveringJobs:new Set(),TERMINAL_JOB_STATUS:new Set(['done','failed','cancelled','interrupted']),fmtTime:String,noteGaugeEpoch:()=>{},noteLateGauges:()=>{},
       fetch:async(url:string)=>{fetches++;if(release)await new Promise<void>(r=>{release=r;});return {ok:true,json:()=>read(url.slice(url.indexOf('?')))};},
       handleWorkerEvent:(p:any)=>{applied.push(p);Object.assign(cards.get(p.jobId),p);cards.get(p.jobId).stateVersion++;}};
     vm.createContext(ctx);vm.runInContext(extract('recoverJobState')+'\n'+extract('applyJobsSnapshot')+'\nthis.recover=recoverJobState; this.apply=applyJobsSnapshot;',ctx);

@@ -1141,16 +1141,19 @@
        *  띄워 옛 첨부를 화면에 올려야만 확인된다(실제로 그러다 막혔다). 판정만 분리하면
        *  실행해서 지킬 수 있다 — 수행(blob 생성)은 호출부 몫으로 남긴다.
        *
-       * @returns {{kind:"served",url:string}|{kind:"blob"}|{kind:"none"}}
+       * @returns {{kind:"served",url:string}|{kind:"local",url:string}|{kind:"wait"}|{kind:"none"}}
        */
       // ★2026-12-12 대용량 첨부 — 낙관 버블은 base64 를 더 이상 들고 있지 않다. 파일 참조의 **object URL**(`blob:`)을 연다
       //  (최상위 이동 허용 · 내용을 JS 로 읽지 않는다). `data:` 는 여전히 열기 대상이 아니다.
+      // ★`blob:` 은 대시보드와 같은 출처다 — HTML·SVG 같은 문서를 열면 그 스크립트가 대시보드 저장소·API 에 닿는다(2026-12-30 실측, `noopener` 로도).
+      //  그래서 문서로 실행되는 형식은 서버 주소가 정해질 때까지 `wait` 다. 브라우저는 이름이 아니라 이 형식(`File.type`)을 따른다.
       const attachmentOpenTarget = (a) => {
         if (!a || typeof a !== "object") return { kind: "none" };
         if (typeof a.rel === "string" && a.rel !== "") {
           return { kind: "served", url: "/api/attachments/" + a.rel };
         }
         if (typeof a.previewUrl === "string" && a.previewUrl.startsWith("blob:")) {
+          if (/^text\/html\b|[/+]xml\b/i.test(a.mimeType || a.mime || "")) return { kind: "wait" };
           return { kind: "local", url: a.previewUrl };
         }
         return { kind: "none" };

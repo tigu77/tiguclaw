@@ -171,13 +171,54 @@ export const safeNoticeRecoverability = (row: Parameters<typeof noticeRecoverabi
 // ─── 모델에게 한 턴만 알리기 (설계 §5-4 «모델에게 알리기») ─────────────────────────
 // 회수가 생긴 세션의 **다음 턴** 대화 컨텍스트에 한 번만 싣고 읽으면 지운다(평시 0바이트 · 두 어댑터 공용 조립).
 
-const RECOVERY_LINES = new Map<string, { items: Array<{ label: string; jobId: string }>; remaining: number }>();
+/** 한 대화의 회수 안내 — `session` 은 회수한 그 대화다(줄에서 기다리는 사이 채널 연결이 다른 대화로 바뀔 수 있어 함께 다닌다). */
+export interface RecoveryNotice {
+  session: string;
+  items: Array<{ label: string; jobId: string }>;
+  remaining: number;
+}
 
-/** `formatConversationContext` 가 부른다 — 있으면 한 줄을 내고 지운다. */
-export const takeRecoveryNoticeLine = (threadKey: string): string => {
-  const r = RECOVERY_LINES.get(threadKey);
-  if (r === undefined) return "";
-  RECOVERY_LINES.delete(threadKey);
+/** 대화별 «다음 턴이 받을 안내». */
+const RECOVERY_NOTICES = new Map<string, RecoveryNotice>();
+
+/** 자리에 놓는다 — 이미 있으면 덮지 않고 합친다(훅이 막아 돌려놓은 것 위에 새 회수가 와도 둘 다 남는다). */
+const putRecoveryNotice = (n: RecoveryNotice): void => {
+  const had = RECOVERY_NOTICES.get(n.session);
+  RECOVERY_NOTICES.set(n.session, had === undefined ? n : {
+    session: n.session,
+    items: [...had.items, ...n.items.filter((i) => !had.items.some((h) => h.jobId === i.jobId))],
+    remaining: Math.min(had.remaining, n.remaining),
+  });
+};
+
+type NoticeCarrier = Parameters<typeof recoverUndeliveredNotices>[0] & { recoveryNotice?: RecoveryNotice };
+
+/**
+ * 이 메시지가 새 턴으로 줄을 설 때 **자기 몫의 회수 안내를 메시지에 싣는다**(2026-12-30, 진입점 `onQueued` — 회수와 같은 동기 구간). 세션 자리는
+ *  하나뿐이라, 앞 메시지가 시작 훅이나 줄에서 기다리는 사이 뒤 메시지의 회수가 오면 서로의 안내를 받았다. 도는 턴에 끼워진 메시지는 싣지 않는다.
+ */
+export const attachRecoveryNotice = (msg: NoticeCarrier): void => {
+  const session = turnSessionOf(msg);
+  const n = RECOVERY_NOTICES.get(session);
+  if (n === undefined) return;
+  RECOVERY_NOTICES.delete(session);
+  msg.recoveryNotice = n;
+};
+
+/** 모델에 닿지 못한 메시지(훅 차단 · 줄에서 취소)의 안내를 돌려놓는다 — 그 대화의 다음 턴이 받는다. */
+export const returnRecoveryNotice = (msg: NoticeCarrier): void => {
+  if (msg.recoveryNotice !== undefined) putRecoveryNotice(msg.recoveryNotice);
+};
+
+/** `takeOnceNotices` 가 부른다 — 메시지가 들고 온 것(`own`)과 그 대화 자리의 것을 한 줄로 내고 지운다. `own` 이 다른 대화의 것이면 그 대화 자리에 남는다. */
+export const takeRecoveryNoticeLine = (threadKey: string, own?: RecoveryNotice): string => {
+  if (own !== undefined) putRecoveryNotice(own);
+  const n = RECOVERY_NOTICES.get(threadKey);
+  RECOVERY_NOTICES.delete(threadKey);
+  return n === undefined ? "" : recoveryNoticeLine(n);
+};
+
+const recoveryNoticeLine = (r: RecoveryNotice): string => {
   const list = r.items.map((i) => `'${i.label}'(${i.jobId})`).join(" · ");
   return (
     `- ★앞서 전달되지 못한 작업 보고 ${r.items.length}건의 원문을 **방금 메시지가 온 곳으로 따로 다시 보내는 중**입니다 — 도착 여부는 아직 모릅니다: ${list}` +
@@ -316,7 +357,7 @@ export const recoverUndeliveredNotices = (msg: {
     return undefined;
   }
   if (claimed.length === 0 || dest === undefined) return undefined;
-  RECOVERY_LINES.set(session, { items: claimed.map((r) => ({ label: r.label, jobId: r.jobId })), remaining });
+  putRecoveryNotice({ session, items: claimed.map((r) => ({ label: r.label, jobId: r.jobId })), remaining });
   const target = dest;
   return sendClaimed(claimed, target, session).catch((e: unknown) => {
     console.error(`job-report-delivery: 회수 발송 루프 오류: ${reasonOf(e)}`);

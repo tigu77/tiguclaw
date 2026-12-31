@@ -381,6 +381,51 @@ with the same name wins.
 
 **`confirm: true` asks every time, approval or not** — use it for things that are hard to undo (deploy, delete, sending out). Handlers too.
 
+### Confirmation wording and choices — from the command file alone
+
+The wording of the confirmation card goes in the same header, alongside `confirm: true`. Home commands work the same way; for
+a command inside a project (`<project>/.tiguclaw/commands/`), just leave out the `scope: projects` line.
+
+```
+---
+scope: projects
+run: npm run build:aab
+confirm: true
+confirm-message: Build the AAB for the store?
+accept-label: Start build
+cancel-label: Not now
+cancel-message: Build cancelled.
+---
+```
+
+Whatever the wording, the card always shows the line that will actually run, the project, the source, and which button runs it. **On a plugin approval card you can only change `cancel-message`.**
+
+Add `options` and the command shows choices, then does only the one that's picked:
+
+```
+---
+scope: projects
+message: What should I build?
+options: [{"label":"Android","command":"build-aab"},{"label":"iOS","run":"npm run build:ios"},{"label":"What changed","prompt":"Summarize what changed since the last build"},{"label":"Cancel","cancel":true}]
+cancel-message: OK, no build.
+---
+```
+
+| Choice | When picked |
+|---|---|
+| `run` | Runs one shell line, just like a runnable command — in a plugin, **each choice** is approved once the first time; with `confirm: true` it asks every time |
+| `command` | Calls an existing command in that project (another command with choices works too). That command's own confirmation and approval still apply. No arguments or built-in commands such as `/status` |
+| `prompt` | Sends that text to the assistant |
+| `cancel: true` | Ends it |
+
+- `options` is **JSON on a single line**: 1–20 choices, each with exactly one action. If a shell line has a lot of quotes, it's easier to keep it in its own command file and point to it with `command`.
+- `confirm: true` covers every `run` choice in the file. `prompt` choices are sent without asking, and `command` choices follow that command's own settings. Using it with no `run` choice is a wrong definition.
+- Arguments typed after the command are passed on to the chosen command; in `run` and `prompt` they arrive as `$ARGUMENTS`.
+- If a command file changes after the card appears, the old buttons run nothing and you're asked again.
+- **If the definition is wrong** (an unreadable `confirm`, broken `options`, confirmation wording without `confirm`, and so on) the command is left out of menus, and calling it just tells you why. A different command with the same name never runs in its place.
+
+### Handlers
+
 Handlers come from the instance method `getCommandHandlers()`:
 
 ```js

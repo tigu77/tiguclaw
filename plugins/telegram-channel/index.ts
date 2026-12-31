@@ -1427,6 +1427,7 @@ export default class TelegramChannel implements Channel {
           ...(callbackSession !== undefined ? { explicitSessionId: callbackSession, fromPromptAnswer: true as const } : {}),
         },
         text: value,
+        ...(entry?.promptId !== undefined ? { promptAnswerId: entry.promptId, promptAnswerBy: "option" as const } : {}),
         receivedAt: at,
         // 답글 송신 — 공통 흐름(이 경로는 답글 대상 미부착).
         reply: async (out: string, _opts?: ReplyOptions): Promise<ChannelMessageRef> =>

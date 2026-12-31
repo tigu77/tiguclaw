@@ -125,7 +125,7 @@ export const bootUploadDash = async (opts: { health?: "fail"; chunkBytes?: numbe
     ].join("\n"),
   });
   dash.run(dashSource("chat-send.js"), "chat-send.js");
-  dash.run('globalThis.__opens = []; globalThis.__blockTabs = false; window.open = (u) => { __opens.push(String(u)); return __blockTabs ? null : (globalThis.__tab = { opener: window }); };');
+  dash.run('globalThis.__opens = []; globalThis.__blockTabs = false; window.open = (u) => { const at = __opens.push(String(u)) - 1; return __blockTabs ? null : (globalThis.__tab = { opener: window, close() {}, location: { replace(next) { __opens[at] = String(next); } } }); };');
   await clock.advance(5);
   const doc = dash.document;
   const $ = (id: string): MElement => doc.getElementById(id) as MElement;

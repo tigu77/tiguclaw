@@ -165,9 +165,10 @@ try {
   const helper = ui.slice(ui.indexOf("      const buildReadBlock ="), ui.indexOf("      // ExitPlanMode 계획 카드"));
   // Read 행 문법 색이 부르는 이웃(경로→언어·hljs 줄 자르기) — 진짜 소스. hljs 가 없는 이 컨텍스트에선 평문이어야 한다(색 자체는 tool-output-syntax-highlight).
   const hlHelpers = fs.readFileSync(new URL("../../../packages/dashboard/js/file-kinds.js", import.meta.url), "utf8") + ui.slice(ui.indexOf("      /**\n       * 새 강조 자리(Read·첨부)의 판별"), ui.indexOf("      // 리치 diff 블록(Edit/Write"));
+  const foldHelpers = ui.slice(ui.indexOf("      /**\n       * 스텝의 접이식 블록"), ui.indexOf("      const buildDiffBlock ="));
   const document = new MiniDocument();
-  const context = vm.createContext({ document, queueMicrotask, i18n: (k: string, v?: unknown) => k + (v ? JSON.stringify(v) : ""), buildOutputBlock: () => document.createElement("div") });
-  vm.runInContext(hlHelpers + helper + "\nglobalThis.renderRead = buildReadBlock; globalThis.bindRead = wireReadToggle;", context);
+  const context = vm.createContext({ document, queueMicrotask, onToggleClick: (el: { addEventListener: (t: string, f: unknown) => void }, fn: unknown) => el.addEventListener("click", fn), i18n: (k: string, v?: unknown) => k + (v ? JSON.stringify(v) : ""), buildOutputBlock: () => document.createElement("div") });
+  vm.runInContext(hlHelpers + foldHelpers + helper + "\nglobalThis.renderRead = buildReadBlock; globalThis.bindRead = wireReadToggle;", context);
   const render = context.renderRead as (o: unknown, f?: unknown) => ReturnType<MiniDocument["createElement"]>;
   const step = document.createElement("div");
   document.body.appendChild(step);

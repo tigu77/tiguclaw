@@ -37,73 +37,16 @@
       // focus와 native details.open을 건드리지 않는다(정렬로 옮길 때만 focus 복구).
       const bgTimerRows = new Map();
       const bgScheduleRows = new Map();
-      const bgTimerDetail = document.createElement("div");
-      bgTimerDetail.id = "bg-reservation-detail";
-      bgTimerDetail.className = "bg-reservation-detail";
-      bgTimerDetail.setAttribute("role", "tooltip");
-      bgTimerDetail.hidden = true;
-      document.body.appendChild(bgTimerDetail);
-      let bgDetailOwner = null;
-      let bgDetailPinned = false;
-      let bgDetailLeave = null;
-      const closeBgTimerDetail = () => {
-        if (bgDetailLeave !== null) clearTimeout(bgDetailLeave);
-        bgDetailLeave = null;
-        if (bgDetailOwner) bgDetailOwner.label.removeAttribute("aria-describedby");
-        bgDetailOwner = null;
-        bgDetailPinned = false;
-        bgTimerDetail.hidden = true;
-      };
-      window.closeBgTimerDetail = closeBgTimerDetail;
-      const positionBgTimerDetail = () => {
-        if (!bgDetailOwner) return;
-        const anchor = bgDetailOwner.label.getBoundingClientRect();
-        const panel = document.getElementById("bg-panel").getBoundingClientRect();
-        const left = Math.max(8, panel.left);
-        const right = Math.min(window.innerWidth - 8, panel.right);
-        const top = Math.max(8, panel.top);
-        const bottom = Math.min(window.innerHeight - 8, panel.bottom);
-        bgTimerDetail.style.maxWidth = Math.max(0, right - left) + "px";
-        bgTimerDetail.style.maxHeight = Math.max(0, bottom - top) + "px";
-        const rect = bgTimerDetail.getBoundingClientRect();
-        bgTimerDetail.style.left = Math.max(left, Math.min(anchor.left, right - rect.width)) + "px";
-        bgTimerDetail.style.top = Math.max(top, Math.min(anchor.bottom + 4, bottom - rect.height)) + "px";
-      };
-      const showBgTimerDetail = (entry) => {
-        if (bgDetailLeave !== null) clearTimeout(bgDetailLeave);
-        bgDetailLeave = null;
-        if (bgDetailOwner && bgDetailOwner !== entry) closeBgTimerDetail();
-        bgDetailOwner = entry;
-        // 안전 whitelist: label + 표시 시각/주기만. prompt/자유문을 복제하지 않는다.
-        bgTimerDetail.textContent = entry.detail;
-        entry.label.setAttribute("aria-describedby", bgTimerDetail.id);
-        bgTimerDetail.hidden = false;
-        positionBgTimerDetail();
-      };
-      const pinBgTimerDetail = (entry) => { showBgTimerDetail(entry); bgDetailPinned = true; };
-      const leaveBgTimerDetail = () => {
-        if (bgDetailLeave !== null) clearTimeout(bgDetailLeave);
-        bgDetailLeave = setTimeout(() => {
-          bgDetailLeave = null;
-          if (!bgDetailPinned && bgDetailOwner && document.activeElement !== bgDetailOwner.label) closeBgTimerDetail();
-        }, 120); // 이름에서 tooltip으로 포인터 이동은 허용한다(WCAG hoverable).
-      };
-      bgTimerDetail.addEventListener("pointerenter", () => {
-        if (bgDetailLeave !== null) clearTimeout(bgDetailLeave);
-        bgDetailLeave = null;
+      // 안전 whitelist: label + 표시 시각/주기만. prompt/자유문을 복제하지 않는다.
+      const bgTip = createDetailTip({
+        id: "bg-reservation-detail",
+        fill: (el, entry) => { el.textContent = entry.detail; },
+        bounds: () => document.getElementById("bg-panel").getBoundingClientRect(),
+        scroller: document.getElementById("bg-scroll"),
       });
-      bgTimerDetail.addEventListener("pointerleave", leaveBgTimerDetail);
-      document.addEventListener("pointerdown", (e) => {
-        if (bgDetailOwner && !bgDetailOwner.name.contains(e.target) && !bgTimerDetail.contains(e.target)) closeBgTimerDetail();
-      });
-      document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && bgDetailOwner) { e.preventDefault(); e.stopPropagation(); closeBgTimerDetail(); }
-      }, true);
-      window.addEventListener("resize", closeBgTimerDetail);
-      const bgReservationScroll = document.getElementById("bg-scroll");
-      if (bgReservationScroll) bgReservationScroll.addEventListener("scroll", closeBgTimerDetail);
+      window.closeBgTimerDetail = bgTip.close;
       if (bgSchedulesOff) bgSchedulesOff.addEventListener("toggle", () => {
-        if (!bgSchedulesOff.open && bgDetailOwner && bgSchedulesOff.contains(bgDetailOwner.row)) closeBgTimerDetail();
+        if (!bgSchedulesOff.open && bgTip.owner() && bgSchedulesOff.contains(bgTip.owner().row)) bgTip.close();
       });
 
       // ⋮ 메뉴가 열린 카드. 그 카드가 사라지거나 접힌 «꺼짐» 영역으로 옮겨지면 메뉴를 닫고, 포커스가
@@ -164,22 +107,10 @@
         const entry = { row, when, name, label, badge, raw, x, detail: "" };
         badge.addEventListener("click", (e) => {
           e.stopPropagation();
-          closeBgTimerDetail();
+          bgTip.close();
           jumpToBgSession(timerThreadKey(entry.x));
         });
-        label.addEventListener("pointerenter", (e) => {
-          if (e.pointerType !== "touch" && !bgDetailPinned) showBgTimerDetail(entry);
-        });
-        label.addEventListener("pointerleave", leaveBgTimerDetail);
-        label.addEventListener("focus", () => showBgTimerDetail(entry));
-        label.addEventListener("blur", () => { if (bgDetailOwner === entry && !bgDetailPinned) closeBgTimerDetail(); });
-        // hover/focus는 preview, click은 pin. touch의 pointerdown→focus→click 첫 입력도
-        // preview가 열렸다는 이유로 닫지 않는다. 둘째 click만 닫음. Enter/Space는 native click.
-        label.addEventListener("click", (e) => {
-          e.stopPropagation();
-          if (bgDetailOwner === entry && bgDetailPinned) closeBgTimerDetail();
-          else pinBgTimerDetail(entry);
-        });
+        bgTip.wire(entry);
         session.append(raw, badge);
         info.append(when, name, session);
         row.appendChild(info);
@@ -187,7 +118,7 @@
         // 기존 ⋯ 메뉴 프리미티브(context-menu.js)를 그대로 쓴다 — 위치·한 번에 한 메뉴·Esc/바깥/스크롤 닫기·화살표.
         // 메뉴 대상은 열 때의 id 로 고정한다(목록이 다시 그려지거나 순서가 바뀌어도 다른 예약을 겨누지 않는다).
         const menu = attachKebab(info, "reservation", () => {
-          closeBgTimerDetail();
+          bgTip.close();
           bgMenuEntry = entry;
           const tk = timerThreadKey(entry.x);
           // 이동은 배지와 같은 조건 — 이름을 아는 세션만(이름 미상 원시 좌표는 비클릭이 기존 계약, GPT R1 #3).
@@ -233,7 +164,7 @@
           entry.when.title = failed && x.lastError ? x.lastError : new Date(x.runAt).toLocaleString();
           entry.detail = full + "\n" + new Date(x.runAt).toLocaleString();
         }
-        if (bgDetailOwner === entry) { bgTimerDetail.textContent = entry.detail; positionBgTimerDetail(); }
+        bgTip.refresh(entry);
       };
       const syncBgReservationRows = (items, rows, list, schedule) => {
         if (!list) return;
@@ -247,7 +178,7 @@
       };
       const pruneBgReservationRows = (rows, keep, kind) => {
         for (const [id, entry] of rows) if (!keep.has(id)) {
-          if (bgDetailOwner === entry) closeBgTimerDetail();
+          if (bgTip.owner() === entry) bgTip.close();
           releaseBgReservation(entry, kind);
           entry.row.remove();
           rows.delete(id);
@@ -255,8 +186,8 @@
       };
       const renderBgTimers = () => {
         const focus = document.activeElement;
-        const detailOwner = bgDetailOwner;
-        const detailPinned = bgDetailPinned;
+        const detailOwner = bgTip.owner();
+        const detailPinned = bgTip.pinned();
         const all = typeof bgSessionScope === "string" && bgSessionScope === "all";
         const inScope = (x) => all || timerThreadKey(x) === activeThreadKey;
         const mine = bgTimers.filter((x) => x && typeof x.runAt === "number" && inScope(x)).sort((a, b) => a.runAt - b.runAt);
@@ -279,10 +210,10 @@
         applyBgFocusFallback();
         // 행 이동의 native blur/focus로 열린 상세가 사라지지 않게 한다. 사라진 id나
         // 접힌 꺼짐 영역으로 옮겨진 항목은 다시 열지 않는다.
-        if (!detailOwner && bgDetailOwner) closeBgTimerDetail(); // 닫힌 채 focus만 있던 버튼은 재배치로 열지 않는다.
+        if (!detailOwner && bgTip.owner()) bgTip.close(); // 닫힌 채 focus만 있던 버튼은 재배치로 열지 않는다.
         if (detailOwner && detailOwner.row.isConnected) {
-          if (bgSchedulesOff && bgSchedulesOff.contains(detailOwner.row) && !bgSchedulesOff.open) closeBgTimerDetail();
-          else { showBgTimerDetail(detailOwner); bgDetailPinned = detailPinned; }
+          if (bgSchedulesOff && bgSchedulesOff.contains(detailOwner.row) && !bgSchedulesOff.open) bgTip.close();
+          else bgTip.restore(detailOwner, detailPinned);
         }
       };
 
@@ -339,7 +270,7 @@
       registerBuiltinHandler("reservation.detail", (ctx) => {
         const entry = bgReservationEntry(ctx);
         if (!entry || !entry.row.isConnected) return;
-        pinBgTimerDetail(entry);
+        bgTip.pin(entry);
       });
       registerBuiltinHandler("reservation.jump", (ctx) => {
         const entry = bgReservationEntry(ctx);

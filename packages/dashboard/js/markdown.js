@@ -91,8 +91,8 @@
         const fences = (src.match(/^```/gm) || []).length;
         return fences % 2 === 1 ? src + "\n```" : src;
       };
-      const sanitizeMarkdownHtml = (html, docPath) => {
-        const doc = new DOMParser().parseFromString(html, "text/html");
+      const sanitizeMarkdownHtml = (html, docPath) => sanitizeMarkdownDoc(new DOMParser().parseFromString(html, "text/html"), docPath);
+      const sanitizeMarkdownDoc = (doc, docPath) => {
         const walk = (node) => {
           // 자식 스냅샷(순회 중 교체로 인한 라이브 컬렉션 변동 방지).
           for (const child of Array.from(node.childNodes)) {
@@ -307,10 +307,11 @@
 
       // 코드블록 하이라이팅 — vendored highlight.js(window.hljs). sanitize 후 DOM 의 pre code 를
       // 언어(language-* 클래스, 없으면 자동감지)로 하이라이트. hljs 미로드 시 무해 스킵.
-      const highlightCodeBlocks = (root) => {
+      const highlightCodeBlocks = (root, max = Infinity) => { // `max` 글자가 넘는 블록은 색 없이 — 언어 없는 블록의 자동 감지가 길이만큼 걸린다.
         if (typeof window.hljs === "undefined") return;
         try {
           root.querySelectorAll("pre code").forEach((el) => {
+            if (el.textContent.length > max) return;
             try { window.hljs.highlightElement(el); } catch {}
           });
         } catch {}
@@ -342,6 +343,7 @@
       const installCodeCopy = () => {
         if (codeCopyInstalled) return;
         codeCopyInstalled = true;
+        // ★캡처 단계다(2026-12-30) — 도구 스텝은 클릭에서 접히고 전파를 막는다. 버블을 기다리면 복사 대신 접히거나 여기까지 안 온다.
         document.addEventListener("click", (e) => {
           const btn = e.target && e.target.closest && e.target.closest(".code-copy");
           if (!btn) return;
@@ -362,7 +364,7 @@
           } else {
             fallback();
           }
-        });
+        }, true);
       };
 
       /**
@@ -521,114 +523,287 @@
         return opts;
       };
       /** 블록마다 따로 HTML 로 만든 뒤 잇고(`marked.parse` 와 같은 결과 — 그 둘을 이은 것이 parse 다) 합친 문서를 한 번에 정화한다. */
-      const markdownTokensToHtml = (tokens, links, opts, docPath) =>
-        sanitizeMarkdownHtml(
-          tokens
-            .map((t) => {
-              const one = [t];
-              one.links = links;
-              return closeRawTextAtBlockEnd(window.marked.parser(one, opts));
-            })
-            .join(""),
-          docPath,
-        );
+      const markdownTokensToHtml = (tokens, links, opts, docPath) => sanitizeMarkdownHtml(tokens.map((t) => markdownBlockHtml(t, links, opts)).join(""), docPath);
+      const markdownBlockHtml = (token, links, opts) => {
+        const one = [token];
+        one.links = links;
+        return closeRawTextAtBlockEnd(window.marked.parser(one, opts));
+      };
       const renderMarkdown = (src, docPath) => {
         // marked·sanitize 실패 시 평문 폴백(happy-path 금지).
         const opts = markdownOptions(src);
         const tokens = window.marked.lexer(sealFences(src), opts);
         return markdownTokensToHtml(tokens, tokens.links, opts, docPath);
       };
-      /** 원문에서 링크를 찾는 문단 하나의 상한(글자) — 한 문단의 해석은 길이의 제곱으로 는다. 2MB 를 이 크기로 채워도 서식 상한(20만 자)짜리 한 문단과 비슷하다. */
-      const MD_LINK_BLOCK_MAX = 20000;
       /**
-       * 서식으로 그리지 않는 긴 마크다운의 **원문** 속 파일 링크를 누를 수 있게 감싼다(2026-12-27 설계 §15.1). 글자는 그대로다.
-       *  무엇이 링크인지는 서식 화면과 같은 marked·정화기가 정한다 — 코드·주석·이스케이프 속 표기, 웹·위험 주소는 글자로 남는다.
-       *  marked 는 위치를 안 준다 — 조각(`raw`)을 **빠짐없이** 나온 순서대로 원문에서 찾아 지나간다. 하나라도 건너뛰면 거기 든 같은 글자를
-       *  링크로 잘못 짚으므로, marked 가 결과에서 버리는 것(`[이름]: 주소` 정의 · 표의 남는 칸 · 할 일의 `[x]`)도 지나간다.
-       *  목록·인용 속 조각은 줄 앞의 들여쓰기·`>` 가 빠져 있어 줄 단위로 찾는다.
+       * **마크다운 파일을 덩어리씩 그린다** (2026-12-30, 설계 docs/decisions/2026-12-30-large-markdown-preview.md).
+       *  막을 것은 문서의 길이가 아니라 한 번에 그리는 양이다 — 덩어리를 먼저 나누고, 맨 위 덩어리마다 인라인·정화를 해서 붙이며 화면에 양보한다.
+       *  결과는 `renderMarkdown` 과 같다. 다른 것은 아래 상한을 넘은 자리뿐이고, 그 자리는 원문이 남는다(글을 잃지 않는다).
        */
-      const linkMarkdownSource = (el, docPath) => {
-        const text = el.textContent;
-        const opts = markdownOptions(text);
-        // 정의를 결과에 남긴다 — 등록과 «바로 앞 문단에 붙는 것은 정의가 아니다» 는 marked 의 규칙 그대로.
-        opts.extensions = { block: [function (src, tokens) {
-          const last = tokens[tokens.length - 1];
-          const def = last && (last.type === "paragraph" || last.type === "text") ? undefined : this.lexer.tokenizer.def(src);
-          if (!def) return undefined;
-          const { links } = this.lexer.tokens;
-          if (!links[def.tag]) links[def.tag] = { href: def.href, title: def.title };
-          return { type: "def", raw: def.raw };
+      const MD_LONG = 200000; // 한 번에 그려도 되는 양(글자). 이보다 긴 문서에만 덩어리·문단·묶음의 상한을 건다.
+      const MD_INLINE_MAX = 20000; // 문단 하나 — 인라인 해석은 길이의 제곱으로 는다.
+      const MD_CELLS_MAX = 200000; // 문서의 표 칸 합계 — marked 는 짧은 행도 머리 칸 수만큼 채운다(11만 자가 5천만 칸이 된다).
+      const MD_REFS_MAX = 5000000; // 참조 링크가 펼치는 주소·제목의 합계(글자) — 긴 정의 하나를 되풀이해 쓰면 결과가 원문의 수천 배가 된다.
+      const MD_SPLIT_MS = 5000; // 덩어리 나누기의 시한 — 빈 줄 없는 글·어긋난 표에서 폭주하는 정규식이 있고, 도는 정규식은 작업 스레드를 끝내야만 멈춘다.
+      const MD_SLICE_MS = 30; // 이만큼 그리면 화면에 양보한다.
+      const MD_BATCH = 4000; // 한 번에 정화할 HTML(글자)
+      const MD_TAG_LIKE = /<[a-z!?/]/i;
+      const mdNow = () => (typeof performance === "undefined" ? Date.now() : performance.now());
+
+      /** 줄마다 시작 자리 — marked 와 같은 줄바꿈 기준(`\r\n`·`\r`·`\n`). */
+      const markdownLineStarts = (text) => {
+        const at = [0];
+        for (const m of text.matchAll(/\r\n?|\n/g)) at.push(m.index + m[0].length);
+        return at;
+      };
+
+      /**
+       * 맨 위 덩어리로 나눈다 — `tokens[i]` 는 `lines[i]`(0부터) 줄에서 시작하고, 그 인라인은 `lexer.inlineQueue` 의 `queued[i]` 부터다.
+       *  `last` = 끝의 빈 줄을 뺀 마지막 덩어리가 시작하는 줄. 링크 정의도 센다 — 뒤가 잘린 글이면 여기부터는 아직 모른다.
+       *  ★자리는 토큰의 `raw` 로 못 잰다(정의는 결과에서 빠지고 탭·줄바꿈이 바뀐다). marked 가 덩어리마다 확장에 주는 «남은 글» 로 잰다.
+       */
+      const splitMarkdown = (src) => {
+        const opts = markdownOptions(src);
+        const tokenizer = opts.tokenizer || new window.marked.Tokenizer(opts);
+        const table = tokenizer.table;
+        let cells = 0;
+        let clipped = false;
+        tokenizer.table = (s) => {
+          const cap = tokenizer.rules.block.table.exec(s);
+          if (!cap) return undefined;
+          const n = cap[1].split("|").length * ((cap[3] || "").split("\n").length + 1);
+          if (cells + n > MD_CELLS_MAX) { clipped = true; return { type: "code", raw: cap[0], text: cap[0], lang: "plaintext" }; }
+          const token = table.call(tokenizer, s);
+          if (token) cells += n;
+          return token;
+        };
+        const lines = [];
+        const queued = [];
+        let last = 0;
+        let seen = null; // 바로 앞 덩어리 — 새 토큰이 됐는지, 앞 문단에 붙었는지는 다음 차례에 안다
+        let whole = null; // 탭을 바꾼 뒤의 전체 글 — 줄은 여기까지(`at`) 셌다
+        let at = 0;
+        let line = 0;
+        const settle = (tokens) => {
+          const t = tokens[tokens.length - 1];
+          if (seen !== null && !(tokens.length === seen.count && t && t.raw.length !== seen.raw)) last = seen.line;
+          seen = null;
+        };
+        opts.tokenizer = tokenizer;
+        opts.extensions = { block: [function (rest, tokens) {
+          if (tokens !== this.lexer.tokens) return undefined;
+          if (whole === null) whole = rest;
+          for (; at < whole.length - rest.length; at += 1) if (whole.charCodeAt(at) === 10) line += 1;
+          settle(tokens);
+          lines[tokens.length] = at > 0 && whole.charCodeAt(at - 1) !== 10 && rest.charCodeAt(0) === 10 ? line + 1 : line; // 앞 덩어리가 줄바꿈 없이 끝나면 이 «빈 줄» 은 그 줄의 꼬리다
+          queued[tokens.length] = this.lexer.inlineQueue.length;
+          const prev = tokens[tokens.length - 1];
+          if (!/^ *(?:\n|$)/.test(rest)) seen = { line, count: tokens.length, raw: prev ? prev.raw.length : 0 };
+          return undefined;
         }] };
         const lexer = new window.marked.Lexer(opts);
-        lexer.blockTokens(text.replace(/\r\n?/g, "\n"), lexer.tokens);
-        const refs = lexer.tokens.links;
-        for (const q of lexer.inlineQueue) {
-          if (q.src.length > MD_LINK_BLOCK_MAX) continue;
-          // marked 는 문단마다 정의 이름 전부를 훑는다 — 그 문단에 나온 이름만 보이게 한다(찾기는 원형으로 전부 된다).
-          const own = Object.create(refs);
-          for (const [, name] of q.src.matchAll(/\[([^[\]]*)\]/g)) if (name in refs) own[name] = refs[name];
-          lexer.tokens.links = own;
-          lexer.inlineTokens(q.src, q.tokens);
+        const defs = []; // [이름, 정의, 그것이 든 맨 위 덩어리의 줄] — 이름마다 처음 것만(marked 의 규칙)
+        lexer.tokens.links = new Proxy(Object.create(null), { set: (own, name, def) => { defs.push([name, def, line]); own[name] = def; return true; } });
+        lexer.blockTokens(src.replace(/\r\n?/g, "\n"), lexer.tokens);
+        settle(lexer.tokens);
+        queued[lexer.tokens.length] = lexer.inlineQueue.length;
+        lexer.tokens.links = {}; // 돌려주는 정의는 이 글의 것만 — 아래에서 앞부분의 것과 잇는다
+        return { tokens: lexer.tokens, queue: lexer.inlineQueue, defs, lines, queued, last, clipped };
+      };
+
+      /**
+       * 긴 글은 **작업 스레드에서** 나눈다 — 정규식 한 번이 폭주해도 화면은 멈추지 않고, 시한이 지나면 스레드를 끝낸다(부른 쪽이 원문을 보인다).
+       *  스레드의 코드는 이 파일 그대로다(맨 아래). 여기서 하는 것은 글자를 덩어리로 나누는 것뿐이고, 링크·정화·그리기는 화면이 한다.
+       */
+      const splitMarkdownAside = (src, cancelled) => new Promise((resolve, reject) => {
+        const worker = new Worker("/js/markdown.js");
+        const finish = (settle, value) => { clearTimeout(limit); clearInterval(watch); worker.terminate(); settle(value); };
+        const fail = () => finish(reject, new Error("markdown split failed")); // 내부 신호
+        const limit = setTimeout(fail, MD_SPLIT_MS);
+        const watch = setInterval(() => { if (cancelled()) finish(resolve, null); }, 200); // 그만둔 글이면 스레드도 바로 끝낸다
+        worker.onmessage = ({ data }) => (data ? finish(resolve, data) : fail());
+        worker.onerror = worker.onmessageerror = fail;
+        worker.postMessage(src);
+      });
+
+      /**
+       * 묶음을 여기서 끊어도 되나 — 끝에 붙인 표식이 `body` 바로 아래에 남았으면 모두 닫힌 것이다.
+       *  표식이 둘인 이유: `<template>` 은 열린 표 안에서도 제자리에 남고, `<i>` 는 안 닫힌 굵게·링크를 이어받는다.
+       *  "hidden" = 감추는 태그나 표 안 — 끊으면 감춘 글이 드러나거나 표가 풀린다.
+       */
+      const MD_END_MARK = '<template data-md-end="1"></template><i data-md-end="1"></i>';
+      const markdownOpenState = (doc) => {
+        const marks = Array.from(doc.body.querySelectorAll("[data-md-end]"));
+        if (marks.length !== 2) return "hidden";
+        let state = "closed";
+        for (const mark of marks) {
+          for (let el = mark.parentElement; el && el !== doc.body; el = el.parentElement) {
+            const tag = el.tagName.toLowerCase();
+            if (MD_HIDDEN_TAGS.has(tag) || /^(?:table|tbody|thead|tfoot|tr|td|th|select|svg|math)$/.test(tag)) return "hidden";
+            if (MD_ALLOWED_TAGS.has(tag)) state = "open"; // 그 밖은 정화기가 벗기는 태그라 끊어도 같다
+          }
         }
-        let at = 0;
-        /** 한 줄짜리 조각을 지나가고 시작한 자리를 돌려준다(없으면 -1, 자리는 그대로). */
-        const pass = (piece) => {
-          const i = text.indexOf(piece, at);
-          if (i >= 0) at = i + piece.length;
-          return i;
-        };
-        const linesOf = (raw) => raw.split("\n").map((l) => l.trim()).filter(Boolean);
-        const found = [];
-        let marks = []; // 이 덩어리의 링크와 HTML 조각 — 서식 화면과 같은 앞뒤로 정화한다(감추는 태그 속 링크는 거기서 빠진다)
-        const visit = (t, inTable) => {
-          if (t.type === "table") {
-            const lines = t.raw.split("\n"); // 머리 · 구분 · 행…
-            [t.header, ...t.rows].forEach((cells, i) => {
-              const start = pass(lines[i === 0 ? 0 : i + 1].trim());
-              const end = at;
-              if (start >= 0) at = start;
-              for (const cell of cells) visit(cell, true);
-              at = end;
-            });
-            return;
-          }
-          const kids = t.items || t.tokens;
-          if (t.task) {
-            pass(/\[[ xX]\]/.exec(t.raw)[0]);
-            if (kids.length === 0) return; // 빈 할 일 — 표시가 전부다
-          }
-          if (t.type !== "link" && kids && kids.length > 0) {
-            for (const kid of kids) visit(kid, inTable);
-            return;
-          }
-          const raw = t.raw === undefined ? t.text : t.raw; // 표의 칸은 `raw` 가 없다
-          const places = linesOf(inTable ? raw.replace(/\|/g, "\\|") : raw).map(pass); // 칸 속의 `|` 는 원문에서 `\|` 다
-          // 문서가 HTML 로 적은 `<a>` 는 링크로 살리지 않는다 — 뜻 없는 태그로 바꿔(`span` 은 svg 를 닫아 감춘 것이 드러난다) 정화 뒤의 `<a>` 가 모두 아래에서 만든 것이게 한다.
-          if (t.type === "html") marks.push({ ...t, text: t.text.replace(/<(\/?)a(?=[\s/>]|$)/gi, "<$1x") });
-          if (t.type !== "link" || places.includes(-1)) return;
-          marks.push({ ...t, title: null, tokens: [{ type: "text", text: String(found.length) }] });
-          found.push({ start: places[0], end: at });
-        };
-        const blocks = [];
-        for (const t of lexer.tokens) {
-          marks = [];
-          visit(t, false);
-          if (marks.length > 0) blocks.push({ type: "paragraph", tokens: marks });
-        }
-        if (found.length === 0) return;
-        const box = document.createElement("div");
-        box.innerHTML = markdownTokensToHtml(blocks, refs, opts, docPath);
-        const links = Array.from(box.querySelectorAll("a[data-file-path]"));
+        for (const mark of marks) mark.remove();
+        return state;
+      };
+
+      const PLAIN_LINE_CUT = 4000;
+      const PLAIN_PIECE = new RegExp(`[^]{${PLAIN_LINE_CUT},}?[ -/:-@[-\`{-~](?!\\p{M})|[^]+`, "gu");
+      /**
+       * 원문을 글자 그대로 넣는다. 아주 긴 줄은 따로 배치되는 조각(`.plain-cut`)으로 나눈다 — 한글과 공백이 섞인 한 줄은 배치 시간이 길이의 제곱으로 늘어 창이 멈춘다(2026-12-30).
+       *  글자는 그대로다. 묶여 보여야 할 글자를 가르지 않게 띄어쓰기·문장 부호 뒤에서만 끊는다(그런 자리가 없는 줄은 길어도 빠르다).
+       */
+      const setPlainText = (el, text) => {
         el.textContent = "";
-        let done = 0;
-        for (const a of links) {
-          const f = found[a.textContent];
-          if (!f || f.start < done) continue;
-          a.textContent = text.slice(f.start, f.end);
-          el.append(text.slice(done, f.start), a);
-          done = f.end;
+        let from = 0; // 아직 넣지 않은 첫 글자
+        let at = 0;
+        for (const line of text.split("\n")) {
+          if (line.length > PLAIN_LINE_CUT) {
+            if (at > from) el.appendChild(document.createTextNode(text.slice(from, at)));
+            for (const [piece] of line.matchAll(PLAIN_PIECE)) {
+              const cut = document.createElement("span");
+              cut.className = "plain-cut";
+              cut.textContent = piece;
+              el.appendChild(cut);
+            }
+            from = at + line.length;
+          }
+          at += line.length + 1;
         }
-        el.append(text.slice(done));
+        if (from < text.length) el.appendChild(document.createTextNode(text.slice(from)));
+      };
+
+      /** 정화해 넣은 서식의 뒤처리 — 채팅과 파일 미리보기가 함께 쓴다. `max` = 이보다 긴 코드는 색 없이. */
+      const dressMarkdown = (el, max) => {
+        highlightCodeBlocks(el, max); // 코드블록 언어별 하이라이팅.
+        // ★하이라이팅 **뒤에** 붙인다 — hljs.highlightElement 는 code 안만 건드리지만,
+        //  버튼을 code 밖(pre 직속)에 두므로 순서가 뒤바뀌어도 안전하게 하려는 것도 겸한다.
+        decorateCodeBlocks(el);
+        installCodeCopy();
+        renderMermaidBlocks(el); // ★비동기 — 실패해도 위 렌더는 이미 끝나 있다.
+      };
+
+      const escapeMarkdownText = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+      /**
+       * `box` 에 그린다. 첫 몫은 부르는 즉시 그린다(짧은 글은 그걸로 끝난다). 해석이 실패하면 던진다.
+       *  `split` = 나뉜 글의 한 부분(크기와 상관없이 긴 글로 다룬다) · `more` = 뒤가 더 있다 — 이어질 수 있는 마지막 덩어리는 그리지 않는다 · `refs` = 앞부분에서 모은 링크 정의.
+       *  `onBlocks(el)` = 붙이기 직전의 조각(목차가 제목을 모은다). `alive()` 가 거짓이면 멈추고 null.
+       *  → `{ end, stuck, clipped, refs }` — `end` = 그리지 않은 첫 글자의 자리(다 그렸으면 null) · `stuck` = 거기부터는 서식을 입힐 수 없다 · `clipped` = 사이에 원문으로 둔 것이 있다.
+       */
+      const renderMarkdownInto = async (box, text, { docPath, refs, split, more, onBlocks, alive = () => true } = {}) => {
+        const long = split || text.length > MD_LONG;
+        const src = more ? text : sealFences(text);
+        const { tokens, queue, defs, lines, queued, last, clipped } = (long ? await splitMarkdownAside(src, () => !alive()) : splitMarkdown(src)) || {};
+        if (!tokens || !alive()) return null;
+        const links = Object.create(refs || null); // 같은 이름은 먼저 나온 정의가 이긴다(marked 의 규칙)
+        for (const [name, def, line] of defs) {
+          if (more && line >= last) continue; // 그 덩어리는 뒤가 붙으면 정의가 아니거나 주소가 다를 수 있다 — 다음 부분이 다시 읽는다
+          if (!(name in links)) links[name] = def;
+        }
+        const opts = markdownOptions(src);
+        const lexer = new window.marked.Lexer(opts);
+        lexer.tokens = tokens;
+        const starts = markdownLineStarts(text);
+        let count = tokens.length;
+        if (more) while (count > 0 && lines[count - 1] >= last) count -= 1;
+        const lineAt = (n) => (n < starts.length ? starts[n] : text.length);
+        const charAt = (i) => (i < count ? lineAt(lines[i]) : more ? lineAt(last) : text.length);
+        let cut = clipped;
+        const result = (end, stuck) => {
+          const passed = Object.create(refs || null); // `end` 부터는 다음 부분이 다시 읽는다 — 그 앞의 정의만 넘긴다
+          for (const [name, def, line] of defs) if (!(name in passed) && (end === null || lineAt(line) < end)) passed[name] = def;
+          return { end, stuck, clipped: cut, refs: passed };
+        };
+        const append = (el) => {
+          dressMarkdown(el, long ? MD_INLINE_MAX : undefined);
+          if (onBlocks) onBlocks(el);
+          const added = Array.from(el.childNodes);
+          box.append(...added);
+        };
+        let expanded = 0;
+        const sizes = new Map();
+        /** 링크 하나가 결과에 더하는 글자 — 주소는 퍼센트로 풀려 길어진다. */
+        const sizeOf = (def) => {
+          if (!sizes.has(def)) sizes.set(def, String(def.href || "").replace(/[^\x21-\x7e]/g, "%00%00%00").length + String(def.title || "").length);
+          return sizes.get(def);
+        };
+        let html = "";
+        let from = 0; // 이 묶음의 첫 덩어리
+        let next = MD_BATCH; // 다시 읽어 볼 크기 — 안 닫혔으면 두 배로(제곱으로 늘지 않게)
+        /** 모은 것을 정화해 붙인다. 안 닫혔으면 상태를 돌려주고 그대로 둔다(`force` 면 "open" 도 끊는다). */
+        const flush = (upto, force) => {
+          if (html !== "") {
+            const doc = new DOMParser().parseFromString("<body>" + html + MD_END_MARK, "text/html");
+            const state = markdownOpenState(doc);
+            if (state !== "closed" && !(force && state === "open")) return state;
+            const el = document.createElement("div");
+            el.innerHTML = sanitizeMarkdownDoc(doc, docPath);
+            append(el);
+          }
+          html = "";
+          from = upto;
+          next = MD_BATCH;
+          return "closed";
+        };
+        let sliceEnd = mdNow() + MD_SLICE_MS;
+        for (let i = 0; i < count; i += 1) {
+          if (mdNow() > sliceEnd) {
+            await new Promise((done) => setTimeout(done, 0));
+            if (!alive()) return null;
+            sliceEnd = mdNow() + MD_SLICE_MS;
+          }
+          const t = tokens[i];
+          if (long && t.raw.length > MD_LONG) {
+            // 원문으로 두면 그 안에서 열린 태그를 잃는다 — 뒤의 글이 감춰져야 할 것인지 알 수 없게 되면 거기서부터 모두 원문이다.
+            if ((t.type !== "code" && MD_TAG_LIKE.test(t.raw)) || flush(i, true) !== "closed") return result(charAt(from), true);
+            const pre = document.createElement("pre");
+            pre.className = "md-raw";
+            setPlainText(pre, text.slice(charAt(i), charAt(i + 1)));
+            box.appendChild(pre);
+            cut = true;
+            from = i + 1;
+            continue;
+          }
+          for (let q = queued[i]; q < queued[i + 1]; q += 1) {
+            const item = queue[q];
+            if (long && item.src.length > MD_INLINE_MAX) {
+              if (MD_TAG_LIKE.test(item.src)) return result(charAt(from), true);
+              item.tokens.push({ type: "text", raw: item.src, text: escapeMarkdownText(item.src) });
+              cut = true;
+              continue;
+            }
+            // marked 는 문단마다 정의 이름 전부를 훑는다 — 그 문단에 나온 이름만 보이게 한다(찾기는 원형으로 전부 된다).
+            const own = Object.create(links);
+            for (const [, name] of item.src.matchAll(/\[((?:\\.|[^[\]\\])*)\]/g)) {
+              if (name in links) own[name] = links[name];
+              const def = links[name.replace(/\s+/g, " ").toLowerCase()]; // marked 가 찾는 방법
+              if (def) expanded += sizeOf(def);
+            }
+            if (expanded > MD_REFS_MAX) return result(charAt(from), true);
+            lexer.tokens.links = own;
+            lexer.inlineTokens(item.src, item.tokens);
+          }
+          html += markdownBlockHtml(t, links, opts); // 덩어리마다 한 번만 — marked 가 할 일 목록의 토큰을 바꾼다
+          if (html.length < next) continue;
+          const state = flush(i + 1);
+          if (state === "closed") continue;
+          next = html.length * 2;
+          if (!long || charAt(i + 1) - charAt(from) <= MD_LONG) continue;
+          if (state === "hidden") return result(charAt(from), true);
+          flush(i + 1, true);
+        }
+        if (more) {
+          const end = charAt(flush(count) === "closed" ? count : from);
+          return result(end, end === 0);
+        }
+        if (html !== "" && flush(count) !== "closed") {
+          // 글의 끝 — 안 닫힌 채 끝나는 것은 브라우저가 닫는다(`renderMarkdown` 과 같다).
+          const el = document.createElement("div");
+          el.innerHTML = sanitizeMarkdownHtml("<body>" + html, docPath);
+          append(el);
+        }
+        return result(null, false);
       };
       // 봇 답변=마크다운(innerHTML, sanitize 후), 사용자/오류=평문(textContent). `docPath` = 파일을 보여 줄 때만, 그 문서의 절대 경로.
       const setChatBody = (msgEl, text, asMarkdown, docPath) => {
@@ -642,12 +817,7 @@
             //  원문을 여기 걸어 두면 복사 핸들러가 그걸 집는다(재조립·역변환 없음 —
             //  렌더된 HTML 을 마크다운으로 되돌리는 건 원리적으로 손실이다).
             msgEl.dataset.mdSrc = src;
-            highlightCodeBlocks(msgEl); // 코드블록 언어별 하이라이팅.
-            // ★하이라이팅 **뒤에** 붙인다 — hljs.highlightElement 는 code 안만 건드리지만,
-            //  버튼을 code 밖(pre 직속)에 두므로 순서가 뒤바뀌어도 안전하게 하려는 것도 겸한다.
-            decorateCodeBlocks(msgEl);
-            installCodeCopy();
-            renderMermaidBlocks(msgEl); // ★비동기 — 실패해도 위 렌더는 이미 끝나 있다.
+            dressMarkdown(msgEl);
             return;
           } catch (e) {
             // 폴백: 평문.
@@ -659,3 +829,13 @@
         msgEl.textContent = src;
       };
 
+      // 작업 스레드로 불렸을 때(`splitMarkdownAside`) — 글을 받아 나눈 것을 돌려준다. 못 나누면 null.
+      if (typeof document === "undefined" && typeof importScripts === "function") {
+        self.window = self;
+        importScripts("/marked.min.js");
+        self.onmessage = ({ data }) => {
+          let got = null;
+          try { got = splitMarkdown(data); } catch { /* 해석기가 못 읽는 글 — 화면이 원문을 보인다 */ }
+          self.postMessage(got);
+        };
+      }

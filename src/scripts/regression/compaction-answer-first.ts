@@ -68,9 +68,11 @@ export const check: RegressionCheck = {
       if (e.type === "llm.history_trimmed") trims.push(e.payload as never);
     });
     const trimsOf = (tk: string) => trims.filter((t) => t.threadKey === tk);
-    /** 빠진 수를 모델에게 그대로 말했나. */
-    const noted = (r: { history: number; unsummarized: number; sent: string }): boolean =>
-      r.sent.includes(`앞선 대화 ${r.unsummarized - r.history}개가 길이 때문에`) && r.sent.includes("search_conversations");
+    /** 빠지거나 줄인 수를 모델에게 그대로 말했나 — 사용자에게 알린 수(마지막 이벤트)와 같아야 한다. 요약을 줄인 한 곳은 요약 안의 표시로 말한다. */
+    const noted = (r: { history: number; unsummarized: number; sent: string }, tk: string): boolean => {
+      const t = trimsOf(tk).at(-1);
+      return t !== undefined && t.droppedTurns === r.unsummarized - r.history && r.sent.includes(H.droppedTurnsNote(t.droppedTurns, t.clippedTurns));
+    };
     /** 다음 요청이 지금 상태 그대로 창에 들어가는가 — 제품 판정 그대로(전제 확인용). */
     const fitsNow = (tk: string): boolean => {
       const wm = getThreadSummary(tk)?.compactedThrough ?? 0;
@@ -142,8 +144,8 @@ export const check: RegressionCheck = {
         calls = 0;
         const d = await request(D);
         out.push(assert(
-          "★★넘치는 요청도 요약 0회로 바로 답한다 — 최근 것부터 실리고, 빠진 수를 모델과 사용자에게 알린다",
-          mCalls === 0 && m.history > 0 && m.history < m.unsummarized && m.sent.includes(newest) && noted(m) && told.length === 1 && told[0]!.droppedTurns === m.unsummarized - m.history,
+          "★★넘치는 요청도 요약 0회로 바로 답한다 — 모든 행이 실리되 앞선 긴 행은 앞·뒤만, 줄인 수를 모델과 사용자에게 알린다",
+          mCalls === 0 && m.history === m.unsummarized && m.sent.includes(newest) && m.sent.length - 90 * (m.history + 2) <= 200_500 && noted(m, M) && told.length === 1 && told[0]!.clippedTurns > 0,
           { mCalls, history: m.history, unsummarized: m.unsummarized, told },
         ));
         out.push(assert("★답한 뒤 접기가 끝나면 다음 요청은 빠짐 0 · 알림 0(모델 문장도 없음)",
@@ -200,7 +202,7 @@ export const check: RegressionCheck = {
         const t = await request(T);
         const p = await request(P, "붙여넣기 " + "로".repeat(70_000));
         out.push(assert("★요약·이번 프롬프트 때문에 넘쳐도 요약 0회로 바로 답하고 빠진 것을 알린다(판정이 둘 다 센다)",
-          shortFits && calls === 0 && t.history < t.unsummarized && noted(t) && p.history > 0 && p.history < p.unsummarized && noted(p),
+          shortFits && calls === 0 && [T, P].every((tk) => trimsOf(tk)[0]!.clippedTurns > 0) && noted(t, T) && noted(p, P),
           { shortFits, calls, t: [t.history, t.unsummarized], p: [p.history, p.unsummarized] }));
       }
 
@@ -213,7 +215,7 @@ export const check: RegressionCheck = {
         const b = H.historyForRequest(stored, opt(S, 5_000));
         const size = b.summary.length + b.turns.reduce((n: number, x: { content: string }) => n + x.content.length, 0);
         out.push(assert("★작은 창: 거절하지 않고 최근 턴부터 싣는다 · 요약은 앞·뒤를 남기고 줄어 최신 턴을 밀어내지 않는다 · 한계 안",
-          b.turns.length === 2 && b.turns[1].content === "최신질문" && b.summary.startsWith("요약머리") && b.summary.includes("요약꼬리") && b.summary.includes("앞선 대화 1개") && size + 500 <= 5_000,
+          b.turns.length === 3 && b.turns[0].content.startsWith("옛") && b.turns[2].content === "최신질문" && b.summary.startsWith("요약머리") && b.summary.includes("요약꼬리") && b.summary.includes("앞선 대화 1개는") && size + 500 <= 5_000,
           { turns: b.turns.length, summary: b.summary.length, size }));
         const L = keyOf("bounded-one");
         const one = H.historyForRequest({ allTurns: [turn(1, "앞" + "가".repeat(20_000) + "뒤")], watermark: 0, summary: "" }, opt(L, 5_000));
@@ -233,7 +235,7 @@ export const check: RegressionCheck = {
             size: r.summary.length + r.turns.reduce((n: number, x: { content: string }) => n + x.content.length, 0) };
         });
         out.push(assert("★보통 창에서 긴 붙여넣기가 자리를 얼마나 쓰든 요약의 앞·뒤와 바로 앞 문답이 함께 실리고 · 넘는 양은 묶여 있다",
-          soft.every((x) => x.ends && x.turns.slice(-2).join() === "직전질문,직전답" && x.size <= Math.max(200_000 - x.fixedChars, 20_100)) && soft[0]!.turns.length === 4 && soft.at(-1)!.turns.length < 4, soft));
+          soft.every((x) => x.ends && x.turns.slice(-2).join() === "직전질문,직전답" && x.size <= Math.max(200_000 - x.fixedChars, 20_100)) && soft.every((x) => x.turns.length === 4), soft));
         // 직전 문답 중 하나가 아주 길어도 둘 다 받는다 — 긴 것은 앞·뒤를 남긴다(외부 실행기와 같은 약속).
         const big = "머리" + "붙".repeat(250_000) + "꼬리";
         const pair = [[big, "짧은답"], ["짧은질문", big], [big, big]].flatMap(([q, a]) => [[200_000, false], [30_000, true]].map(([capChars, bounded]) => {
@@ -277,11 +279,11 @@ export const check: RegressionCheck = {
           console.warn = realWarn;
         }
         const line = warns.find((w) => w.includes("창 안전망이 이력을 잘랐다")) ?? "";
-        const dropped = r.unsummarized - r.history;
+        const cut = trimsOf(Q)[0]?.clippedTurns ?? 0;
         out.push(assert(
-          "★창 안전망이 턴을 버리면 버린 수와 threadKey 를 로그에 남긴다(조용한 손실 금지)",
-          dropped > 0 && line.includes(`${dropped}턴 버림`) && line.includes(`threadKey=${Q}`),
-          { dropped, line },
+          "★창 안전망이 이력을 줄이면 버린 수·줄인 수와 threadKey 를 로그에 남긴다(조용한 손실 금지)",
+          cut > 0 && line.includes(`${r.unsummarized - r.history}턴 버림`) && line.includes(`${cut}곳 가운데 생략`) && line.includes(`threadKey=${Q}`),
+          { cut, line },
         ));
       }
 
@@ -292,7 +294,7 @@ export const check: RegressionCheck = {
         const call = (id: string, args: unknown) => ({ type: "function_call" as const, call_id: id, name: "Read", arguments: JSON.stringify(args) });
         const res = (id: string, output: string) => ({ type: "function_call_output" as const, call_id: id, output });
         const S0 = 6_000;
-        const rows: { k: number; calls: number; dropped: number; index: number; told: boolean; size: number }[] = [];
+        const rows: { k: number; calls: number; cut: number; index: number; told: boolean; size: number }[] = [];
         for (let k = 0; k < 56; k++) {
           const W = keyOf(`edge-${k}`);
           clearThreadSummary("http-bridge", W);
@@ -311,14 +313,15 @@ export const check: RegressionCheck = {
           }
           calls = 0;
           const r = await request(W);
-          const dropped = r.unsummarized - r.history;
-          rows.push({ k, calls, dropped, index, told: trimsOf(W).length === 1 && noted(r), size: r.history * 1_003 + S0 + index + PROMPT.length });
+          const cut = r.unsummarized - r.history + (trimsOf(W)[0]?.clippedTurns ?? 0);
+          // 메시지 틀(약 90자)을 뺀 실제 글자.
+          rows.push({ k, calls, cut, index, told: trimsOf(W).length === 1 && noted(r, W), size: r.sent.length - 90 * (r.history + 2) });
         }
-        const wrong = rows.filter((x) => x.calls !== 0 || (x.dropped > 0) !== x.told || x.size > 201_000);
+        const wrong = rows.filter((x) => x.calls !== 0 || (x.cut > 0) !== x.told || x.size > 201_000);
         out.push(assert(
           "★접힌 도구 목록이 붙는 대화의 경계 근처 어느 크기에서도 요약 0회 · 상한 안 · 빠졌을 때만 알린다 · 훑기가 «전부» 와 «일부» 를 둘 다 지났다",
-          rows[0]!.index > 0 && wrong.length === 0 && rows[0]!.dropped === 0 && rows.at(-1)!.dropped > 0,
-          { index: rows[0]!.index, wrong, firstDrop: rows.find((x) => x.dropped > 0)?.k },
+          rows[0]!.index > 0 && wrong.length === 0 && rows[0]!.cut === 0 && rows.at(-1)!.cut > 0,
+          { index: rows[0]!.index, wrong, firstCut: rows.find((x) => x.cut > 0)?.k },
         ));
       }
     } finally {

@@ -10,13 +10,13 @@ import { withReceivedUsage } from "../partial-failure.js";
  *  1) 도구 호출 단위 = bypass. Claude Code 의 `bypassPermissions` 와 동일.
  *  2) 능력 도입 단위 + 명백히 위험한 도구 = 비서(LLM)가 능동 평가 → 사용자 승인.
  *
- * Claude Code 능력 발견 — **SDK 격리 모드** (settingSources 미설정,
- * runtimeTypes.d.ts L504). SDK 는 `.claude/{skills,agents,commands}` 를 자동
- * 발견하지 않는다. 따라서 tiguclaw 컨벤션(`<home>`/`<cwd>`/plugins)에서
+ * 티구클로 능력 발견 — SDK 의 `.claude` 자동 발견에 기대지 않는다. tiguclaw 컨벤션(`<home>`/`<cwd>`/plugins)에서
  * `discoverSkills`/`discoverAgents` 로 직접 인덱스를 구성해 시스템 채널에 주입
  * + 서브에이전트는 `options.agents` 로 주입(SDK native Task tool 이 실행) +
  * 스킬 실행은 invoke_skill MCP — codex 어댑터와 parity (원칙 1·2).
- * 이중 노출 방지: settingSources 를 켜지 말 것 (아래 options 가드 주석 참조).
+ * ★`settingSources` 를 안 적으면 SDK 는 사용자·프로젝트의 Claude 설정 파일을 **모두 읽는다**(0.3.341 실측 — 종전 주석의
+ *  «미설정 = 격리» 는 틀렸다). `CLAUDE.md`·`.claude` 훅·등록하지 않은 MCP 가 지금도 Claude 턴에 적용된다. 끄려면 같은 파일의 차단 훅과
+ *  거부 규칙이 함께 사라지는 문제를 먼저 풀어야 한다: `docs/decisions/2026-12-30-claude-settings-isolation.md`.
  *
  * Memory Round 2 변경 (contract `_workspace/memory_round2_architect_contract.md`):
  *  - AGENT.md (1층 self markdown, 런타임 홈 hub) 시스템 채널 주입.
@@ -66,6 +66,7 @@ import { REGION_A_SYSTEM_PROMPT as SYSTEM_PROMPT } from "./_shared-sysprompt.js"
 import { buildActivityDetail } from "./_activity-detail.js";
 import { claudeStreamMark, createRequestTimeline } from "./_request-timing.js";
 import { buildActivityDiff, buildActivityFile } from "./_activity-diff.js";
+import { buildActivityInput, cutToJsonSize } from "./_activity-input.js";
 import { buildActivityOutput } from "./_activity-output.js";
 import { createDeltaStream } from "./_delta-stream.js";
 import { DISALLOWED_TOOLS } from "../../../auth/permissions.js";
@@ -92,7 +93,7 @@ import {
   splitSystemContext,
 } from "../../prompt-assembly.js";
 import { formatEnvContext } from "../../runtime-env.js";
-import { stripInternalRuntimeScaffolding } from "../../outbound-sanitize.js";
+import { redactSecrets, stripInternalRuntimeScaffolding } from "../../outbound-sanitize.js";
 import { createMemoryMcpServer } from "../../memory-mcp.js";
 import { resolveJsonlPath, retrieveContext } from "../../memory.js";
 import { sdkSummaryThrough, type CodexTurn } from "../../../store/memory.js";
@@ -195,6 +196,7 @@ import type {
   TurnContextPolicy,
 } from "../types.js";
 import { claudeFlagSettings } from "../types.js";
+import { createGaugeReporter } from "../../context-gauge.js";
 import { invalidateSessionContext } from "../../session-context.js";
 import { loadAutoCompactWindowCommon, loadModelAutoCompactWindows } from "../../settings.js";
 import { lookupContextWindow } from "../context-windows.js";
@@ -241,6 +243,11 @@ const PAYLOAD_FIELD_CAP = 2048;
 // ExitPlanMode 계획 전용 캡 — 계획은 detail(1줄) 대신 전체를 보여줘야 하므로 넉넉히(16KB).
 // 현실적 계획은 대개 몇 KB. 과대 payload(bus/DB) 방지를 위한 상한.
 const PLAN_FIELD_CAP = 16384;
+// 직렬화 상한도 함께 — 제어문자뿐인 계획이 `input` 과 함께 이벤트 저장 상한(64,000자)을 넘기면 둘 다 버려진다.
+const capPlan = (s: string): string => {
+  const kept = cutToJsonSize(s.slice(0, PLAN_FIELD_CAP), 40000);
+  return kept.length < s.length ? kept + "\n\n…" : s;
+};
 const truncateForBus = (v: unknown): unknown => {
   if (v === null || v === undefined) return v;
   let s: string;
@@ -739,12 +746,8 @@ export const runClaude = async (
 
   const discoveredAgents: Agent[] = depth === 0 ? await discoverAgents(cwd) : [];
 
-  // ⚠ settingSources 미설정 = SDK 격리 모드 (sdk runtimeTypes.d.ts L504).
-  //   .claude/{skills,agents,commands} 자동 발견 안 됨 → 아래 수동 스킬 인덱스 prepend
-  //   + options.agents 주입 + invoke_skill MCP 가 유일 소스 (중복 0). settingSources 를
-  //   켜면 SDK 자동발견과 이중 노출(스킬 인덱스 중복 / agents 키 충돌)되므로, 켜려면
-  //   수동 prepend/주입을 동시에 제거할 것. (V9 런타임 홈 = tiguclaw 컨벤션 사용 =
-  //   settingSources OFF 가 의도, ADR 2026-05-24-v9-runtime-home.)
+  // 스킬·에이전트는 아래 수동 색인과 도구가 유일한 소스다. SDK 의 `.claude/{skills,agents}` 자동 발견은 그 도구(Skill·Agent)를
+  //   막아 두어 쓰이지 않는다. ⚠ `settingSources` 를 안 적은 지금은 격리가 아니다 — 파일 헤더 참조.
   // lean 도구 정책 (2026-06-15, architect §2a I-2). claude *가 child 로 실행되는* 경로
   // (부모 codex/openai 가 anthropic 티어 agent spawn → runRegionA → runClaude(childInput))
   // 에서 toolPolicy 를 자기 도구 집합에서 해석. claude 가 부모로 SDK Task 를 돌리는
@@ -958,9 +961,8 @@ export const runClaude = async (
 
   // PreToolUse/PostToolUse 훅 배선 — Phase 1 (2026-07-24, 계약 §3.2·O1 실측).
   // settings.json 의 `hooks` 는 hook-runner(`runHooks`)만 읽는 유일 소스다. 여기서
-  // 쓰는 `options.hooks` 는 filesystem settings 로딩(`settingSources`, 위 §L11-17
-  // 가드로 계속 미설정)과 무관한 SDK 의 순수 JS 콜백 슬롯이라, settings.json 훅을
-  // 중복 로드하지 않는다(이중실행 위험 0 — O1, `_workspace/hooks_phase1_O1_claude_doubleload.md`).
+  // 쓰는 `options.hooks` 는 SDK 의 순수 JS 콜백 슬롯이라 티구클로 훅을 두 번 돌리지 않는다
+  // (O1, `_workspace/hooks_phase1_O1_claude_doubleload.md`). Claude 자신의 `.claude` 훅은 이와 별개로 SDK 가 돌린다(파일 헤더).
   // 두 콜백 모두 이 파일이 아니라 `runPreToolUseHooks`/`runPostToolUseHooks` 로
   // 즉시 위임 — codex/openai 와 동일 엔진을 통과해 #2(멀티 LLM 대칭) 를 물리적으로
   // 보장한다(계약 §4-1). 차단 문자열은 `formatToolBlock` 단일 포맷(계약 §2).
@@ -1006,6 +1008,18 @@ export const runClaude = async (
    *  둘 다 이 턴 것으로 인정된 신호만 받는다(`isForeignCompactHook`·`compactSignalUnowned`). 뒤에 턴이 실패·취소·폴백해도 남는다.
    */
   let compactText: { text: string; sessionId: string; jsonlPath: string } | undefined;
+  /** 요청마다의 점유율과 압축 횟수(`context-gauge.ts`). 발송은 SDK 가 하므로 `begin` 은 질의를 띄울 때와 직전 요청이 끝난 때다. */
+  const gauge = createGaugeReporter({
+    threadKey: input.threadKey, channel: idChannel, internal: input.internal, turnBoundary: input.turnBoundary,
+    requestedModel: input.model ?? "", effectiveWindowTokens: () => contextPolicy.effectiveWindowTokens,
+  });
+  /** 이 압축을 이미 셌나 — 모델이 다시 일하거나 새 압축이 시작되면 풀린다(성공 신호는 셋이고 순서가 정해져 있지 않다). */
+  let compactCounted = false;
+  const countCompaction = (): void => {
+    if (compactCounted) return;
+    compactCounted = true;
+    gauge.selfCompacted();
+  };
   let compactKept: { from?: string } | undefined;
   const clearedAtStart = getContextBoundary(idChannel, input.threadKey);
   const shareCompactSummary = (): void => {
@@ -1036,6 +1050,7 @@ export const runClaude = async (
   const noteCompactStart = (): boolean => {
     compactText = undefined;
     compactKept = undefined;
+    compactCounted = false;
     compactLastFailure = undefined; // 새 시작을 봤다 — 그 뒤 실패는 앞 실패의 중복이 아니다(숨기지 않는다).
     if (!turnResultSeen) return true;
     compactForeignSeen = true;
@@ -1064,7 +1079,10 @@ export const runClaude = async (
     compactLastFailure = end.kind === "failed" ? end.reason : undefined;
     // SDK 가 이 대화를 실제로 접었다 — 압축 전 측정은 지금 맥락이 아니다(«현재 세션 컨텍스트» 무효화, 이력 요약 저장과 같은 함수).
     //  이 요청이 정상으로 끝나면 저장 뒤 새 측정이 들어오고, 실패·취소면 «미측정» 이 남는다. 실패·끝남(결과 모름)은 무효화하지 않는다.
-    if (end.kind === "compacted") invalidateSessionContext(input.threadKey);
+    if (end.kind === "compacted") {
+      invalidateSessionContext(input.threadKey);
+      countCompaction();
+    } else if (end.kind === "ended") gauge.unsure(); // 됐는지 모른다 — 횟수를 정확하다고 말하지 않는다
     try {
       const base = { threadKey: input.threadKey, adapter: "claude" as const };
       const elapsed = startedAt !== null ? { elapsedMs: at - startedAt } : {};
@@ -1127,6 +1145,8 @@ export const runClaude = async (
         const m = msg.compact_metadata;
         compactKept = { from: m?.preserved_messages?.uuids[0] ?? m?.preserved_segment?.head_uuid };
         shareCompactSummary();
+        // 훅 없는 압축(미리 만든 요약 재사용)은 구간이 안 열려 끝 발행이 없다 — SDK 가 남긴 경계가 확정 신호라 여기서 센다.
+        if (compactStartedAt === null) countCompaction();
       }
       return noteCompactSuccess();
     }
@@ -1254,6 +1274,7 @@ export const runClaude = async (
             compactForeignSeen = false;
             try {
               compactStartedAt = Date.now();
+              compactCounted = false; // 앞 구간을 닫으며 셌더라도 이건 새 압축이다
               getEventBus().publish({
                 type: "llm.compacting",
                 ts: Date.now(),
@@ -1456,7 +1477,7 @@ export const runClaude = async (
     //  그래도 아래에서 **사유를 로그에 남긴다**: 계정 설정은 사용자마다 다르고, 꺼져 있으면
     //  «적었는데 왜 안 빨라지지» 를 답할 길이 그것뿐이다.
     // ★자동 압축 창(위 `autoCompactWindow`)도 **같은 `settings` 객체**에 합친다(2026-11-28) — 따로 펼치면
-    //  뒤 것이 앞 것을 덮는다. 둘 다 없으면 `settings` 키 자체가 없다(현행과 같은 옵션).
+    //  뒤 것이 앞 것을 덮는다. Claude 자동 기억과 계정 커넥터를 끄는 값도 여기 늘 실린다(2026-12-30).
     ...claudeFlagSettings(input.speed, autoCompactWindow),
     abortController: effectiveAc,
     // AskUserQuestion 차단(2026-07-17) — claude 전용 SDK 네이티브 도구. tiguclaw 인터랙티브
@@ -1781,6 +1802,7 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
   let turnCredential = "";
   const buildQuery = (o: Options) => {
     turnCredential = turnCredentialKey(o.env ?? process.env);
+    gauge.begin();
     return input.steering === undefined
       ? sdk({ prompt: promptWithMemory, options: o }) // 현행 경로 — 바이트 동일(회귀 0).
       : sdk({
@@ -1807,7 +1829,10 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
    */
   let turnHadFailure = false;
   let lastModel: string | null = null;
-  const requestUsage = createClaudeRequestUsage();
+  const requestUsage = createClaudeRequestUsage((r) => {
+    gauge.finish(r);
+    gauge.begin(); // 다음 요청은 이 뒤에 떠난다
+  });
   let lastUsage:
     | {
         inputTokens: number;
@@ -1996,6 +2021,7 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
     if (msg.type === "assistant" || msg.type === "stream_event" || msg.type === "user" || msg.type === "result") {
       compactLastFailure = undefined;
       if (compactSuccess !== undefined) closeCompaction();
+      compactCounted = false;
     }
     if (steeringHeldOpen && (msg as { type: string }).type === "command_lifecycle") {
       if ((msg as { state?: unknown }).state === "started") heldTurnStarted = true;
@@ -2495,6 +2521,7 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
                 : undefined;
             const detail = buildActivityDetail(normInput);
             const diff = buildActivityDiff(toolName, normInput, cwd);
+            const shownInput = buildActivityInput(toolName, normInput);
             // 읽은 파일(Read) — SDK Read 와 file-ops Read 모두 이 `cwd` 로 경로를 푼다(위 options.cwd·createFileOpsMcpServer(cwd)).
             const file = buildActivityFile(toolName, normInput, cwd);
             // ExitPlanMode(plan 모드 계획 승인) — 전체 계획을 잘리지 않게 실어 대시보드가
@@ -2503,7 +2530,7 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
               toolName === "ExitPlanMode" &&
               normInput &&
               typeof normInput.plan === "string"
-                ? normInput.plan.slice(0, PLAN_FIELD_CAP)
+                ? capPlan(redactSecrets(normInput.plan))
                 : undefined;
             {
               // 부모 top-level tool_use. 서브에이전트 spawn 이면 관측 잡 등록.
@@ -2594,6 +2621,7 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
                   ...(diff !== undefined ? { diff } : {}),
                   ...(file !== undefined ? { file } : {}),
                   ...(plan !== undefined ? { plan } : {}),
+                  ...(shownInput !== undefined ? { input: shownInput } : {}),
                   // ★알려진 회귀 (2026-08-08, 레드팀 F2): 스텝→잡카드 점프가 죽었다.
                   //  종전엔 SDK Task 등록 시점의 jobId 를 여기 실어 대시보드가 칩 클릭으로
                   //  해당 잡카드로 스크롤·하이라이트했다. `spawn_agent` 은 **MCP 도구가
@@ -2799,6 +2827,7 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
       if (lastSessionId !== undefined) retiredCompactSessions.add(lastSessionId);
       if (typeof options.resume === "string") retiredCompactSessions.add(options.resume);
       closeCompaction();
+      compactCounted = false; // 새 시도의 압축은 별개다
       compactLastEnd = undefined; // 새 시도의 신호는 옛 시도의 끝과 중복이 아니다.
       compactLastFailure = undefined;
       resultText = undefined;

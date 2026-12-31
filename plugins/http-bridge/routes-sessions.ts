@@ -12,6 +12,7 @@ import { SESSION_STORAGE_CHANNEL, getSessionModelProfile, listThreads, sessionDi
 import { readJsonBody, bodyErrorStatus } from "./http-body.js";
 import { getLineage } from "../../src/store/thread-members.js";
 import type { RouteCtx } from "./route-ctx.js";
+import { readGauge } from "../../src/core/context-gauge.js";
 import { readSessionContext } from "../../src/core/session-context.js";
 
 /**
@@ -27,6 +28,7 @@ export const sessionPreview = (recent: ReadonlyArray<Pick<ChatLogEntry, "text" |
 
 /**
  * `/session-context?threadKey=<대화>` — 그 대화의 **마지막 완료 메인 요청 측정 한 묶음**(`core/session-context.ts`). 읽기 전용·원문 없음.
+ * `gauge` = 메인 게이지의 지금 값(요청마다 바뀐다 — `core/context-gauge.ts`, 이후 변화는 `context.gauge` 이벤트).
  * 사람과의 대화가 아니면(매니저·에이전트·내부 키) 묶음은 언제나 없다. 이후 변화는 `session.context` 이벤트로 온다(폴링 없음).
  */
 export const handleSessionContext = async (ctx: RouteCtx): Promise<void> => {
@@ -35,7 +37,7 @@ export const handleSessionContext = async (ctx: RouteCtx): Promise<void> => {
     writeJson(ctx.res, 400, { error: "threadKey required" });
     return;
   }
-  writeJson(ctx.res, 200, readSessionContext(threadKey));
+  writeJson(ctx.res, 200, { ...readSessionContext(threadKey), gauge: readGauge(threadKey) });
 };
 
 export const handleSessions = async (ctx: RouteCtx): Promise<void> => {

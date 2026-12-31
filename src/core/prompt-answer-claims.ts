@@ -15,13 +15,20 @@ import { randomUUID } from "node:crypto";
 /** 텔레그램 `PROMPT_OPTION_CAP` 과 같은 크기 — 같은 이유(콜백 맵 상한)로 같은 수명이어야 두 채널의 «만료» 가 갈리지 않는다. */
 export const PROMPT_ID_CAP = 500;
 
+/** 물어본 카드 그대로 — 답이 오면 모델에 배경으로 준다(`prompt-answer-context.ts`). */
+export interface PromptCard {
+  question: string;
+  options: { label: string; value: string }[];
+  note?: string;
+}
+
 /** id → 닫혔나. 삽입 순서 = 발급 순서(오래된 것부터 뺀다). */
-const ledger = new Map<string, { closed: boolean; replyToSession?: string }>();
+const ledger = new Map<string, { closed: boolean; replyToSession?: string; card?: PromptCard }>();
 
 /** 새 질문 id 를 발급해 «열림» 으로 둔다. */
-export const issuePromptId = (replyToSession?: string): string => {
+export const issuePromptId = (replyToSession?: string, card?: PromptCard): string => {
   const id = randomUUID();
-  ledger.set(id, { closed: false, replyToSession });
+  ledger.set(id, { closed: false, replyToSession, card });
   while (ledger.size > PROMPT_ID_CAP) {
     const oldest = ledger.keys().next().value;
     if (oldest === undefined) break;
@@ -54,6 +61,15 @@ export const reopenPromptAnswer = (id: string): boolean => {
 
 /** 답을 처리할 세션은 발급자가 정한다 — 표시 탭·클라이언트가 바꾸지 못한다. */
 export const promptReplySession = (id: string): string | undefined => ledger.get(id)?.replyToSession;
+
+/** 그 질문의 카드 — **답을 처리할 그 대화**에서만 준다. 대장에 없거나 다른 대화면 없다. */
+export const promptCardFor = (id: string, session: string): PromptCard | undefined => {
+  const entry = ledger.get(id);
+  return entry?.replyToSession === session ? entry.card : undefined;
+};
+
+/** 아직 답할 수 있는 질문인가 — 답을 받았거나 대장에서 빠졌으면 아니다. 큐 취소로 다시 열리면 참으로 돌아온다. */
+export const isPromptOpen = (id: string): boolean => ledger.get(id)?.closed === false;
 
 /** 검사용 — 대장을 비운다. */
 export const __resetPromptClaimsForTest = (): void => ledger.clear();

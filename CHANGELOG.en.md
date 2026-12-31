@@ -8,6 +8,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Expand inputs for new tool runs in the dashboard and copy the displayed text. Secrets missed by existing redaction rules may appear in input details and history.
+
+### Changed
+
+- Clicking an HTML file in the dashboard now opens the original file in a browser. Unlike in v0.95.0, scripts in the file can run and connect to outside addresses, so only open files you trust. [What happens for each file type](docs/features.en.md#opening-files-and-the-file-menu)
+
+- Chrome tabs now show the filename and extension instead of `file-open` for images and untitled PDFs opened from the dashboard.
+
+- New conversations on Claude no longer read Claude's own automatic memory or use MCP servers connected to your claude.ai account. Conversations already under way may still contain memory that was read earlier. Move anything you need into tiguclaw's memory or `AGENT.md`, and register the MCP servers you want to keep in tiguclaw. Your existing memory files aren't deleted.
+
+### Security notes
+
+- Even when tiguclaw disables hooks and MCP servers in an unregistered folder, the Claude SDK may independently read the folder’s settings and run them. The notice arrives after delegation starts and does not prevent execution.
+- Listing tool names under `tools:` does not enforce an allowlist for delegated work. `tools: none` excludes tiguclaw’s default tools, but does not guarantee an empty tool list. A synthetic Claude test showed four tools for a subagent and two for the gateway. Their names and whether they could be called were not verified. Features intentionally allowed, such as app-provided functions and attachment reading, are a separate consideration.
+
+### Fixed
+
+- Fixed an issue that blocked Gemini subscribers from using Gemini with `agy` 1.6.6.
+- When you clicked an option on an earlier question, or typed an answer into its card, the assistant could lose track of which question you meant or take it as an answer to the latest one. Text you type yourself is no longer treated as picking an option.
+- When a model failed and another one took over, the new model didn't get the question the assistant had just asked, or the note that a task report was being sent again.
+- The hooks guide read as if hooks in `.claude/settings.json` ran on every model. They run only when Claude is answering. [Hooks guide](docs/hooks.en.md)
+
 ## [0.95.0] - 2026-12-29
 
 ### Added

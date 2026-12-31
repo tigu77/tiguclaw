@@ -451,14 +451,17 @@ export const check: RegressionCheck = {
     const early = await capped(200);
     out.push(assert("★⑨ codex: 필수 입력만으로 200자 초과 — 조립 전 거부·무전송",
       early.outcome === "threw" && early.calls === 0 && early.text === "Error: codex:gpt-fake: instructions, tools and current input exceed 200 chars; request not sent.", show(early)));
-    type Near = { paste: number; outcome: string; calls: number; chars: number; first: boolean; last: boolean; told: boolean };
+    type Near = { room: number; outcome: string; calls: number; chars: number; first: boolean; last: boolean; told: boolean };
     const nearRun = await child("input-cap-history", 90_000);
-    const near = nearRun.got as Near[], short = nearRun.short as Near[];
+    const near = nearRun.got as Near[], short = nearRun.short as Near[], edge = nearRun.edge as Array<{ outcome: string; calls: number; chars?: number; text: string }>;
+    out.push(assert("★⑨ codex: 이력이 없을 때 요청이 상한과 딱 같으면 보내고, 한 글자라도 넘으면 보내지 않고 이유를 말한다",
+      edge.length === 2 && edge[0]!.outcome === "returned" && edge[0]!.calls === 1 && edge[0]!.chars === 300_000
+        && edge[1]!.outcome === "threw" && edge[1]!.calls === 0 && edge[1]!.text.includes("(300,001 chars) is over the 300,000-char limit"), show(edge)));
     out.push(assert("★⑨ codex: 짧은 말이 많아 글자로는 다 들어가도 요청 전체 상한을 넘으면 거절 대신 최근 것부터 싣고 말한다 · 정말 다 들어가면 빼지 않는다",
       short.length === 4 && short.every((x) => x.outcome === "returned" && x.calls === 1 && x.chars <= 210_000 && x.last && x.told !== x.first)
         && short.some((x) => x.told) && short.some((x) => x.first), short.map((x) => Object.values(x).join("/")).join(" ")));
     out.push(assert("★⑨ codex: 요청 전체 상한을 정한 모델에 상한 근처 글을 붙여도 이력이 자리를 넘겨 거절되지 않는다 · 자리가 있으면 바로 앞 답이 실리고 · 빠진 것을 말한다",
-      near.length === 16 && near.every((x) => x.outcome === "returned" && x.calls === 1 && x.chars <= 300_000 && x.told) && near.filter((x) => x.paste <= 209_000).every((x) => x.last), near.map((x) => Object.values(x).join("/")).join(" ")));
+      near.length === 16 && near.every((x) => x.outcome === "returned" && x.calls === 1 && x.chars <= 300_000 && x.told) && near.filter((x) => x.room >= 17_900).every((x) => x.last), near.map((x) => Object.values(x).join("/")).join(" ")));
     type Tools = { name: string; outcome: string; text: string; calls: number; max: number; trims: number; kept: number; prev: boolean; told: boolean; read: boolean; asked: number; outs: number; items: number };
     const tools = ((await child("input-cap-tools", 90_000)).got ?? []) as Tools[];
     const [once, piled, quoted, results, never, little] = tools;

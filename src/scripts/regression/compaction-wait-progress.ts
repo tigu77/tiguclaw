@@ -527,7 +527,7 @@ export const check: RegressionCheck = {
         // OpenAI 어댑터 — 실제 `runOpenAi` 를 가짜 Model 로(자식 프로세스), 이력이 빠진 요청의 안내 받는 곳
         const { spawnWithin } = await import("./_framework.js");
         const { fileURLToPath } = await import("node:url");
-        const oa = async (sc: string): Promise<{ sent?: string[]; to?: Array<[unknown, unknown]>; noticed?: unknown; dropped?: unknown; outcome?: string; err?: string }> => {
+        const oa = async (sc: string): Promise<{ sent?: string[]; to?: Array<[unknown, unknown]>; noticed?: unknown; trimmed?: unknown; outcome?: string; err?: string }> => {
           const r = await spawnWithin(60_000, `openai-run(${sc})`, ["--import", "tsx", fileURLToPath(new URL("./_openai-run-child.ts", import.meta.url)), sc], { env: { ...process.env } });
           const line = r.out.trim().split(/\r?\n/).pop() ?? "";
           try { return JSON.parse(line) as never; } catch { return { err: (r.out + r.err).slice(-400) }; }
@@ -548,7 +548,7 @@ export const check: RegressionCheck = {
         const oaDashTg = await oa("wait-notice-dash-tg");
         out.push(assert("★OpenAI 어댑터(실제 runOpenAi): 텔레그램→대시보드 턴 안내 0 · 대시보드→텔레그램 턴은 그 턴의 주소로 1 · 모델에게도 같은 개수와 찾는 법을 말한다",
           JSON.stringify(oaTgDash.sent) === "[]" && oaTgDash.to?.length === 1 && oaTgDash.to[0]![0] === "http-bridge" &&
-            JSON.stringify(oaTgDash.noticed) === JSON.stringify([String(oaTgDash.dropped), true]) && Number(oaTgDash.dropped) > 0 &&
+            JSON.stringify(oaTgDash.noticed) === JSON.stringify([String(oaTgDash.trimmed), true]) && Number(oaTgDash.trimmed) > 0 &&
             JSON.stringify(oaDashTg.sent) === JSON.stringify(["777"]) && oaDashTg.to?.length === 1 && oaDashTg.to[0]![1] === "777",
           { oaTgDash, oaDashTg }));
       } finally {

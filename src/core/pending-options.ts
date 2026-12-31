@@ -26,10 +26,14 @@
  *  (이 레포가 캡 있는 자리에 도달해야 할 것을 두어 데인 것과 반대 방향의 같은 병).
  */
 
+import { isPromptOpen } from "./prompt-answer-claims.js";
+
 interface PendingOption {
   readonly question: string;
   readonly options: readonly string[];
   readonly at: number;
+  /** 발급 id — 카드로 이미 답했거나 만료된 질문이면 «직전 질문» 으로 다시 싣지 않는다(그 답이 카드를 들고 간다). */
+  readonly promptId?: string;
 }
 
 /** threadKey → 직전 질문. 프로세스 안에서만 산다(재시작하면 사라진다 — 그게 맞다). */
@@ -48,9 +52,10 @@ export const rememberPendingOptions = (
   question: string,
   options: readonly string[],
   now: number = Date.now(),
+  promptId?: string,
 ): void => {
   if (threadKey === "" || question.trim() === "") return;
-  PENDING.set(threadKey, { question, options: [...options], at: now });
+  PENDING.set(threadKey, { question, options: [...options], at: now, ...(promptId !== undefined ? { promptId } : {}) });
 };
 
 /**
@@ -62,7 +67,8 @@ export const takePendingOptions = (
   now: number = Date.now(),
 ): PendingOption | undefined => {
   const p = PENDING.get(threadKey);
-  if (p === undefined) return undefined;
+  // 답이 줄 서 있을 뿐이면 취소로 다시 열릴 수 있다 — 지우지 않고 넘긴다.
+  if (p === undefined || (p.promptId !== undefined && !isPromptOpen(p.promptId))) return undefined;
   PENDING.delete(threadKey);
   return now - p.at > PENDING_TTL_MS ? undefined : p;
 };

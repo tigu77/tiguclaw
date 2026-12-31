@@ -90,8 +90,15 @@ export const check: RegressionCheck = {
       ),
       "utf8",
     );
-    const writes = src.match(/\bupsertThreadSummary\s*\(/g)?.length ?? 0;
-    out.push(assert("요약 저장 경로는 수동·자동·재압축 세 곳", writes === 3, writes));
+    // 자동·재압축은 `saveSpanSummary` 를 거쳐 저장한다 — 그 안의 저장 하나는 경로가 아니라 통로라, 통로는 부르는 곳으로 센다.
+    const { stripComments } = await import("./_wiring.js");
+    const code = stripComments(src);
+    const via = /^const saveSpanSummary = [\s\S]*?\n\};/m.exec(code)?.[0] ?? "";
+    const count = (text: string, name: string): number => text.match(new RegExp(`\\b${name}\\s*\\(`, "g"))?.length ?? 0;
+    const direct = count(code.replace(via, ""), "upsertThreadSummary");
+    const span = count(code, "saveSpanSummary");
+    const inner = count(via, "upsertThreadSummary");
+    out.push(assert("요약 저장 경로는 수동·자동·재압축 세 곳", direct + span === 3 && inner === 1, { direct, span, inner }));
     assertIsolated();
     const H = await import("../../core/llm-runtime/adapters/openai-codex-oauth-history.js");
     const { initStore } = await import("../../store/sessions.js");

@@ -116,7 +116,8 @@ export const checkPlan = async (a: Agy, signal: AbortSignal): Promise<AccountPro
   if (config.code !== 0 || provider === undefined || gcp === undefined) {
     return problem("srv.agy.configUnreadable", config.err || "agy -p /config: missing values");
   }
-  if (provider !== "" || gcp !== "") return problem("srv.agy.notSubscription");
+  // 설정하지 않은 `gcp`(객체)는 1.6.6 부터 글자 `null` 이다(그 전은 빈 값). `modelProvider` 는 문자열이라 여전히 빈 값이다.
+  if (provider !== "" || (gcp !== "" && gcp !== "null")) return problem("srv.agy.notSubscription");
   return undefined;
 };
 

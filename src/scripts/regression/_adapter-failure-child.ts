@@ -392,13 +392,22 @@ const main = async (): Promise<void> => {
       const M = await import("../../store/memory.js");
       const S = await import("../../store/thread-summaries.js");
       initStore();
+      const send = (paste: number, threadKey: string) => runCodex(() => streamResponse([textDelta("보내졌다"), completed("r1")]), { text: "로".repeat(paste), threadKey });
+      // 붙일 길이는 «이력 없이도 드는 글자» 를 재서 정한다 — 길이를 박아 두면 도구 정의·지침이 조금만 늘어도 이력과 무관하게 넘친다.
+      //  `room` = 붙인 글까지 싣고 이력에 남는 글자. 대화 이름도 글자에 들어가 길이를 맞춘다. 끝의 둘은 잰 값이 맞는지(딱 맞으면 보내고 한 글자 넘으면 안 보낸다) 본다.
+      const most = 300_000 - ((await send(195_000, "dashboard:afc-cap-n0")).bodies[0]!.length - 195_000);
+      const edge: unknown[] = [];
+      for (const over of [0, 1]) {
+        const r = await send(most + over, `dashboard:afc-cap-n${over + 1}`);
+        edge.push({ over, outcome: r.outcome, calls: r.calls, chars: r.bodies[0]?.length, text: r.text.slice(0, 200) });
+      }
       const got: unknown[] = [];
-      for (const [summary, len, pairs] of [[0, 2_000, 15], [3_000, 2_000, 15], [20_000, 2_000, 15], [0, 10, 500]] as const) for (const paste of [195_000, 209_000, 221_000, 226_000]) {
-        const threadKey = `dashboard:afc-cap-${summary}-${len}-${paste}`;
+      for (const [k, [summary, len, pairs]] of ([[0, 2_000, 15], [3_000, 2_000, 15], [20_000, 2_000, 15], [0, 10, 500]] as const).entries()) for (const [j, room] of [31_900, 17_900, 5_900, 900].entries()) {
+        const threadKey = `dashboard:afc-cap-${k}${j}`;
         for (let i = 0; i < pairs; i++) M.appendApiTurn({ channel: "cli", threadKey, claudeSessionId: threadKey, userContent: `질문${i}\n` + "가".repeat(len), assistantContent: `답${i}\n` + "나".repeat(len) });
         if (summary > 0) S.upsertThreadSummary({ threadKey, summary: "요".repeat(summary), compactedThrough: 1 });
-        const r = await runCodex(() => streamResponse([textDelta("보내졌다"), completed("r1")]), { text: "로".repeat(paste), threadKey });
-        got.push({ summary, len, paste, outcome: r.outcome, calls: r.calls, chars: r.bodies[0]?.length, last: r.bodies[0]?.includes(`답${pairs - 1}\\n`) ?? false, told: r.bodies[0]?.includes("길이 때문에 이번 입력에서") ?? false });
+        const r = await send(most - room, threadKey);
+        got.push({ summary, len, room, outcome: r.outcome, calls: r.calls, chars: r.bodies[0]?.length, last: r.bodies[0]?.includes(`답${pairs - 1}\\n`) ?? false, told: r.bodies[0]?.includes("길이 때문에 이번 입력에서") ?? false });
       }
       // 짧은 말이 많은 대화 — 글자만 재면 이력 상한에 다 들어가지만 메시지 틀까지 더하면 요청 전체 상한을 넘는다.
       writeFileSync(path.join(home, "settings.json"), JSON.stringify({ models: { limits: { "codex:gpt-fake": { maxInputChars: 210_000 } } } }));
@@ -406,10 +415,10 @@ const main = async (): Promise<void> => {
       for (const paste of [1_000, 60_000, 100_000, 120_000]) {
         const threadKey = `dashboard:afc-cap-short-${paste}`;
         for (let i = 0; i < (paste === 1_000 ? 200 : 300); i++) M.appendApiTurn({ channel: "cli", threadKey, claudeSessionId: threadKey, userContent: `질문${i}\n` + "가".repeat(95), assistantContent: `답${i}\n` + "나".repeat(95) });
-        const r = await runCodex(() => streamResponse([textDelta("보내졌다"), completed("r1")]), { text: "로".repeat(paste), threadKey });
+        const r = await send(paste, threadKey);
         short.push({ paste, outcome: r.outcome, calls: r.calls, chars: r.bodies[0]?.length, first: r.bodies[0]?.includes("질문0\\n") ?? false, last: r.bodies[0]?.includes(paste === 1_000 ? "답199\\n" : "답299\\n") ?? false, told: r.bodies[0]?.includes("길이 때문에 이번 입력에서") ?? false });
       }
-      print({ got, short });
+      print({ got, short, edge });
       return;
     }
     case "input-cap-tools": {

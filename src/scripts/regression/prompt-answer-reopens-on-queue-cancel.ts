@@ -239,7 +239,7 @@ export const check: RegressionCheck = {
       const enq = qh.slice(qh.lastIndexOf("return admitTurn("));
       const life = await readFile(path.join(HERE, "../../core/entry/turn-lifecycle.ts"), "utf8");
       const wired = /id: msg\.correlationId,/.test(enq) && /queueOpts: \{/.test(enq) && /d\.queueOpts,\s*\);/.test(life) &&
-        /msg\.promptAnswerId !== undefined \? \{ onCancel: \(\) => \{ reopenPromptAnswer\(msg\.promptAnswerId!?\); \} \}/.test(enq);
+        /onCancel: \(\) => releaseUnstarted\(msg\),/.test(enq) && /const releaseUnstarted = [\s\S]{0,200}?if \(msg\.promptAnswerId !== undefined\) reopenPromptAnswer\(msg\.promptAnswerId\);/.test(idx);
       out.push(assert("⑧ 배선 — 메인 큐가 그 메시지의 상관 id 와 함께 promptAnswerId 재개방을 onCancel 로 넘긴다", wired, enq === "" ? "queueHandler 를 못 찾음" : "배선"));
     }
     // ── ⑩ 504 시한 뒤에도 취소가 다시 연다 ─────────────────────────────────────

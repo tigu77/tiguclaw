@@ -121,7 +121,7 @@ export const check: RegressionCheck = {
     const w = await sourceHas("../../../plugins/http-bridge", [
       // 상한은 기본 off, 역방향 페이지에서만 켠다.
       /upperBounded = false,/,
-      /historyActivities\(entries, threadKey, beforeTs !== undefined\)/,
+      /historyActivities\(entries, threadKey, beforeTs !== undefined, true\)/,
       /historyActivities\(entries, undefined, beforeTs !== undefined\)/,
       // ASC 정렬로 내보낸다.
       /out\.sort\(\(a, b\) => a\.ts - b\.ts \|\| a\.seq - b\.seq\);/,

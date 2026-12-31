@@ -13,6 +13,8 @@
  * 않고 핵심 인자 몇 개만 중립 직렬화한다("path=..., cmd: ...").
  */
 
+import { redactSecrets, redactSecretsDeep } from "../../outbound-sanitize.js";
+
 /** detail 길이 상한 — 사이드바 1줄 요약. 길면 컷. */
 const DETAIL_MAX = 160;
 
@@ -54,7 +56,7 @@ const CONTENT_KEYS = ["description", "question", "prompt"];
 const PREFERRED_KEYS = [...IDENTITY_KEYS, ...TARGET_KEYS, ...CONTENT_KEYS];
 
 function clip(s: string): string {
-  const t = s.replace(/\s+/g, " ").trim();
+  const t = redactSecrets(s).replace(/\s+/g, " ").trim(); // 자르기 전에 가린다 — 잘린 비밀 조각은 저장·전송 단계의 가림에 안 걸린다.
   return t.length > DETAIL_MAX ? t.slice(0, DETAIL_MAX - 1) + "…" : t;
 }
 
@@ -105,7 +107,8 @@ export function buildActivityDetail(
     }
   }
 
-  const fmt = (k: string, v: unknown): string => {
+  const fmt = (k: string, raw: unknown): string => {
+    const v = redactSecretsDeep(raw);
     let val: string;
     if (typeof v === "string") val = v;
     else if (typeof v === "number" || typeof v === "boolean") val = String(v);

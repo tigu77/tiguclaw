@@ -112,9 +112,10 @@ const TOKEN_PATTERNS: { re: RegExp; replace: string }[] = [
   // OpenAI/Anthropic 류 — sk-...
   { re: /(?<![A-Za-z0-9_])sk-[A-Za-z0-9._-]+/g, replace: "[REDACTED]" },
   // JWT (codex OAuth access/id 토큰) — eyJ...header.payload.sig
-  { re: /(?<![A-Za-z0-9_])eyJ[\w-]+\.[\w-]+\.[\w-]+/g, replace: "[REDACTED]" },
+  //  `x.y.z` 꼴인지를 글자 열의 **첫 자리에서 한 번만** 본다(2026-12-30) — 도구 입력 전문에도 부르므로, `-eyJ` 가 되풀이되는 긴 글에서 자리마다 다시 훑지 않게. 아래 `(?<!\d)` 도 같다.
+  { re: /(?<![\w-])(?=[\w-]+\.[\w-]+\.[\w-])([\w-]*?)(?<![A-Za-z0-9_])eyJ[\w-]+\.[\w-]+\.[\w-]+/g, replace: "$1[REDACTED]" },
   // Telegram bot 토큰 — 123456:AAaa...
-  { re: /\d{6,}:[A-Za-z0-9_-]{30,}/g, replace: "[REDACTED]" },
+  { re: /(?<!\d)\d{6,}:[A-Za-z0-9_-]{30,}/g, replace: "[REDACTED]" },
   // Authorization: Bearer <token> — 토큰 부분만 마스킹, Bearer 라벨 보존(진단성).
   //
   // ★문자 클래스를 **닫는다** (2026-08-15). 종전 `\S+` 는 "공백 아닌 것"을 끝까지 삼켜서
@@ -131,26 +132,30 @@ const TOKEN_PATTERNS: { re: RegExp; replace: string }[] = [
   //  아무 데도 안 적혀 있었다. 이건 로그·DB·**대시보드 SSE 프레임**을 전부 지난다.
   //  ★"무엇이 토큰인가"(열거 — 늙는다)가 아니라 **"어디가 문자열의 끝인가"**(판정)로 바꾼다.
   //  구분자에서 멈추므로 JSON 은 살고(`"` 앞), `:`·`%` 가 든 토큰은 끝까지 가려진다.
-  { re: /Bearer\s+[^\s"'\\,;)}\]]+/g, replace: "Bearer [REDACTED]" },
+  //  ★이미 가린 표시는 닫는 `]` 까지 통째로 바꾼다(2026-12-31) — `]` 에서 멈추면 다시 부를 때마다 `[REDACTED]]]` 로 늘었다(표시·저장·전송이 각각 부른다).
+  { re: /(Bearer\s+)(?:\[REDACTED(?::[^\]\s"'\\]*)?\]|[^\s"'\\,;)}\]]+)/g, replace: "$1[REDACTED]" },
 ];
 
-export const redactSecrets = (text: string): string => {
-  if (text === "") return text;
-  let out = text;
+type SecretValue = { key: string; value: string };
 
-  // 1층 — process.env 재수집(호출 시점 — 토큰 회전 대비, 모듈 로드 시 캡처 금지).
-  // 값 기준 매칭이므로 길이 내림차순 정렬: 긴 시크릿 먼저 치환해 짧은 값이 긴 값의
-  // 부분 문자열일 때의 부분 잠식 방지.
-  const secretValues: { key: string; value: string }[] = [];
+// 1층 — process.env 재수집(호출 시점 — 토큰 회전 대비, 모듈 로드 시 캡처 금지).
+// 값 기준 매칭이므로 길이 내림차순 정렬: 긴 시크릿 먼저 치환해 짧은 값이 긴 값의
+// 부분 문자열일 때의 부분 잠식 방지.
+const collectSecretValues = (): SecretValue[] => {
+  const secretValues: SecretValue[] = [];
   for (const [key, value] of Object.entries(process.env)) {
     if (value === undefined) continue;
     if (!SECRET_KEY_NAME_RE.test(key)) continue;
     if (value.length < SECRET_MIN_VALUE_LEN) continue;
     secretValues.push({ key, value });
   }
-  secretValues.sort((a, b) => b.value.length - a.value.length);
+  return secretValues.sort((a, b) => b.value.length - a.value.length);
+};
+
+const redactWith = (text: string, secretValues: SecretValue[]): string => {
+  let out = text;
   for (const { key, value } of secretValues) {
-    out = out.replace(new RegExp(escapeRegExp(value), "g"), `[REDACTED:${key}]`);
+    out = out.replace(new RegExp(escapeRegExp(value), "g"), `[REDACTED:${key}]${"\n".repeat(value.split("\n").length - 1)}`); // 줄 수 보존 — diff·Read 가 줄로 짝짓는다.
   }
 
   // 2층 — 알려진 토큰 패턴 보강.
@@ -159,6 +164,33 @@ export const redactSecrets = (text: string): string => {
   }
 
   return out;
+};
+
+export const redactSecrets = (text: string): string => (text === "" ? text : redactWith(text, collectSecretValues()));
+
+/** 객체(이름 포함)·배열 속 글까지 `redactSecrets` 와 같은 규칙으로 가린 사본 — 원본은 그대로다. 직렬화한 뒤에는 따옴표·줄바꿈이 든 env 값이 맞지 않으므로 그 전에 부른다. */
+export const redactSecretsDeep = (root: unknown): unknown => {
+  const secretValues = collectSecretValues(); // 글마다 다시 모으면 항목이 많은 인자에서 느려진다
+  const walk = (v: unknown): unknown => {
+    if (typeof v === "string") return redactWith(v, secretValues);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v === null || typeof v !== "object") return v;
+    // 가린 이름이 겹치면 번호를 붙인다(`…#2`) — 인자가 사라지지 않게. 번호는 이름마다 이어 세어 되짚지 않는다.
+    const used = new Set(Object.keys(v));
+    const count = new Map<string, number>();
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => {
+      const name = redactWith(k, secretValues);
+      let key = name;
+      while (key !== k && used.has(key)) {
+        const n = (count.get(name) ?? 1) + 1;
+        count.set(name, n);
+        key = `${name}#${n}`;
+      }
+      used.add(key);
+      return [key, walk(x)];
+    }));
+  };
+  return walk(root);
 };
 
 /**

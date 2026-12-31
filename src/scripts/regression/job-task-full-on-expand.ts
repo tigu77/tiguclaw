@@ -305,7 +305,7 @@ export const check: RegressionCheck = {
         const fetchStub = () => { fetched += 1; return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ jobId: "J", task: "가".repeat(2000) }) }); };
         // eslint-disable-next-line no-new-func
         const make = new Function(
-          "fetch", "i18n", "updateChev", "requestAnimationFrame", "bgGeometryChanged",
+          "fetch", "i18n", "updateChev", "requestAnimationFrame", "bgGeometryChanged", "hydrateJobSteps",
           `${setterBlock} return setJobOpen;`,
         );
         const fn = make(
@@ -314,6 +314,7 @@ export const check: RegressionCheck = {
           () => {},
           (f: () => void) => f(),
           () => {}, // 펼침 기하 무효화는 공통 viewport 계약 검사에서 실제 실행한다.
+          () => {}, // 단계 복원은 `tool-input-expand` 가 실제로 돌린다.
         ) as (id: string, e: unknown, w?: boolean) => unknown;
         const opened = fn("J", entry, want);
         await new Promise((r) => setTimeout(r, 5));

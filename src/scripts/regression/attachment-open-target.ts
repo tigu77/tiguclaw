@@ -27,7 +27,7 @@ import type { Assertion, RegressionCheck } from "./_framework.js";
 
 const JS_DIR = new URL("../../../packages/dashboard/js/", import.meta.url);
 
-type Target = { kind: "served"; url: string } | { kind: "local"; url: string } | { kind: "none" };
+type Target = { kind: "served"; url: string } | { kind: "local"; url: string } | { kind: "wait" } | { kind: "none" };
 
 /** util.js 에서 판정 함수만 떼어 **실행 가능한 형태**로 만든다(브라우저 없이). */
 const loadDecider = async (): Promise<((a: unknown) => Target) | null> => {
@@ -75,8 +75,21 @@ const run = async (): Promise<Assertion[]> => {
     const viaData = decide({ previewUrl: "data:image/png;base64,aGVsbG8=", mime: "image/png" });
     out.push({
       name: "어떤 경우에도 data: URI 를 열기 대상으로 주지 않는다(미리보기 주소가 data: 여도)",
-      ok: viaData.kind === "none" && !(t.kind !== "none" && String(t.url).startsWith("data:")),
+      ok: viaData.kind === "none" && !("url" in t && String(t.url).startsWith("data:")),
       got: JSON.stringify(viaData),
+    });
+  }
+
+  // ── ②′ 문서로 실행되는 형식의 blob 은 열지 않는다(2026-12-30) — 대시보드와 같은 출처라 스크립트가 저장소·API 에 닿는다 ──
+  {
+    const kindOf = (mime: string): string => decide({ previewUrl: "blob:x", mimeType: mime }).kind;
+    const wait = ["text/html", "TEXT/HTML", "text/html;charset=utf-8", "image/svg+xml", "application/xhtml+xml", "application/rss+xml", "text/xml", "application/xml"].map(kindOf);
+    const local = ["", "application/octet-stream", "application/pdf", "text/plain", "image/png", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"].map(kindOf);
+    const served = decide({ rel: "a/b.html", previewUrl: "blob:x", mimeType: "text/html" }).kind;
+    out.push({
+      name: "★★보내는 중인 HTML·SVG·XML 은 `blob:` 으로 열지 않고 기다린다 · 다른 형식은 종전대로 · 서버 주소가 있으면 그것을 연다",
+      ok: wait.every((k) => k === "wait") && local.every((k) => k === "local") && served === "served",
+      got: JSON.stringify({ wait, local, served }),
     });
   }
 

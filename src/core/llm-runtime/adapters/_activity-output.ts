@@ -10,6 +10,7 @@
  * 빌더로 프리뷰화. ★캡처/렌더 분리(ADR): 여기선 프리뷰 텍스트만, 초록/붉은 뷰는 대시보드.
  */
 
+import { redactSecrets } from "../../outbound-sanitize.js";
 import type { ActivityOutput, ActivityRead } from "../types.js";
 
 /**
@@ -74,7 +75,7 @@ export function buildActivityOutput(
     // ★file-ops 도구는 에러를 throw/플래그 아니라 `Error: ...` *텍스트*로 반환(errText) → 세
     // 어댑터 모두 명시 플래그를 못 받는다. 접두 매칭으로 LLM-agnostic(#2) 동일 감지(붉은 틴트).
     const err = isError === true || /^Error:\s/.test(text.trimStart());
-    const lines = text.split("\n");
+    const lines = redactSecrets(text).split("\n"); // 자르기 전에 — 잘린 비밀 조각은 저장·전송 단계의 가림에 안 걸린다.
     const out: string[] = [];
     let truncated = false;
     let chars = 0;
@@ -113,7 +114,7 @@ function buildReadOutput(text: string | undefined | null, isError?: boolean, rea
   let chars = 0;
   let truncated = false;
   // split preserves real blank rows and trailing whitespace; no trim/pop.
-  const split = text.split("\n");
+  const split = redactSecrets(text).split("\n"); // 줄 수를 바꾸지 않는다(위 다른 도구와 같은 이유로 자르기 전).
   // Only producer row counts can remove the final split sentinel. Never trim real blank rows.
   const lines = observation.kind === "text" && observation.returnedLineCount !== undefined
     ? split.slice(0, observation.returnedLineCount) : split;

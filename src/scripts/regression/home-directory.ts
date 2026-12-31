@@ -1,9 +1,9 @@
 import { EventEmitter } from "node:events";
 import { spawnSync, type execFile } from "node:child_process";
-import { writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { assert, assertIsolated, i18nForContext, type Assertion, type RegressionCheck } from "./_framework.js";
+import { assert, assertIsolated, i18nForContext, skip, type Assertion, type RegressionCheck } from "./_framework.js";
 import { bootDashboard, jsonResponse, makeClock, type MElement } from "./_mini-dom.js";
 
 export const check: RegressionCheck = {
@@ -47,6 +47,39 @@ export const check: RegressionCheck = {
       const exitFailure = await rejected(() => openHomeDirectory(platform, { DISPLAY: ":synthetic" }, fake("exit-error")));
       out.push(assert(platform + " 비영종료/시한은 실패", exitFailure, exitFailure));
     }
+    // ── 폴더 링크 열기(`openFolder`, 2026-12-29) ──
+    const { openFolder } = await import("../../core/open-home-directory.js");
+    const ask = (o: { answer?: string; fails?: boolean; open?: string }) => ((cmd: string, args: string[], opts: unknown, done: (e: Error | null, stdout?: string) => void) => {
+      if (cmd !== "osascript") return (fake(o.open) as unknown as (...a: unknown[]) => unknown)(cmd, args, opts, done);
+      const child = new EventEmitter();
+      queueMicrotask(() => { if (o.answer === undefined) child.emit("error", new Error("ENOENT")); else done(o.fails ? new Error("timeout") : null, o.answer); });
+      return child;
+    }) as unknown as typeof execFile;
+    const folder = async (platform: NodeJS.Platform, dir: string, o: Parameters<typeof ask>[0] = {}) => { const n = calls.length; const did = await openFolder(dir, platform, { DISPLAY: ":synthetic" }, ask(o)).catch(() => "실패"); return [did, ...calls.slice(n).map((c) => [c.cmd, c.args, c.opts.windowsVerbatimArguments === true])]; };
+    const got = [
+      await folder("darwin", "/a/b, c", { answer: "false\n" }), await folder("darwin", "/a/b.app", { answer: "true\n" }), await folder("darwin", "/a/b", { answer: "" }), await folder("darwin", "/a/b", { answer: "false\n", fails: true }), await folder("darwin", "/a/b"),
+      await folder("win32", "C:\\a, b"), await folder("win32", "C:\\"), await folder("linux", "/a/b.app"), await folder("darwin", "/a/b", { answer: "false\n", open: "exit-error" }),
+    ];
+    const finder = (dir: string) => ["open", ["-a", "Finder", dir], false];
+    const select = (dir: string) => ["selected", ["open", ["-R", dir], false]];
+    out.push(assert("★★폴더 열기 — macOS 는 «한 덩어리가 아니다» 라는 답일 때만 Finder 로 안을 열고, 앱 번들·빈 답·시간 초과·명령 없음은 선택만 · Windows 는 쉼표가 든 이름도 인자 하나 · 명령 실패는 실패",
+      JSON.stringify(got) === JSON.stringify([["opened", finder("/a/b, c")], select("/a/b.app"), select("/a/b"), select("/a/b"), select("/a/b"),
+        ["opened", ["explorer", ['"C:\\a, b"'], true]], ["opened", ["explorer", ["C:\\"], true]], ["opened", ["xdg-open", ["/a/b.app"], false]], ["실패", finder("/a/b")]]), got));
+    const REAL = "★★진짜 macOS 에 물어도 보통 폴더(`v1.2`·`next.js`·한글·쉼표)는 열고, 앱 번들·설정 패널·번들 표시만 붙은 폴더는 선택만 한다(여는 명령은 가짜)";
+    if (process.platform !== "darwin") out.push(skip(REAL, "macOS 의 판정이다"));
+    else {
+      const { execFile: realRun } = await import("node:child_process");
+      const at = path.join(home, "folder-kinds");
+      const run = ((cmd: string, ...rest: unknown[]) => (cmd === "osascript" ? (realRun as unknown as (...a: unknown[]) => unknown)("/usr/bin/osascript", ...rest) : (fake() as unknown as (...a: unknown[]) => unknown)(cmd, ...rest))) as unknown as typeof execFile;
+      const kinds: Record<string, string> = {};
+      for (const n of ["plain", "v1.2", "next.js", "한 글, 폴더", "Empty.app", "a.prefPane", "bundle-bit"]) {
+        mkdirSync(path.join(at, n), { recursive: true });
+        if (n === "bundle-bit") spawnSync("/usr/bin/xattr", ["-wx", "com.apple.FinderInfo", "00000000000000002000" + "0".repeat(44), path.join(at, n)]);
+        kinds[n] = await openFolder(path.join(at, n), "darwin", {}, run);
+      }
+      out.push(assert(REAL, JSON.stringify(Object.values(kinds)) === JSON.stringify(["opened", "opened", "opened", "opened", "selected", "selected", "selected"]), kinds));
+    }
+
     const oldHome = process.env.TIGUCLAW_HOME;
     try {
       for (const kind of ["missing", "file"]) {

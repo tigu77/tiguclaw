@@ -21,6 +21,8 @@ export interface EventBusEvent {
   type: string;
   ts: number;
   payload: Record<string, unknown>;
+  /** 구독자에게만 간다 — 버퍼에 안 넣어 `history()`(재생)의 자리를 먹지 않는다. 요청마다 나오고 스냅샷으로 되찾을 수 있는 상태용. */
+  transient?: true;
 }
 
 export interface EventBus {
@@ -49,7 +51,7 @@ export const createEventBus = (opts?: EventBusOptions): EventBus => {
 
   const publish = (event: EventBusEvent): void => {
     // ring buffer cap (oldest 삭제).
-    buffer.push(event);
+    if (event.transient !== true) buffer.push(event);
     while (buffer.length > cap) buffer.shift();
 
     const isErrorEvent = event.type === "plugin.error";

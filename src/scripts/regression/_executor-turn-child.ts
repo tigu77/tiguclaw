@@ -220,6 +220,8 @@ const steerMsg = (text: string): SteeringInput => ({ text, raw: text, ts: Date.n
   events.length = 0;
   const fin = await run({ text: "기록-정상", threadKey: "dashboard:t4e" }, { chain: solo });
   const act = events.filter((e) => e.type === "llm.activity");
+  const shown = act.find((e) => e.payload.label === "Read" && e.payload.phase !== "end")?.payload.input as { text?: string } | undefined;
+  check("4 도구 입력이 시작 활동에 실린다", shown?.text === "file_path: /x", shown);
   check("4 최종 답은 마지막 도구 뒤의 글이고 중간 글·도구는 활동으로 나간다", fin.out?.text === "마지막 답" && act.some((e) => e.payload.kind === "text" && e.payload.text === "중간 글") && act.filter((e) => e.payload.label === "Read").length === 2, { t: fin.out?.text, act: act.map((e) => [e.payload.kind, e.payload.label, e.payload.phase]) });
 }
 

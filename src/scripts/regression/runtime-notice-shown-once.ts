@@ -73,6 +73,7 @@ const screen = (tk: string) => {
   run(section(virt, "      const confirmTurnGroupTs =", "      // 과거 배치"));
   run(section(virt, "      const vtCursorFromNodes = (nodes) => {", "      const vtCap = () => {"));
   run(section(virt, "      const agentOfThread = (thread) => {", "      // delta-only 턴"));
+  run(section(virt, "      const stepBlocks =", "      const buildDiffBlock =")); // 이력 스텝(history-render)이 부르는 블록 접기·입력 붙이기(`hasInput`) 원문
   run(section(virt, "      const createDeltaGroup = (p, ts, adapter, thread) => {", "      // 진행(타이핑) 버블을"));
   run(section(virt, "      const ensureReplyBubble = (card, ts) => {", "\n\n"));
   run(section(virt, "      const vtNearestTo = (ts, items) => {", "      window.vtScrollToTs = async"));

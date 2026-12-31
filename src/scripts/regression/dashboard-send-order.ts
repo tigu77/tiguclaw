@@ -327,7 +327,7 @@ export const check: RegressionCheck = {
       const t = await boot();
       const tk = t.dash.run("activeThreadKey") as string;
       const { put } = await startAB(t);
-      t.dash.run('globalThis.__opt = submitOptionValue("옵션2", "p-1", {});');
+      t.dash.run('globalThis.__opt = submitOptionValue("옵션2", "p-1", { promptAnswerBy: "typed" });');
       t.dash.run('void sendChatMessage("/stop", [], undefined);');
       t.dash.run('activeThreadKey = "dashboard:room-b";');
       await t.submit("다른 방 글");
@@ -338,11 +338,11 @@ export const check: RegressionCheck = {
       const aCid = String(msgs(t).find((m) => Array.isArray(m.uploads))?.correlationId ?? "");
       started(t, tk, aCid);
       await t.clock.advance(20);
-      const all = msgs(t).map((m) => `${m.threadKey === tk ? "A방" : "B방"}:${m.text}${m.promptId ? "#" + m.promptId : ""}`);
+      const all = msgs(t).map((m) => `${m.threadKey === tk ? "A방" : "B방"}:${m.text}${m.promptId ? "#" + m.promptId + ":" + m.promptAnswerBy : ""}`);
       out.push(assert(
         "★②-4 업로드 중 `/stop`·다른 대화 글은 바로 나가고, 같은 대화 선택지 답·글은 A 접수 뒤 누른 순서대로 1회씩",
         JSON.stringify(early) === JSON.stringify(["A방:/stop", "B방:다른 방 글"]) &&
-          JSON.stringify(all) === JSON.stringify(["A방:/stop", "B방:다른 방 글", "A방:A 이 사진 봐줘", "A방:B 3절만 요약", "A방:옵션2#p-1"]),
+          JSON.stringify(all) === JSON.stringify(["A방:/stop", "B방:다른 방 글", "A방:A 이 사진 봐줘", "A방:B 3절만 요약", "A방:옵션2#p-1:typed"]),
         show({ early, all }),
       ));
     }

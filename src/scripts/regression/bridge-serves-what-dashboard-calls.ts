@@ -100,9 +100,21 @@ export const check: RegressionCheck = {
     // ── 계약 ────────────────────────────────────────────────────────────────
     // ★프리픽스 라우트(`/plugin-data/`·`/attachments/`)는 그 아래 임의 경로를 다룬다 —
     //  화면이 `/plugin-data/weather/forecast` 를 불러도 정상이다.
+    // ★대시보드 서버가 뒤의 이름을 떼고 넘기는 프리픽스도 있다(`/api/file-open/<탭 제목>` → 브리지 `/file-open`, 2026-12-31).
+    //  그 분기를 **실제로 돌려** 같은 이름의 실재 라우트로 쿼리까지 그대로 넘길 때만 낸 것으로 친다 — 받는·넘기는 이름이 틀리면 아래에서 빨강이다.
+    const forwarded: string[] = [];
+    for (const [branch, name] of dashSrc.matchAll(/^ *if \([^\n]*pathname\.startsWith\("\/api(\/[a-z0-9/_-]+)\/"\)[^\n]*\{\n[\s\S]*?\n    \}/gm)) {
+      if (!exact.has(name!)) continue;
+      const sent: string[] = [];
+      const proxy = (_res: unknown, target: string): void => { sent.push(target); };
+      await vm.runInNewContext(`(async () => { ${branch} })()`, {
+        pathname: `/api${name!}/title`, method: "GET", url: { search: "?q=1" }, req: { headers: {} }, res: {}, proxyRaw: proxy, proxyJson: proxy,
+      });
+      if (sent.length === 1 && sent[0] === `${name!}?q=1`) forwarded.push(`${name!}/`);
+    }
     const missing = [...called]
       .filter((c) => !exact.has(c))
-      .filter((c) => !prefixes.some((p) => c.startsWith(p)))
+      .filter((c) => ![...prefixes, ...forwarded].some((p) => c.startsWith(p)))
       .sort();
     out.push(
       assert(

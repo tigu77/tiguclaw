@@ -124,13 +124,23 @@ for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type='ta
 // ⑤ 이력 예산 — 옮기며 늘어난 틀까지 셈에 들어야 요청이 그만큼 상한 안에 남는다. 짧은 말이 많아 한 건 단위로 드러난다.
 writeFileSync(path.join(cwd, "settings.json"), JSON.stringify({ models: { limits: { [`codex:${LEAD}`]: { maxInputChars: 210_000 }, [`codex:${PLAIN}`]: { maxInputChars: 210_000 } } } }));
 const { appendApiTurn } = await import("../../store/memory.js");
-const budget = [];
 for (const model of [PLAIN, LEAD]) {
   const threadKey = `regr:budget-${model}`;
   for (let i = 0; i < 700; i++) appendApiTurn({ channel: "cli", threadKey, claudeSessionId: threadKey, userContent: `질문${i}`, assistantContent: `답${i}` });
-  const b = await call({ model, threadKey, text: "로".repeat(60_000) });
-  budget.push({ model, items: rest(b).length, chars: JSON.stringify(b).length });
 }
+const fill = async (model: string, chars: number) => {
+  const b = await call({ model, threadKey: `regr:budget-${model}`, text: "로".repeat(chars) });
+  return { model, items: rest(b).length, chars: JSON.stringify(b).length };
+};
+// 지침에 임시 폴더 경로가 실려, 이력을 채우고 남는 자리가 실행마다 다르다. 늘어난 틀(약 120자)은 이력 한 건(약 135자)보다 작아, 자리가 많이 남은
+//  실행에서는 한 건도 안 줄었다. 그래서 비대상 모델이 한 건을 더 잃는 길이를 먼저 찾고, 두 모델 모두 그보다 60자 짧게 보낸다(남는 자리 약 60자).
+let fits = 60_000, over = 60_200;
+const most = (await fill(PLAIN, fits)).items;
+while (over - fits > 1) {
+  const mid = Math.floor((fits + over) / 2);
+  if ((await fill(PLAIN, mid)).items === most) fits = mid; else over = mid;
+}
+const budget = [await fill(PLAIN, fits - 60), await fill(LEAD, fits - 60)];
 
 const report = JSON.stringify({ roles, distinct, neutral, metrics, routed: routed.map((b) => leadText(b) === appText && appText.length > 1000), stored, turnItems,
   summary: summaryBodies.map((b) => ({ developers: b.input.filter((i) => i.role === "developer").length, app: JSON.stringify(b).includes(probes[3]!) || JSON.stringify(b).includes("Follow the developer instructions") })), budget });

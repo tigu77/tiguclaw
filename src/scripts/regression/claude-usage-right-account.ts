@@ -19,6 +19,7 @@
  * 등급: **동작**(네트워크·CLI 0).
  */
 import { EventEmitter } from "node:events";
+import { existsSync, readFileSync } from "node:fs";
 import fsp from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import os from "node:os";
@@ -200,7 +201,10 @@ export const check: RegressionCheck = {
           };
           await new P().startService(null, h);
           const u = ((await (h.captured?.getUsage as (f?: boolean) => Promise<Usage>)(true)) ?? {}) as Usage;
-          const cached = await fsp.readFile(`${dir}/usage-cache.json`, "utf8").then((s) => JSON.parse(s) as { value?: Usage | null }, () => undefined);
+          // 제품은 CLI 조회 뒤의 저장을 기다리지 않는다 — 마치게 두고 동기로 읽는다(비동기 읽기는 다시 쓰는 순간과 겹쳐 잘린다).
+          await new Promise((r) => setTimeout(r, 20));
+          const file = `${dir}/usage-cache.json`;
+          const cached = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as { value?: Usage | null }) : undefined;
           const shownB = (u.windows ?? []).some((w) => w.windowSeconds === 18_000 && w.remainingPercent === 10);
           const savedB = (cached?.value?.windows ?? []).some((w) => w.windowSeconds === 18_000 && w.remainingPercent === 10);
           const answerOk =

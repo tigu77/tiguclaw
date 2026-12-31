@@ -23,6 +23,7 @@
  *  - frontmatter 는 *optional* — agent/skill 과 달리 슬래시 본문 자체가 prompt
  *    이므로 frontmatter 없어도 유효 (name = 파일 basename, description = "").
  */
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { activePluginDirs } from "../plugins/active-dirs.js";
 import path from "node:path";
@@ -167,6 +168,13 @@ export const isEphemeralCommandText = (text: string): boolean => {
   return !((sub === "archive" || sub === "unarchive") && rest !== "");
 };
 
+/** 선택형 커맨드의 보기 하나 — `value` 는 셸 한 줄(`run`) · 커맨드 이름(`command`) · 비서에게 보낼 글(`prompt`) · 빈 글(`cancel`). */
+export interface CommandOption {
+  label: string;
+  kind: "run" | "command" | "prompt" | "cancel";
+  value: string;
+}
+
 export interface Command {
   /** 슬래시 이름 = 파일 basename (확장자 제외). `/name` 으로 호출. */
   name: string;
@@ -185,6 +193,20 @@ export interface Command {
   run?: string;
   /** frontmatter `confirm: true` — 실행형을 돌리기 전에 한 번 묻는다(배포처럼 되돌리기 어려운 일). */
   confirm: boolean;
+  /** 확인 카드의 작성자 문구(`confirm-message`·`accept-label`·`cancel-label`) — 실제로 돌 줄·출처는 코어가 늘 붙인다. */
+  confirmMessage?: string;
+  acceptLabel?: string;
+  cancelLabel?: string;
+  /** `cancel-message` — 이 커맨드의 취소 버튼(확인·보기)을 눌렀을 때의 한 줄. */
+  cancelMessage?: string;
+  /** `options:` — 있으면 **선택형**: 보기를 띄우고 고른 것만 한다(2026-12-30, docs/decisions/2026-12-30-command-choices.md). */
+  options?: CommandOption[];
+  /** 선택형의 질문(`message`). */
+  message?: string;
+  /** 파일 내용의 해시 — 카드가 뜬 뒤 정의가 바뀌었는지 본다. */
+  rev: string;
+  /** 틀린 정의의 이유 — 있으면 돌리지 않고 이유를 답한다(이름 자리는 지킨다). */
+  invalid?: string;
   /**
    * 하위 폴더에 있으면 그 경로(`aaa/bbb`) — **묶어 보여주기만** 한다(2026-10-09 정태님: 칩 메뉴 aaa › bbb › /ccc).
    * ★이름은 파일 이름 그대로다(Claude Code 와 같다) — 부르는 법은 폴더와 무관하게 `/ccc`.
@@ -192,7 +214,7 @@ export interface Command {
   folder?: string;
   /**
    * frontmatter `scope: projects` — **모든 연결 프로젝트 공통** 커맨드(2026-11-03, docs/decisions/2026-11-03-project-common-commands-design.md §2.1).
-   * user·plugin 출처에서만 읽는다(프로젝트 폴더 것은 이미 그 프로젝트 것). 없으면 전역. 그 밖의 값은 커맨드째 건너뛴다(오타가 전역으로 새지 않게).
+   * user·plugin 출처에서만 읽는다(프로젝트 폴더 것은 이미 그 프로젝트 것). 없으면 전역. 그 밖의 값은 틀린 정의다(오타가 전역으로 새지 않게).
    */
   scope?: "projects";
   /** frontmatter `handler:` — 플러그인 처리기 이름(§2.8). plugin 출처 + `scope: projects` 에서만 유효, `run` 과 함께 못 쓴다. */
@@ -237,33 +259,42 @@ const walkAll = async (cwd: string, opts: { includeCwdProject: boolean }): Promi
  */
 export const discoverCommands = async (
   cwd: string = process.cwd(),
+  opts: { keepInvalid?: boolean } = {},
 ): Promise<Command[]> => {
   // ★**걷기 → 범위 분할 → 범위별 중복 제거** 순서다(2026-11-03 설계 §2.2, R1). 다섯 목록을 먼저 중복 제거하면 이름당 하나만 남은 뒤에
   //  범위를 가르게 되어, 다른 범위의 같은 이름(플러그인 전역 `deploy` + 사용자 공통 `deploy`)이 분할 전에 사라진다.
   //  «전역인가 공통인가» 판단은 이 `scope === undefined` 한 곳뿐이다 — 소비처마다 다시 거르지 않는다.
   const _d = dedupeWithShadows((await walkAll(cwd, { includeCwdProject: true })).filter((c) => c.scope === undefined));
   warnShadowed("command", _d.shadowed);
-  return _d.kept;
+  return hideInvalid(_d.kept, opts.keepInvalid);
 };
 
 /**
  * **모든 연결 프로젝트 공통** 커맨드(`scope: projects`, 사용자·플러그인 출처) — 이름당 하나, 순위는 기존 그대로 사용자 > 플러그인(§2.2).
  * ★가려진 것은 알리지 않는다 — 사용자가 같은 이름을 두는 것은 의도된 덮기다(`dedupeWithShadows` 는 플러그인→빌트인만 모은다).
  */
-export const discoverCommonProjectCommands = async (cwd: string = process.cwd()): Promise<Command[]> =>
-  dedupeWithShadows((await walkAll(cwd, { includeCwdProject: false })).filter((c) => c.scope === "projects")).kept;
+export const discoverCommonProjectCommands = async (cwd: string = process.cwd(), opts: { keepInvalid?: boolean } = {}): Promise<Command[]> =>
+  hideInvalid(dedupeWithShadows((await walkAll(cwd, { includeCwdProject: false })).filter((c) => c.scope === "projects")).kept, opts.keepInvalid);
 
 /**
  * 한 프로젝트 메뉴·실행에 보이는 커맨드 — **그 프로젝트 자기 것(3) > 사용자 공통(2) > 플러그인 공통(1)**(§2.2). 자기 것 먼저, 그다음 공통.
  * @param common 여러 프로젝트를 한 번에 그릴 때 공통 목록을 한 번만 걷도록 넘겨받는다(결과는 같다).
  */
-export const discoverCommandsForProject = async (projectPath: string, common?: Command[]): Promise<Command[]> => {
-  const [own, shared] = await Promise.all([discoverProjectCommands(projectPath), common ?? discoverCommonProjectCommands()]);
-  return dedupeWithShadows([...own, ...shared]).kept;
+export const discoverCommandsForProject = async (
+  projectPath: string,
+  common?: Command[],
+  opts: { keepInvalid?: boolean } = {},
+): Promise<Command[]> => {
+  const [own, shared] = await Promise.all([
+    walkCommandsDir(projectScope(projectPath).commands, "project"),
+    common ?? discoverCommonProjectCommands(undefined, { keepInvalid: true }),
+  ]);
+  return hideInvalid(dedupeWithShadows([...own, ...shared]).kept, opts.keepInvalid);
 };
 
-/** 비서 없이 도는 커맨드인가(실행형 `run:` · 플러그인 처리기 `handler:`) — 텔레그램 ▶ 라벨과 브리지 `run` 플래그가 같이 쓴다(§2.8 흐름 2). */
-export const runsWithoutModel = (c: Pick<Command, "run" | "handler">): boolean => c.run !== undefined || c.handler !== undefined;
+/** 비서 없이 도는 커맨드인가(실행형 `run:` · 플러그인 처리기 `handler:` · 선택형 `options:`) — 텔레그램 ▶ 라벨과 브리지 `run` 플래그가 같이 쓴다(§2.8 흐름 2). */
+export const runsWithoutModel = (c: Pick<Command, "run" | "handler" | "options">): boolean =>
+  c.run !== undefined || c.handler !== undefined || c.options !== undefined;
 
 /**
  * 한 프로젝트 폴더의 커맨드만 — 세션에 연결한 프로젝트용(2026-10-08, docs/decisions/2026-10-08-session-project-links.md).
@@ -271,7 +302,7 @@ export const runsWithoutModel = (c: Pick<Command, "run" | "handler">): boolean =
  *  `.md` 문서를 커맨드로 올린다(연결은 남의 레포에도 걸 수 있다 — 데몬 cwd 와 달리 우리가 고른 자리가 아니다).
  */
 export const discoverProjectCommands = async (projectPath: string): Promise<Command[]> =>
-  walkCommandsDir(projectScope(projectPath).commands, "project");
+  hideInvalid(await walkCommandsDir(projectScope(projectPath).commands, "project"), false);
 
 /**
  * 단일 commands 디렉터리 walk — `*.md` 를 하위 폴더까지(깊이 상한) 순회한다. `nested:false` 면 맨 위만.
@@ -280,7 +311,7 @@ export const discoverProjectCommands = async (projectPath: string): Promise<Comm
 const walkCommandsDir = async (
   root: string,
   source: "user" | "project" | "plugin",
-  opts: { nested?: boolean; keepInvalid?: boolean } = {},
+  opts: { nested?: boolean } = {},
 ): Promise<Command[]> => {
   let rootReal: string;
   try {
@@ -313,7 +344,7 @@ const walkCommandsDir = async (
 
   const loaded = await Promise.all(
     files.map(async (f) => {
-      const c = await loadSingleCommand(f.filePath, source, opts.keepInvalid === true);
+      const c = await loadSingleCommand(f.filePath, source);
       return c === null || f.folder === "" ? c : { ...c, folder: f.folder };
     }),
   );
@@ -334,9 +365,9 @@ export const isWalkedCommandFolder = (name: string): boolean => !name.startsWith
 
 /**
  * 한 폴더(전역 `<home>/commands` 또는 프로젝트 `.tiguclaw/commands`)의 커맨드 — 묶음 경로(`folder`)와 함께. 관리 도구의 목록이 쓴다.
- * ★관리 도구는 **파일**을 다루므로 범위 값이 틀린 파일(발견에선 건너뛴다)도 보여야 한다 — 안 보이면 같은 이름을 덮어쓰거나 못 지운다.
+ * ★관리 도구는 **파일**을 다루므로 틀린 정의(목록·메뉴에선 뺀다)도 보여야 한다 — 안 보이면 같은 이름을 덮어쓰거나 못 지운다.
  */
-export const listCommandsIn = async (dir: string): Promise<Command[]> => walkCommandsDir(dir, "user", { keepInvalid: true });
+export const listCommandsIn = async (dir: string, source: "user" | "project" = "user"): Promise<Command[]> => walkCommandsDir(dir, source);
 
 /** 묶음(하위 폴더) 깊이 상한 — 관리 도구가 만들 때도 탐색과 같은 상한을 지킨다(더 깊이 두면 목록에서 안 보인다). */
 export const maxCommandFolderDepth = (): number => MAX_COMMAND_FOLDER_DEPTH;
@@ -345,8 +376,8 @@ export const maxCommandFolderDepth = (): number => MAX_COMMAND_FOLDER_DEPTH;
  * 한 commands 폴더에서 이름으로 파일을 찾는다(하위 폴더 포함 — 목록과 **같은 규칙**: 겹치면 얕은 쪽).
  * ★만들기·지우기 도구가 `<dir>/<name>.md` 만 보면 하위 폴더의 커맨드를 못 지우고, 같은 이름을 맨 위에 또 만든다.
  */
-export const findCommandFile = async (dir: string, name: string): Promise<string | undefined> =>
-  (await walkCommandsDir(dir, "user", { keepInvalid: true })).find((c) => c.name === name)?.filePath;
+export const findCommandFile = async (dir: string, name: string, source: "user" | "project" = "user"): Promise<string | undefined> =>
+  (await walkCommandsDir(dir, source)).find((c) => c.name === name)?.filePath;
 
 /** 하위 폴더 깊이 상한 — 묶음은 두세 단이면 충분하고, 끝없이 내려가면 엉뚱한 폴더(복사해 둔 레포 등)까지 훑는다. */
 const MAX_COMMAND_FOLDER_DEPTH = 3;
@@ -376,75 +407,132 @@ const walkPluginsCommands = async (pluginsRoot: string): Promise<Command[]> => {
   return perPlugin.flat();
 };
 
+const revOf = (raw: string): string => createHash("sha256").update(raw).digest("hex");
+
+/** 보기 하나로 적을 수 있는 동작 — 정확히 하나만(`cancel` 은 `true` 만). */
+const OPTION_KINDS = ["run", "command", "prompt", "cancel"] as const;
+const MAX_OPTIONS = 20;
+const MAX_LABEL = 64;
+
+/** `options:` 한 줄 JSON → 보기. 하나라도 틀리면 이유(그 커맨드 전체를 안 쓴다 — 오타가 다른 동작이 되지 않게). */
+const parseOptions = (raw: string, self: string): CommandOption[] | { why: string } => {
+  let list: unknown;
+  try {
+    list = JSON.parse(raw);
+  } catch {
+    list = undefined;
+  }
+  if (!Array.isArray(list) || list.length === 0 || list.length > MAX_OPTIONS) return { why: translate("srv.cmdFile.optionsJson", { max: String(MAX_OPTIONS) }) };
+  const out: CommandOption[] = [];
+  for (const item of list) {
+    const { label: rawLabel, ...action } = (item !== null && typeof item === "object" ? item : {}) as Record<string, unknown>;
+    const label = typeof rawLabel === "string" ? rawLabel.trim() : "";
+    if (label === "" || label.length > MAX_LABEL || /[\r\n]/.test(label) || out.some((o) => o.label === label)) {
+      return { why: translate("srv.cmdFile.optionLabel", { n: String(out.length + 1), max: String(MAX_LABEL) }) };
+    }
+    const keys = Object.keys(action);
+    const kind = OPTION_KINDS.find((k) => k === keys[0]);
+    const given = kind === undefined ? undefined : action[kind];
+    const value = typeof given === "string" ? given.trim() : "";
+    if (keys.length !== 1 || kind === undefined || (kind === "cancel" ? given !== true : value === "") || (kind === "run" && /[\r\n]/.test(value))) {
+      return { why: translate("srv.cmdFile.optionAction", { label }) };
+    }
+    if (kind === "command") {
+      const target = value.replace(/^\//, "");
+      // ★이름 하나만 — 인자·내장 명령(`/project run --yes=…` 같은 내부 승인 값 포함)·자기 자신은 못 부른다.
+      const builtin = BUILTIN_COMMANDS.some((b) => b.name === target) || UNLISTED_BUILTIN_COMMANDS.includes(target);
+      if (!/^[^\s/"]+$/.test(target) || builtin || target === self) return { why: translate("srv.cmdFile.optionCommand", { label }) };
+      out.push({ label, kind, value: target });
+    } else out.push({ label, kind, value });
+  }
+  return out;
+};
+
 /**
- * 단일 커맨드 .md → Command 객체.
- * frontmatter optional — name 은 항상 파일 basename (Claude Code 표준).
- * read 실패만 null (frontmatter 없어도 유효).
+ * 커맨드 파일 글 → 정의. frontmatter 는 optional(Claude Code 표준). 발견(`loadSingleCommand`)과 만들기 도구(`register_command`)가 같은 검사를 쓴다.
+ *
+ * ★틀린 정의는 버리지 않고 **이유(`invalid`)를 달아 이름 자리를 지킨다**(2026-12-30). 버리면 같은 이름의 다른 파일(공통·플러그인)이 대신
+ *  돌거나 `/이름` 이 비서에게 갔다. 목록에서는 `hideInvalid` 가 뺀다.
  */
-const loadSingleCommand = async (
-  filePath: string,
-  source: "user" | "project" | "plugin",
-  keepInvalid = false,
-): Promise<Command | null> => {
+export const parseCommandText = (raw: string, name: string, source: Command["source"]): Omit<Command, "name" | "filePath" | "source"> => {
+  const fm = parseFrontmatter(raw) ?? {};
+  const field = (key: string): string => (fm[key] ?? "").trim();
+  const run = field("run");
+  const handler = field("handler");
+  const scopeRaw = field("scope");
+  // 범위는 사용자·플러그인 출처만 — 프로젝트 폴더 것은 이미 그 프로젝트 것이라 표식이 뜻이 없다(§2.1).
+  //  값이 틀렸으면(오타) 공통 자리에서 이름을 지킨다 — 전역 봇 메뉴로 새지 않는다.
+  const scoped = source !== "project" && scopeRaw !== "";
+  // 비서 없이 도는 정의에서만 본다 — 프롬프트형은 이 키들을 읽지 않는다. ★값이 아니라 **키**로 본다(여러 줄로 적으면 값이 빈다).
+  const acts = fm.run !== undefined || fm.handler !== undefined || fm.options !== undefined;
+  const options = fm.options === undefined ? undefined : parseOptions(fm.options, name);
+  const confirmRaw = fm.confirm;
+  const words = {
+    ...(field("message") !== "" ? { message: field("message") } : {}),
+    ...(field("confirm-message") !== "" ? { confirmMessage: field("confirm-message") } : {}),
+    ...(field("accept-label") !== "" ? { acceptLabel: field("accept-label") } : {}),
+    ...(field("cancel-label") !== "" ? { cancelLabel: field("cancel-label") } : {}),
+    ...(field("cancel-message") !== "" ? { cancelMessage: field("cancel-message") } : {}),
+  };
+  const confirm = parseBool(confirmRaw, false);
+  const invalid = ((): string | undefined => {
+    if (scoped && scopeRaw !== "projects") return translate("srv.cmdFile.scope", { value: scopeRaw });
+    if (handler !== "") {
+      if (source !== "plugin") return translate("srv.cmdFile.handlerPluginOnly");
+      if (run !== "") return translate("srv.cmdFile.handlerWithRun");
+      if (!scoped) return translate("srv.cmdFile.handlerScope");
+      if (!/^[a-z][a-z0-9_]*$/.test(handler)) return translate("srv.cmdFile.handlerName", { value: handler });
+    }
+    if (!acts) return undefined;
+    if ((fm.run !== undefined && run === "") || (fm.handler !== undefined && handler === "")) return translate("srv.cmdFile.emptyAction");
+    // ★못 읽는 `confirm` 은 «묻지 않음» 이 아니라 틀린 정의다 — 물을 뜻으로 적은 것이 묻지 않고 돌지 않게.
+    if (confirmRaw !== undefined && parseBool(confirmRaw, true) !== parseBool(confirmRaw, false)) return translate("srv.cmdFile.confirm", { value: confirmRaw });
+    if (confirmRaw === undefined && ["confirm-message", "accept-label", "cancel-label"].some((k) => fm[k] !== undefined)) return translate("srv.cmdFile.confirmMissing");
+    if (options === undefined) return undefined;
+    if (run !== "" || handler !== "") return translate("srv.cmdFile.optionsWith");
+    if ("why" in options) return options.why;
+    if (confirm && !options.some((o) => o.kind === "run")) return translate("srv.cmdFile.confirmNoRun");
+    return undefined;
+  })();
+  return {
+    description: field("description"),
+    confirm,
+    ...words,
+    ...(run !== "" ? { run } : {}),
+    ...(scoped ? { scope: "projects" as const } : {}),
+    ...(invalid === undefined && handler !== "" ? { handler } : {}),
+    ...(options !== undefined && !("why" in options) ? { options } : {}),
+    rev: revOf(raw),
+    ...(invalid !== undefined ? { invalid } : {}),
+  };
+};
+
+/** 단일 커맨드 .md → Command. name 은 항상 파일 basename. read 실패만 null. */
+const loadSingleCommand = async (filePath: string, source: Command["source"]): Promise<Command | null> => {
   let raw: string;
   try {
     raw = await fs.readFile(filePath, "utf8");
   } catch {
     return null;
   }
-
   const name = path.basename(filePath, ".md").trim();
   if (name === "") return null;
-
-  // frontmatter 는 optional — 있으면 description 추출, 없으면 "".
-  const frontmatter = parseFrontmatter(raw);
-  const description = (frontmatter?.description ?? "").trim();
-  const run = (frontmatter?.run ?? "").trim();
-  const scopeRaw = (frontmatter?.scope ?? "").trim();
-  const handlerRaw = (frontmatter?.handler ?? "").trim();
-  // 범위는 사용자·플러그인 출처만 — 프로젝트 폴더 것은 이미 그 프로젝트 것이라 표식이 뜻이 없다(§2.1).
-  const scoped = source !== "project" && scopeRaw !== "";
-  const scope = scoped && scopeRaw === "projects" ? ("projects" as const) : undefined;
-  // ★틀린 조합은 **커맨드째 건너뛴다**(경고 1회) — 조용히 다르게 읽히면 범위 오타가 전역 봇 메뉴에 뜨고(§2.1),
-  //  처리기 선언이 비서에게 가는 빈 프롬프트가 된다(§2.8 흐름 1).
-  const invalid =
-    scoped && scope === undefined
-      ? `scope 값 '${scopeRaw}' 은 쓸 수 없습니다(모든 프로젝트 공통이면 'projects', 전역이면 필드를 지우세요)`
-      : handlerRaw === ""
-        ? undefined
-        : source !== "plugin"
-          ? "handler: 는 플러그인 커맨드에만 쓸 수 있습니다"
-          : run !== ""
-            ? "handler: 와 run: 은 같이 쓸 수 없습니다"
-            : scope === undefined
-              ? "handler: 커맨드는 scope: projects 가 필요합니다"
-              : !/^[a-z][a-z0-9_]*$/.test(handlerRaw)
-                ? `handler 이름 '${handlerRaw}' 은 소문자·숫자·밑줄이어야 합니다`
-                : undefined;
-  if (invalid !== undefined && !keepInvalid) {
-    warnInvalidCommandOnce(filePath, invalid);
-    return null;
-  }
-
-  return {
-    name,
-    description,
-    filePath: path.resolve(filePath),
-    source,
-    ...(run !== "" ? { run } : {}),
-    confirm: parseBool(frontmatter?.confirm, false),
-    ...(scope !== undefined ? { scope } : {}),
-    ...(invalid === undefined && handlerRaw !== "" ? { handler: handlerRaw } : {}),
-  };
+  const parsed = parseCommandText(raw, name, source);
+  if (parsed.invalid !== undefined) warnInvalidCommandOnce(filePath, parsed.invalid);
+  return { name, filePath: path.resolve(filePath), source, ...parsed };
 };
 
+/** 목록·메뉴에는 틀린 정의를 싣지 않는다 — 중복 제거 **뒤에** 뺀다(가려진 같은 이름이 올라오지 않게). 부를 때는 `keepInvalid` 로 이유를 받는다. */
+const hideInvalid = (cmds: Command[], keepInvalid: boolean | undefined): Command[] =>
+  keepInvalid === true ? cmds : cmds.filter((c) => c.invalid === undefined);
+
 const reportedInvalidCommands = new Set<string>();
-/** 건너뛴 커맨드 파일 — 한 번만 알린다(목록은 턴·화면마다 다시 읽힌다). */
+/** 틀린 커맨드 파일 — 한 번만 알린다(목록은 턴·화면마다 다시 읽힌다). */
 const warnInvalidCommandOnce = (filePath: string, why: string): void => {
   const key = `${filePath}\n${why}`;
   if (reportedInvalidCommands.has(key)) return;
   reportedInvalidCommands.add(key);
-  console.warn(`[commands] 커맨드 파일을 건너뜁니다 — ${why}: ${filePath}`);
+  console.warn(`[commands] 커맨드 파일을 쓰지 않습니다 — ${why}: ${filePath}`);
 };
 
 /**
@@ -462,24 +550,28 @@ const stripFrontmatter = (raw: string): string => {
   return head.slice(bodyStart);
 };
 
-/** 전역 커맨드 하나를 고른다(우선순위 project > plugin > user) — 펼치기 전에 그 정의(`run:` 등)를 봐야 하는 호출용. */
+/** 전역 커맨드 하나를 고른다(우선순위 project > plugin > user) — 펼치기 전에 그 정의(`run:`·`invalid` 등)를 봐야 하는 호출용. */
 export const resolveCommand = async (name: string, cwd: string = process.cwd()): Promise<Command | undefined> => {
-  const candidates = (await discoverCommands(cwd)).filter((c) => c.name === name);
+  const candidates = (await discoverCommands(cwd, { keepInvalid: true })).filter((c) => c.name === name);
   if (candidates.length === 0) return undefined;
   return candidates.find((c) => c.source === "project") ?? candidates.find((c) => c.source === "plugin") ?? candidates[0]!;
 };
 
-/** 고른 커맨드 하나를 펼친다 — 본문(frontmatter 제외)의 `$ARGUMENTS` 를 인자로. 파일을 못 읽으면 undefined. */
-export const expandCommandFile = async (command: Pick<Command, "filePath">, args: string): Promise<string | undefined> => {
+/**
+ * 고른 커맨드 하나를 펼친다 — 본문(frontmatter 제외)의 `$ARGUMENTS` 를 인자로. 파일을 못 읽으면 undefined.
+ * @param rev 주면 **읽은 글이 그 내용일 때만** 펼친다(보기 카드에서 본 정의와 실제로 보낼 글이 갈리지 않게).
+ */
+export const expandCommandFile = async (command: Pick<Command, "filePath">, args: string, rev?: string): Promise<string | undefined> => {
   let raw: string;
   try {
     raw = await fs.readFile(command.filePath, "utf8");
   } catch {
     return undefined;
   }
+  if (rev !== undefined && revOf(raw) !== rev) return undefined;
   const body = stripFrontmatter(raw).trim();
-  // $ARGUMENTS 치환 — 전역. args 빈 문자열이면 빈 치환.
-  return body.replaceAll("$ARGUMENTS", args);
+  // $ARGUMENTS 치환 — 전역. args 빈 문자열이면 빈 치환. ★함수로 넣는다 — 문자열로 넣으면 인자 속 `$&`·`$$` 를 JS 가 치환 표식으로 읽는다.
+  return body.replaceAll("$ARGUMENTS", () => args);
 };
 
 /**

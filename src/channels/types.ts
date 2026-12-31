@@ -112,6 +112,8 @@ export interface IncomingMessage {
    *  모델 컨텍스트의 «이 턴은 감시(#id)의 실행» 줄이 이 값에서 나온다. 사람이 친 메시지엔 없다.
    */
   triggerRun?: import("../core/llm-runtime/types.js").TriggerRun;
+  /** 이 메시지가 회수한 작업 보고의 «다시 보내는 중» 안내 — 새 턴으로 줄 설 때 싣고(`attachRecoveryNotice`), 라우터가 그 요청에만 넘긴다. */
+  recoveryNotice?: import("../core/job-report-delivery.js").RecoveryNotice;
   /**
    * **줄에서 차례가 왔을 때 마지막으로 묻는다**(2026-10-20) — `null` 이면 그대로 돌고, 문자열이면 그 사유로 **돌지 않는다**(모델 호출 0).
    *  트리거가 사람의 대화 줄에 넣은 턴이 쓴다: 기다리는 사이 감시가 지워지거나 꺼지거나 대화가 사라졌으면 실행하지 않는다.
@@ -166,6 +168,8 @@ export interface IncomingMessage {
      *  채널 코드가 자기 보기 맵·발급 대장에서 명시 세션을 꺼낸 원답 경로(텔레그램 콜백·CLI 번호 답)에서만 붙인다. 요청 본문에서 읽지 않는다.
      */
     fromPromptAnswer?: true;
+    /** 이 명시 세션은 카드 답이 든 **끼워넣기 재주입 한 번**을 위해 코어가 고정한 것이다(`buildReinjectMessage`) — 다음 재주입은 이것을 풀고 다시 정한다. */
+    pinnedForCard?: true;
   };
   /**
    * 이 턴의 응답을 **인입 채널에 더해** 함께 배달할 *추가* 채널들(additive fan-out, ADR
@@ -243,9 +247,15 @@ export interface IncomingMessage {
   correlationId?: string;
   /**
    * 이 메시지가 소비한 선택지 질문 id(`prompt-answer-claims.ts`, 2026-10-28). **시작 전 큐 취소**가 확정되면 코어가 그 질문을 다시 연다
-   *  — 그 메시지는 이후 절대 시작되지 않으므로 이중 처리가 없다. 큐 취소 통로(`correlationId`)가 있는 채널(http-bridge)만 싣는다.
+   *  — 그 메시지는 이후 절대 시작되지 않으므로 이중 처리가 없다. 대장에서 `ok` 판정을 받은 채널만 싣는다.
    */
   promptAnswerId?: string;
+  /** 그 답을 어떻게 냈나 — 보기를 골랐나(버튼·번호) · 직접 썼나. 채널이 모르면 비운다(값이 보기와 같아도 골랐다고 적지 않는다). */
+  promptAnswerBy?: "option" | "typed";
+  /** 그 질문 카드(모델이 읽는 배경 글) — 진입점이 입구에서 싣는다(`attachPromptAnswer`). 빈 글은 «본문에 이미 있음»(끼워넣기 재주입) 또는 «카드를 못 찾음» — 어느 쪽이든 다른 직전 질문을 붙이지 않는다. 사용자 글(`text`)은 그대로다. */
+  promptAnswer?: string;
+  /** 메시지마다 자기 카드를 붙인 모델용 본문 — 카드 답이 든 끼워넣기 재주입만 싣는다. `text` 엔 카드가 없어 `UserPromptSubmit` 훅과 한도 재개 기록이 비서의 질문을 사용자 말로 보지 않는다. */
+  textWithCards?: string;
   /**
    * **이 메시지의 자리가 정해졌다** — 코어가 부른다(2026-12-13 v0.91.0 후보 ② 후속). 앞 턴 뒤 줄에 섰거나 · 끼워넣기 대상이 아닌
    *  메시지(슬래시 제어 명령·합성)가 턴을 열었거나 · 이 메시지가 연 턴이 끼워넣기 채널을 열었을(받지 않는 턴이면 열지 않기로 정했을) 때다 — 지금 뒤 메시지가 오면 이 메시지 뒤에 서고, 이 턴이 끼워넣기를
@@ -289,7 +299,7 @@ export interface IncomingMessage {
      *  들고 있다가 답이 오면 소비 판정(`prompt-answer-claims.ts`)에 쓰고, 관측 채널은 `observedByCore` 면 직접 발행하지 않는다.
      */
     opts?: { note?: string; promptId?: string; observedByCore?: boolean },
-  ) => Promise<{ ok: true; channelRefs?: (ChannelMessageRef & { channel: string })[] } | { ok: false; error: string; unavailable?: true }>;
+  ) => Promise<{ ok: true; channelRefs?: (ChannelMessageRef & { channel: string })[]; promptId?: string } | { ok: false; error: string; unavailable?: true }>;
 }
 
 export type MessageHandler = (msg: IncomingMessage) => Promise<void>;

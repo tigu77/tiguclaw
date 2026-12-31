@@ -172,6 +172,10 @@ if (mode === "adapters") {
     out.worker = await hit(port, q("worker:sc-job"));
     out.agent = await hit(port, q(K + "::sub::x"));
     out.unknown = await hit(port, q("dashboard:sc-none"));
+    const { registerJob } = await import("../../core/worker-jobs.js");
+    out.jobId = registerJob({ label: "g", task: "t", threadKey: K, channel: "dashboard", channelUserId: "u" } as never);
+    out.jobs = await hit(port, "/worker-jobs");
+    out.job = await hit(port, `/worker-jobs?jobId=${out.jobId as string}`);
     const dashPort = await freePort();
     process.env.DASHBOARD_PORT = String(dashPort);
     process.env.DASHBOARD_HOST = "127.0.0.1";

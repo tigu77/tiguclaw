@@ -33,7 +33,7 @@ export interface HeldConversation {
   readonly openedTokens: number;
   readonly lastTokens: number;
   readonly turns: number;
-  /** 열 때 이력이 얼마나 빠졌나 — 통째로 빠진 턴·요약 생략 2 · 긴 턴의 가운데만 1 · 없음 0. */
+  /** 열 때 이력이 얼마나 빠졌나 — 통째로 빠진 턴·요약 생략·앞선 턴의 가운데 생략 2 · 바로 앞 문답의 가운데만 1 · 없음 0. */
   readonly omitted: number;
   readonly at: number;
 }

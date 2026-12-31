@@ -49,6 +49,7 @@ import {
   listCommandsIn,
   maxCommandFolderDepth,
   formatCommandIndex,
+  parseCommandText,
   BUILTIN_COMMANDS as BUILTIN_COMMANDS_ARRAY,
   UNLISTED_BUILTIN_COMMANDS,
 } from "../../entry/command-registry.js";
@@ -104,8 +105,8 @@ const fmValue = (raw: string): string => {
  * 커맨드 파일을 둘 폴더 — 전역(`<home>/commands`) 또는 등록 프로젝트의 `.tiguclaw/commands`(대화에 연결하면 그 대화의
  * 📁 메뉴·`/` 목록에 뜬다). 프로젝트를 못 찾으면 이유 문장.
  */
-const commandsDirFor = (project: string | undefined): { dir: string; label: string } | { error: string } => {
-  if (project === undefined || project.trim() === "") return { dir: getPaths().commonCommands, label: "전역" };
+const commandsDirFor = (project: string | undefined): { dir: string; label: string; source: "user" | "project" } | { error: string } => {
+  if (project === undefined || project.trim() === "") return { dir: getPaths().commonCommands, label: "전역", source: "user" };
   const found = findRegisteredProject(project);
   if (found.project === undefined) {
     return {
@@ -115,7 +116,7 @@ const commandsDirFor = (project: string | undefined): { dir: string; label: stri
           : `'${project}' 은(는) 등록된 프로젝트가 아닙니다 — project_list 로 확인하세요.`,
     };
   }
-  return { dir: projectScope(found.project.path).commands, label: `프로젝트 ${found.project.name}` };
+  return { dir: projectScope(found.project.path).commands, label: `프로젝트 ${found.project.name}`, source: "project" };
 };
 
 /**
@@ -136,12 +137,12 @@ const parseGroup = (raw: string): { segments: string[] } | { error: string } => 
 };
 
 /** 묶음별 목록 — 맨 위 먼저, 그다음 묶음 경로 순. 한 줄 = `- /이름 — 설명`. */
-const formatGrouped = (cmds: ReadonlyArray<{ name: string; description: string; folder?: string }>): string => {
+const formatGrouped = (cmds: ReadonlyArray<{ name: string; description: string; folder?: string; invalid?: string }>): string => {
   const by = new Map<string, string[]>();
   for (const c of cmds) {
     // 폴더 이름은 손으로 만든 것일 수 있다 — 제어 글자(줄바꿈)를 지워 도구 결과에 엉뚱한 줄이 끼지 않게(릴리스 검토 F7).
     const k = (c.folder ?? "").replace(/[\x00-\x1f\x7f]/g, " ");
-    const line = `- /${c.name}${c.description ? ` — ${c.description}` : ""}`;
+    const line = `- /${c.name}${c.description ? ` — ${c.description}` : ""}${c.invalid === undefined ? "" : ` ⚠ 잘못된 정의라 쓰지 않음: ${c.invalid}`}`;
     by.set(k, [...(by.get(k) ?? []), line]);
   }
   return [...by.keys()]
@@ -204,13 +205,15 @@ const pruneEmptyDirs = async (fromRaw: string, rootRaw: string): Promise<void> =
 export const createCommandToolsMcpServer = (): McpSdkServerConfigWithInstance => {
   const registerCommand = tool(
     "register_command",
-    "커스텀 슬래시 명령을 만듭니다. 두 종류: ①프롬프트형(prompt) — '/name' 이 비서에게 그 글을 보낸다($ARGUMENTS 로 인자). " +
+    "커스텀 슬래시 명령을 만듭니다. 세 종류: ①프롬프트형(prompt) — '/name' 이 비서에게 그 글을 보낸다($ARGUMENTS 로 인자). " +
       "②실행형(run, project 또는 scope 'projects' 필요) — 비서 턴 없이 그 프로젝트 폴더에서 셸 한 줄을 돌리고 결과를 보낸다(배포·빌드·테스트). " +
+      "③선택형(options, 실행형과 같은 자리) — 보기를 띄우고 고른 것 하나만 한다(셸·이미 있는 커맨드·비서 부탁·취소). " +
+      "덮어쓰면 파일을 통째로 새로 쓴다 — 유지할 값도 다시 준다. " +
       "project 를 주면 그 프로젝트의 .tiguclaw/commands 에, 없으면 홈(<home>/commands)에 만든다. 재시작 불요. " +
       "★scope 'projects' = **모든 프로젝트 공통**: 대화에 연결한 모든 프로젝트의 📁 메뉴에 뜨고 그 프로젝트를 대상으로 돈다(실행형은 그 폴더에서, 프롬프트형은 대상 줄이 붙는다) — " +
       "전역 슬래시 목록·텔레그램 봇 메뉴엔 안 뜬다. scope 'global' = 전역으로 되돌린다. 기존 명령을 덮어쓸 때 scope 를 안 주면 그 범위를 그대로 둔다. " +
       "★묶음: group('배포/스테이징')을 주면 그 하위 폴더에 둔다 — 메뉴에 배포 › 스테이징 › /이름 으로 보인다(전역·프로젝트 둘 다). " +
-      "이미 있는 명령에 group 만 주면(prompt·run 없이) 내용은 그대로 두고 그 묶음으로 **옮긴다**(group '' = 맨 위로). " +
+      "이미 있는 명령에 group 만 주면(prompt·run·options 없이) 내용은 그대로 두고 그 묶음으로 **옮긴다**(group '' = 맨 위로). " +
       "부르는 이름은 묶음과 무관하게 /이름 이라 폴더가 달라도 이름은 겹칠 수 없다. 지금 묶음은 list_commands 로 본다. " +
       "실행형을 만들 땐 project-commands 스킬의 요령을 따른다(저장 전에 내용을 보여 주고 확인). " +
       `빌트인 네이티브 명령(${RESERVED_NAMES})과 같은 이름은 만들 수 없습니다.`,
@@ -222,7 +225,7 @@ export const createCommandToolsMcpServer = (): McpSdkServerConfigWithInstance =>
       prompt: z
         .string()
         .optional()
-        .describe("프롬프트형: '/name' 호출 시 비서에게 보낼 글(본문). $ARGUMENTS 로 호출 인자 치환. run 과 둘 중 하나만."),
+        .describe("프롬프트형: '/name' 호출 시 비서에게 보낼 글(본문). $ARGUMENTS 로 호출 인자 치환. run·options 와 같이 못 쓴다."),
       run: z
         .string()
         .optional()
@@ -230,7 +233,26 @@ export const createCommandToolsMcpServer = (): McpSdkServerConfigWithInstance =>
       confirm: z
         .boolean()
         .optional()
-        .describe("실행형만: true 면 돌리기 전에 사용자에게 한 번 묻는다(배포처럼 되돌리기 어려운 일)."),
+        .describe("실행형·선택형의 run 보기: true 면 돌리기 전에 사용자에게 한 번 묻는다(배포처럼 되돌리기 어려운 일)."),
+      options: z
+        .array(
+          z
+            .object({
+              label: z.string().describe("버튼 이름"),
+              run: z.string().optional().describe("셸 한 줄"),
+              command: z.string().optional().describe("이미 있는 커맨드 이름(다른 선택형도 됨, 내장 명령은 안 됨)"),
+              prompt: z.string().optional().describe("비서에게 보낼 글"),
+              cancel: z.literal(true).optional().describe("끝내기"),
+            })
+            .strict(),
+        )
+        .optional()
+        .describe("선택형: 보기 1~20개. 보기마다 run·command·prompt·cancel 중 정확히 하나."),
+      message: z.string().optional().describe("선택형의 질문(예 '무엇을 빌드할까요?')."),
+      confirm_message: z.string().optional().describe("confirm 확인 카드의 질문 — 실제로 돌 줄은 늘 함께 보인다."),
+      accept_label: z.string().optional().describe("확인 카드의 실행 버튼 이름."),
+      cancel_label: z.string().optional().describe("확인 카드의 취소 버튼 이름."),
+      cancel_message: z.string().optional().describe("취소를 눌렀을 때의 한 줄(확인·보기 공통). 기본 «취소했어요»."),
       project: z
         .string()
         .optional()
@@ -279,18 +301,26 @@ export const createCommandToolsMcpServer = (): McpSdkServerConfigWithInstance =>
         const whereEarly = commandsDirFor(args.project);
         if ("error" in whereEarly) return errText(whereEarly.error);
 
-        // 2b) 종류 — 프롬프트형·실행형 중 하나. 실행형은 프로젝트에서만(어느 폴더에서 돌지가 곧 프로젝트다).
+        // 2b) 종류 — 프롬프트형·실행형·선택형 중 하나. 뒤의 둘은 프로젝트에서만(어느 폴더에서 돌지가 곧 프로젝트다).
         const prompt = (args.prompt ?? "").trim();
         const run = (args.run ?? "").trim();
+        const options = args.options;
+        const words = [
+          ["message", args.message],
+          ["confirm-message", args.confirm_message],
+          ["accept-label", args.accept_label],
+          ["cancel-label", args.cancel_label],
+          ["cancel-message", args.cancel_message],
+        ].flatMap(([key, v]) => (v === undefined || v.trim() === "" ? [] : [`${key}: ${fmValue(v)}`]));
         // ★옮기기만 — 내용 없이 group 만 주면 기존 명령을 그 묶음으로 옮긴다(내용을 다시 쓰게 하면 비서가 본문을 옮겨 적다 바꾼다).
-        if (prompt === "" && run === "" && group !== undefined) {
+        if (prompt === "" && run === "" && options === undefined && group !== undefined) {
           // 옮기기만이다 — 설명·확인·덮어쓰기를 같이 주면 조용히 버리지 않고 알린다(릴리스 검토 F6).
-          if (args.description !== undefined || args.confirm !== undefined || args.overwrite !== undefined || args.scope !== undefined) {
-            return errText("옮기기(group 만)에는 description·confirm·overwrite·scope 를 같이 쓸 수 없습니다 — 내용까지 바꾸려면 prompt 나 run 과 overwrite: true 를 주세요.");
+          if (args.description !== undefined || args.confirm !== undefined || args.overwrite !== undefined || args.scope !== undefined || words.length > 0) {
+            return errText("옮기기(group 만)에는 description·confirm·overwrite·scope·문구를 같이 쓸 수 없습니다 — 내용까지 바꾸려면 prompt·run·options 중 하나와 overwrite: true 를 주세요.");
           }
-          const from = await findCommandFile(whereEarly.dir, name);
+          const from = await findCommandFile(whereEarly.dir, name, whereEarly.source);
           if (from === undefined) {
-            return errText(`옮길 명령 '/${name}' 이 없습니다(${whereEarly.label}). 새로 만들려면 prompt 나 run 을 주세요. list_commands 로 목록을 볼 수 있습니다.`);
+            return errText(`옮길 명령 '/${name}' 이 없습니다(${whereEarly.label}). 새로 만들려면 prompt·run·options 중 하나를 주세요. list_commands 로 목록을 볼 수 있습니다.`);
           }
           const to = path.join(whereEarly.dir, ...group.segments, `${name}.md`);
           if (!(await samePath(from, to))) {
@@ -306,9 +336,10 @@ export const createCommandToolsMcpServer = (): McpSdkServerConfigWithInstance =>
           const shown = group.segments.length === 0 ? "맨 위" : group.segments.join(" › ");
           return okText(`'/${name}' 을(를) ${shown} 로 옮겼습니다(${whereEarly.label}). 부르는 이름은 그대로 /${name} 입니다.`);
         }
-        if ((prompt === "") === (run === "")) {
-          return errText("prompt(프롬프트형)와 run(실행형) 중 **하나만** 주세요(기존 명령을 묶음으로 옮기기만 하려면 group 만 주세요).");
+        if ([prompt !== "", run !== "", options !== undefined].filter(Boolean).length !== 1) {
+          return errText("prompt(프롬프트형)·run(실행형)·options(선택형) 중 **하나만** 주세요(기존 명령을 묶음으로 옮기기만 하려면 group 만 주세요).");
         }
+        if (prompt !== "" && words.length > 0) return errText("message 와 확인·취소 문구는 실행형(run)·선택형(options)에만 씁니다 — 프롬프트형은 묻지 않고 비서에게 보냅니다.");
         const inProject = (args.project ?? "").trim() !== "";
         // 범위는 홈 명령에만 뜻이 있다 — 프로젝트 폴더 것은 이미 그 프로젝트 것이다(2026-11-03 공통 커맨드 §2.7).
         if (args.scope !== undefined && inProject) {
@@ -323,7 +354,7 @@ export const createCommandToolsMcpServer = (): McpSdkServerConfigWithInstance =>
         // 3) 기존 name 충돌 거부(overwrite 명시 시에만 덮어쓰기). ★하위 폴더(묶음)에 있는 같은 이름도 본다 — 덮어쓰면 그 자리에 쓴다.
         //  group 을 주면 그 묶음에 쓴다(덮어쓰기면 옛 자리의 파일은 지운다 — 같은 이름이 두 폴더에 남으면 앞의 것만 쓰인다).
         const commandsDir = where.dir;
-        const existing = await findCommandFile(commandsDir, name);
+        const existing = await findCommandFile(commandsDir, name, where.source);
         const filePath =
           group !== undefined ? path.join(commandsDir, ...group.segments, `${name}.md`) : existing ?? path.join(commandsDir, `${name}.md`);
         if (args.overwrite !== true && existing !== undefined) {
@@ -345,8 +376,8 @@ export const createCommandToolsMcpServer = (): McpSdkServerConfigWithInstance =>
           }
         }
         // 실행형은 «어느 폴더에서 돌지» 가 있어야 한다 — 그 프로젝트(project) 또는 연결한 프로젝트마다(scope 'projects').
-        if (run !== "" && !inProject && !shared) {
-          return errText("실행형(run)은 project 또는 scope: 'projects'(모든 프로젝트 공통)가 필요합니다 — 연결한 프로젝트 폴더에서 돈다.");
+        if (prompt === "" && !inProject && !shared) {
+          return errText("실행형(run)·선택형(options)은 project 또는 scope: 'projects'(모든 프로젝트 공통)가 필요합니다 — 연결한 프로젝트 폴더에서 돈다.");
         }
 
         // 4) frontmatter(description optional) + 본문=prompt 조립. parseFrontmatter 가
@@ -358,11 +389,17 @@ export const createCommandToolsMcpServer = (): McpSdkServerConfigWithInstance =>
           ...(desc !== "" ? [`description: ${fmValue(desc)}`] : []),
           ...(shared ? ["scope: projects"] : []),
           ...(run !== "" ? [`run: '${run}'`] : []),
-          ...(run !== "" && args.confirm === true ? ["confirm: true"] : []),
+          ...(options !== undefined ? [`options: ${JSON.stringify(options)}`] : []),
+          ...(prompt === "" && args.confirm !== undefined ? [`confirm: ${String(args.confirm)}`] : []),
+          ...words,
         ];
         // ★머리 블록을 **항상** 쓴다 — 없으면 prompt 가 `---` 로 시작할 때 그게 머리로 읽혀, 프롬프트형으로 만든 것이
         //  `run:` 실행형이 됐다(적대 검토: 도구 응답엔 «실행형» 표시도 없었다).
         const fileBody = `---\n${fm.length > 0 ? `${fm.join("\n")}\n` : ""}---\n${prompt !== "" ? `${prompt}\n` : ""}`;
+
+        // 읽을 때와 같은 검사 — 틀린 정의는 저장하지 않는다(저장하면 부를 때 이유만 답하는 파일이 남는다).
+        const { invalid } = parseCommandText(fileBody, name, inProject ? "project" : "user");
+        if (invalid !== undefined) return errText(`'/${name}' 의 정의가 잘못돼 저장하지 않았습니다 — ${invalid}`);
 
         // 5) 디렉터리 ensure(백스톱 — ensureHome 이 이미 만들지만 멱등) + 쓰기.
         // ★다른 묶음으로 옮기며 덮어쓰면 **먼저 옮기고 나서 쓴다** (2026-10-11 아스트라 검토 P2). 종전엔 새 자리에 쓰고 옛 파일을
@@ -412,10 +449,11 @@ export const createCommandToolsMcpServer = (): McpSdkServerConfigWithInstance =>
         });
 
         return okText(
-          `슬래시 명령 '/${name}' 를 등록했습니다(${where.label}${shared ? " · 모든 프로젝트 공통" : ""}${run !== "" ? " · 실행형" : ""}).\n` +
+          `슬래시 명령 '/${name}' 를 등록했습니다(${where.label}${shared ? " · 모든 프로젝트 공통" : ""}${run !== "" ? " · 실행형" : options !== undefined ? " · 선택형" : ""}).\n` +
             `- 파일: ${filePath}\n` +
             (desc !== "" ? `- 설명: ${desc}\n` : "") +
             (run !== "" ? `- 실행: ${run}${args.confirm === true ? " (실행 전 확인)" : ""}\n` : "") +
+            (options !== undefined ? `- 보기: ${options.map((o) => o.label).join(" · ")}\n` : "") +
             (inProject
               ? `이 프로젝트를 대화에 연결하면 📁 메뉴와 '/' 목록에 뜹니다(텔레그램은 /project).`
               : shared
@@ -438,17 +476,17 @@ export const createCommandToolsMcpServer = (): McpSdkServerConfigWithInstance =>
         if (args.project !== undefined && args.project.trim() !== "") {
           const where = commandsDirFor(args.project);
           if ("error" in where) return errText(where.error);
-          const own = await listCommandsIn(where.dir);
+          const own = await listCommandsIn(where.dir, where.source);
           if (own.length === 0) return okText(`${where.label} 에 커스텀 슬래시 명령이 없습니다.`);
           return okText(`## ${where.label} 슬래시 명령\n\n${formatGrouped(own)}`);
         }
-        const globals = (await listCommandsIn(getPaths().commonCommands)).filter((c) => c.scope !== "projects");
+        const globals = (await listCommandsIn(getPaths().commonCommands)).filter((c) => c.scope !== "projects" || c.invalid !== undefined);
         const [commands, common] = await Promise.all([discoverCommands(), discoverCommonProjectCommands()]);
         const index = formatCommandIndex(commands);
-        if (index === "" && common.length === 0) {
+        if (index === "" && common.length === 0 && !globals.some((c) => c.invalid !== undefined)) {
           return okText("등록된 커스텀 슬래시 명령이 없습니다.");
         }
-        const grouped = globals.some((c) => c.folder !== undefined && c.folder !== "")
+        const grouped = globals.some((c) => (c.folder !== undefined && c.folder !== "") || c.invalid !== undefined)
           ? `\n\n## 전역 명령 묶음\n\n${formatGrouped(globals)}`
           : "";
         // 모든 프로젝트 공통(scope: projects) — 전역 목록과 섞지 않는다(연결 없이는 못 돈다). 플러그인 것은 출처를 붙인다.
@@ -487,7 +525,7 @@ export const createCommandToolsMcpServer = (): McpSdkServerConfigWithInstance =>
 
         const where = commandsDirFor(args.project);
         if ("error" in where) return errText(where.error);
-        const filePath = (await findCommandFile(where.dir, name)) ?? path.join(where.dir, `${name}.md`); // 하위 폴더(묶음)에 있어도 찾는다
+        const filePath = (await findCommandFile(where.dir, name, where.source)) ?? path.join(where.dir, `${name}.md`); // 하위 폴더(묶음)에 있어도 찾는다
         try {
           await fs.unlink(filePath);
         } catch {

@@ -38,6 +38,7 @@
  */
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
 import fsp from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import os from "node:os";
@@ -94,6 +95,14 @@ const restoreCli = (): void => {
   syncBuiltinESMExports();
 };
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 20));
+/**
+ * CLI 조회 뒤의 파일 캐시 — 제품은 이 저장을 **기다리지 않는다**(`void saveCache()`). 한 박자 두어 저장을 마치게 하고 동기로 읽는다:
+ * 비동기로 읽으면 같은 파일을 제자리에서 다시 쓰는 순간과 겹쳐 옛 크기만큼 잘린 JSON 이 온다(2026-12-29 전체 회귀 2회 연속).
+ */
+const settledCache = async (dir: string): Promise<{ key?: string; value?: Usage | null }> => {
+  await tick();
+  return JSON.parse(readFileSync(`${dir}/usage-cache.json`, "utf8")) as { key?: string; value?: Usage | null };
+};
 /** 붙잡을 요청이 **실제로 붙잡힐 때까지** 기다린다(최대 2초) — 고정 지연이면 첫 import 가 느릴 때 붙잡기 전에 풀어 재현이 안 된다. */
 const heldOne = async (q: unknown[]): Promise<boolean> => {
   for (let i = 0; i < 100 && q.length === 0; i += 1) await tick();
@@ -771,13 +780,13 @@ export const check: RegressionCheck = {
         const b1 = await getUsage(false); // 인증 직후 첫 조회
         const b2 = await later(31_000, false); // 접는 창(30초) 뒤 보통 조회
         const b3 = await later(6_000, true); // 🔄
-        const saved = JSON.parse(await fsp.readFile(`${vDir}/usage-cache.json`, "utf8")) as { key?: string; value?: unknown };
+        const saved = await settledCache(vDir);
         turns = { measuredAt: Date.now() - 2 * 3_600_000, windows: [{ windowSeconds: 18_000, remainingPercent: 88 }] }; // 이제 B 로 대화했다(낡은 턴)
         const b4 = await later(31_000, false);
         turns = undefined;
         tokenOrgs["sk-ant-regression-vB"] = "org-A"; // B 토큰도 A 조직이다 — 그래도 CLI 숫자는 계정 식별자가 없어 쓰지 않는다
         const b5 = await later(10 * 60_000, false); // CLI 조직은 주기(10분)마다 이번 조회에서 다시 묻는다(⑳)
-        const saved5 = JSON.parse(await fsp.readFile(`${vDir}/usage-cache.json`, "utf8")) as { key?: string; value?: Usage | null };
+        const saved5 = await settledCache(vDir);
         out.push(
           assert(
             "★★claude ⑲ 재인증 앞뒤 CLI 숫자(옛 계정일 수 있음)를 첫 조회·이후 보통 조회·🔄 어디서도 보이지 않고 «확인 불가» · 파일에도 안 담는다",

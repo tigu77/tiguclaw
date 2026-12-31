@@ -315,6 +315,8 @@ export const handleMessages = async (ctx: RouteCtx): Promise<void> => {
     ...(correlationId !== "" ? { correlationId } : {}),
     // 위에서 소비 판정(ok)을 받은 질문 — 이 메시지가 시작 전에 큐에서 취소되면 코어가 그 질문을 다시 연다(2026-10-28).
     ...(typeof body.promptId === "string" && body.promptId !== "" ? { promptAnswerId: body.promptId } : {}),
+    // 버튼을 눌렀나 · 카드에 직접 썼나(화면이 안다). 안 실은 요청은 비워 둔다.
+    ...(promptAnswerId !== undefined && (body.promptAnswerBy === "option" || body.promptAnswerBy === "typed") ? { promptAnswerBy: body.promptAnswerBy } : {}),
     // ★`noEgress: true` 면 이 답을 다른 채널로 복사하지 않는다 — 프로그램이 띄우는 턴
     //  (프로브·스크립트·통합)이 사용자 폰을 울리지 않게. 덜 보내는 쪽이라 안전하다.
     ...(body.noEgress === true ? { noEgress: true } : {}),
@@ -439,7 +441,7 @@ export const handleChatHistory = async (ctx: RouteCtx): Promise<void> => {
       entries,
       // 상한은 역방향 페이지네이션(beforeTs)일 때만 — 최신 페이지는 진행 중 턴의
       // 활동이 chat_log 마지막 행보다 뒤에 있어 상한을 걸면 통째로 사라진다.
-      activities: historyActivities(entries, threadKey, beforeTs !== undefined),
+      activities: historyActivities(entries, threadKey, beforeTs !== undefined, true),
       assistantName: getAssistantName(),
     });
   } catch (e) {

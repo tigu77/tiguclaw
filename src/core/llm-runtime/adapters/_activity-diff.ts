@@ -14,6 +14,7 @@
 import { diffLines } from "diff";
 import fs from "node:fs";
 import nodePath from "node:path";
+import { redactSecrets } from "../../outbound-sanitize.js";
 import type { ActivityDiff, ActivityDiffLine, ActivityFileRef } from "../types.js";
 
 /** 렌더용 줄 수 상한 — 초과 시 컷 + truncated. 스트림 위생. */
@@ -139,9 +140,10 @@ function capped(
     out.push({ op: r.op, text });
     chars += text.length + 1;
   }
+  // 가릴 것이 든 경로는 가린 채 싣는다(열면 «없음») — 빼면 화면이 상대 경로로 다른 파일을 연다.
   return {
-    ...(path !== undefined ? { path } : {}),
-    ...(absPath !== undefined ? { absPath } : {}),
+    ...(path !== undefined ? { path: redactSecrets(path) } : {}),
+    ...(absPath !== undefined ? { absPath: redactSecrets(absPath) } : {}),
     ...(startLine !== undefined ? { startLine } : {}),
     added,
     removed,
@@ -165,13 +167,20 @@ function editDiff(
         ? input.file_path
         : undefined;
 
+  // 비교·줄 번호는 원문으로, **보이는 글만** «전체를 가린 글의 같은 줄» 로 — 여러 줄 비밀도 잡히고 비밀값만 바뀐 편집도 변경으로 남는다.
+  const oldShown = redactSecrets(oldStr).split("\n");
+  const newShown = redactSecrets(newStr).split("\n");
+  let oldAt = 0;
+  let newAt = 0;
   const rows: ActivityDiffLine[] = [];
   let added = 0;
   let removed = 0;
   for (const part of diffLines(oldStr, newStr)) {
     const op: "+" | "-" | " " = part.added ? "+" : part.removed ? "-" : " ";
-    for (const line of toLines(part.value)) {
-      rows.push({ op, text: line });
+    for (const _ of toLines(part.value)) {
+      rows.push({ op, text: (op === "-" ? oldShown[oldAt] : newShown[newAt]) ?? "" });
+      if (op !== "+") oldAt++;
+      if (op !== "-") newAt++;
       if (op === "+") added++;
       else if (op === "-") removed++;
     }
@@ -190,9 +199,10 @@ function writeDiff(input: Record<string, unknown>, cwd?: string): ActivityDiff |
       : typeof input.file_path === "string"
         ? input.file_path
         : undefined;
-  const lines = toLines(content);
+  const lines = toLines(content); // 줄 수는 원문으로, 보이는 글은 «전체를 가린 글의 같은 줄» 로(editDiff 와 같다).
   if (lines.length === 0) return undefined;
-  const rows: ActivityDiffLine[] = lines.map((text) => ({ op: "+" as const, text }));
+  const shown = redactSecrets(content).split("\n");
+  const rows: ActivityDiffLine[] = lines.map((_, i) => ({ op: "+" as const, text: shown[i] ?? "" }));
   // 파일 전체를 새로 쓰는 것이므로 **1번 줄부터**다 — 읽을 필요 없이 확정이다.
   return capped(rows, lines.length, 0, path, 1, absPathOf(path, cwd));
 }
@@ -238,7 +248,7 @@ export function buildActivityFile(
   if (p === undefined || absPath === undefined) return undefined;
   const off = input.offset;
   const startLine = typeof off === "number" && Number.isInteger(off) && off >= 1 ? off : undefined;
-  return { path: p, absPath, ...(startLine !== undefined ? { startLine } : {}) };
+  return { path: redactSecrets(p), absPath: redactSecrets(absPath), ...(startLine !== undefined ? { startLine } : {}) };
 }
 
 /** JSON 문자열 인자(codex/openai) → 읽은 파일 참조. 파싱 실패·비객체면 undefined. */

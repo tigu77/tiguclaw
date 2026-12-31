@@ -512,11 +512,14 @@ export const check: RegressionCheck = {
       ));
       const pa = stripComments(readSourceSync("src/core/prompt-assembly.ts"));
       const sse = stripComments(readSourceSync("packages/dashboard/js/sse.js"));
+      const recoveryGated =
+        /if \(reportOmittable === true \|\|[^\n]*return \{ asked: "", recovering: "" \};[\s\S]{0,400}?recovering: takeRecoveryNoticeLineSafe\(threadKey, recoveryNotice\)/.test(pa);
+      const badgeGated =
+        /channel\.message\.out"\s*&&\s*!\(ev\.payload\s*&&\s*ev\.payload\.unread\s*===\s*false\)\)\s*bumpUnread\(tk\)/.test(sse);
       out.push(assert(
         "⑥·⑦ 배선: 회수 줄도 같은 플래그로 막는다 · 배지는 `unread:false` 통지에 안 오른다",
-        /const recovering = reportOmittable === true \? "" : takeRecoveryNoticeLineSafe\(threadKey\)/.test(pa) &&
-          /channel\.message\.out"\s*&&\s*!\(ev\.payload\s*&&\s*ev\.payload\.unread\s*===\s*false\)\)\s*bumpUnread\(tk\)/.test(sse),
-        "src 대조",
+        recoveryGated && badgeGated,
+        { recoveryGated, badgeGated },
       ));
     }
     return out;

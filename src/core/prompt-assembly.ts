@@ -10,7 +10,7 @@
  */
 import { linkedProjectsContextLines } from "./session-projects.js";
 import type { Attachment } from "../channels/types.js";
-import type { TriggerRun } from "./llm-runtime/types.js";
+import type { OnceNotices, TriggerRun } from "./llm-runtime/types.js";
 import { agentPathHint } from "./identity.js";
 import { extractTelegramChatId } from "./threadkey.js";
 import { listMemoriesForIndex } from "../store/memory.js";
@@ -19,7 +19,7 @@ import { readMemoryIndexCapBytes } from "./settings.js";
 import { poolSpecs, type ModelProfile } from "./settings.js";
 import { listLiveChildJobs, resolveOwnerThreadKey } from "./worker-jobs.js";
 import { pendingOptionsLine } from "./pending-options.js";
-import { takeRecoveryNoticeLine } from "./job-report-delivery.js";
+import { takeRecoveryNoticeLine, type RecoveryNotice } from "./job-report-delivery.js";
 import { scopeConstitution } from "./constitution-scope.js";
 import { turnKindOf } from "./llm-runtime/capability-reach.js";
 import { readFileSync } from "node:fs";
@@ -337,19 +337,51 @@ export const triggerRunLine = (t: TriggerRun): string => {
 //
 // threadKey 형식 (채널별): telegram=`tg:<chatId>`, cli=`cli:<id>`,
 // http-bridge=`<id>`. telegram 만 dest_target 으로 쓸 chatId 추출이 의미 있다.
+/** 한 번짜리 안내를 정하는 데 필요한 입력 — 실행 입력(`RegionASdkInput`)을 그대로 넘기면 된다. */
+interface OnceNoticesSource {
+  threadKey: string;
+  /** 보고 기본 생략 턴(작업자 알림 턴) — 사람 턴 몫의 한 번짜리 줄을 꺼내지 않는다(notify-owner-report-contract §3-6). */
+  reportOmittable?: true;
+  subagentDepth?: number;
+  systemPromptOverride?: string;
+  /** 요청이 이미 꺼낸 안내 — 있으면 다시 꺼내지 않는다. */
+  onceNotices?: OnceNotices;
+  /** 답한 질문 카드가 본문에 있다 — 직전 질문은 다른 질문이므로 남겨 둔다. */
+  answersPrompt?: true;
+  /** 이 요청의 메시지가 들고 온 회수 안내. */
+  recoveryNotice?: RecoveryNotice;
+}
+
+/**
+ * **이 요청 몫의 한 번짜리 안내**(직전 질문·재전달 중) — 처음 부를 때 꺼내고(꺼내면 지워진다), 이미 꺼냈으면 그 값을 준다 (2026-12-30).
+ *  `runRegionA` 가 시작할 때 불러 입력에 실으면 같은 요청의 재시도·폴백이 모두 같은 안내를 받는다. 종전엔 조립할 때마다 꺼내, 폴백한 모델이 못 받았다.
+ * ★받지 않는 턴은 꺼내지도 않는다 — 서브·지침을 통째로 바꾼 호출·보고 기본 생략 턴(2026-11-01 §3-6). 꺼내 버리면 «다음 사람 턴» 몫이 조용히 사라진다.
+ */
+export const takeOnceNotices = ({ threadKey, reportOmittable, subagentDepth, systemPromptOverride, onceNotices, recoveryNotice, answersPrompt }: OnceNoticesSource): OnceNotices => {
+  if (reportOmittable === true || (subagentDepth ?? 0) > 0 || systemPromptOverride !== undefined) return { asked: "", recovering: "" };
+  if (onceNotices !== undefined) return onceNotices;
+  return {
+    // ★직전에 **내가 물은 것** (2026-09-03 사용자 신고). 선택지는 다음 턴에 «고른 값만»
+    //  도착하고, 질문은 도구 인자에 있어 턴 사이 이력(`{role,content}` 텍스트)에 안 남는다.
+    //  그래서 «원인 확인만» 같은 답이 **새 지시**로 읽혀 «무엇을 확인할까요» 가 나왔다.
+    //  한 턴만 살고 읽으면 지운다 — 옛 질문이 따라다니면 그게 오염이다.
+    asked: answersPrompt === true ? "" : pendingOptionsLine(threadKey),
+    // ★앞서 전달 못 한 작업 보고를 **따로 다시 보내는 중** (2026-10-31 완료 보고 복구 §5-4) — 원문 통지는 모델 대화 기록에 안 들어가므로,
+    //  이 줄이 없으면 사용자가 «결과 어떻게 됐어?» 할 때 모델이 같은 작업을 새로 띄운다(10-31 사고). 회수가 생긴 턴에만 · 읽으면 지운다.
+    recovering: takeRecoveryNoticeLineSafe(threadKey, recoveryNotice),
+  };
+};
+
 export const formatConversationContext = ({
   channel,
   threadKey,
   channelAddress,
   triggerRun,
-  reportOmittable,
-}: {
+  ...once
+}: OnceNoticesSource & {
   channel: string;
-  threadKey: string;
   channelAddress?: string;
   triggerRun?: TriggerRun;
-  /** 보고 기본 생략 턴(작업자 알림 턴) — 사람 턴 몫의 한 번짜리 줄(직전 질문·회수)을 꺼내지 않는다(notify-owner-report-contract §3-6). */
-  reportOmittable?: true;
 }): string => {
   // ★자기 세션 정체성 (2026-07-29 사용자 질문 "메인비서가 현재 세션을 알고 있나?" → 몰랐다).
   //  종전 블록엔 **배달 좌표**(dest_channel/dest_target)만 있고 "나는 어느 대화인가"가
@@ -389,16 +421,7 @@ export const formatConversationContext = ({
   //  띄웠는지 턴 안에서 볼 수단이 없었기** 때문이다. 규칙으로 훈계하는 대신 사실을 준다
   //  (판단 근거를 가진 쪽이 판단한다). 없으면 줄 자체를 안 넣는다 = 평시 토큰 0.
   const live = liveChildJobsLine(threadKey);
-  // ★직전에 **내가 물은 것** (2026-09-03 사용자 신고). 선택지는 다음 턴에 «고른 값만»
-  //  도착하고, 질문은 도구 인자에 있어 턴 사이 이력(`{role,content}` 텍스트)에 안 남는다.
-  //  그래서 «원인 확인만» 같은 답이 **새 지시**로 읽혀 «무엇을 확인할까요» 가 나왔다.
-  //  한 턴만 살고 읽으면 지운다 — 옛 질문이 따라다니면 그게 오염이다.
-  // ★보고 기본 생략 턴은 꺼내지 않는다(2026-11-01 §3-6) — 같은 대화 줄에 그 턴이 먼저 서 있으면 «다음 사람 턴» 몫을 먹어 버리고,
-  //  그 턴의 글은 사용자에게 안 가니 아무도 모른다. 안 꺼냈으니 다음 사람 턴이 그대로 받는다.
-  const asked = reportOmittable === true ? "" : pendingOptionsLine(threadKey);
-  // ★앞서 전달 못 한 작업 보고를 **따로 다시 보내는 중** (2026-10-31 완료 보고 복구 §5-4) — 원문 통지는 모델 대화 기록에 안 들어가므로,
-  //  이 줄이 없으면 사용자가 «결과 어떻게 됐어?» 할 때 모델이 같은 작업을 새로 띄운다(10-31 사고). 회수가 생긴 턴에만 · 읽으면 지운다.
-  const recovering = reportOmittable === true ? "" : takeRecoveryNoticeLineSafe(threadKey);
+  const { asked, recovering } = takeOnceNotices({ threadKey, ...once });
   // 이 대화에 연결한 프로젝트(2026-10-08) — 이름·경로·한 줄 설명만. 없으면 0줄.
   const linked = linkedProjectsLinesSafe(threadKey);
   return [
@@ -413,9 +436,9 @@ export const formatConversationContext = ({
 };
 
 /** 회수 한 턴 줄 — 조립이 대화를 막지 않게(실패하면 0줄). */
-const takeRecoveryNoticeLineSafe = (threadKey: string): string => {
+const takeRecoveryNoticeLineSafe = (threadKey: string, own?: RecoveryNotice): string => {
   try {
-    return takeRecoveryNoticeLine(threadKey);
+    return takeRecoveryNoticeLine(threadKey, own);
   } catch {
     return "";
   }
@@ -426,14 +449,25 @@ const takeRecoveryNoticeLineSafe = (threadKey: string): string => {
  * ★매니저·서브에이전트(잡 좌표)는 **원 대화**의 연결을 물려받는다(2026-10-08) — 연결은 사람과의 대화에만 걸리므로 잡 자기 좌표엔
  *  아무것도 없어, 연결한 대화에서 맡긴 일이 그 프로젝트를 몰랐다. 스케줄처럼 원 대화가 없는 파생 턴은 0줄.
  */
-const linkedProjectsLinesSafe = (threadKey: string): string[] => {
+const linkedProjectsLinesSafe = (threadKey: string, subagent = false): string[] => {
   try {
     const owner = resolveOwnerThreadKey(threadKey);
     if (owner === "") return [];
-    return linkedProjectsContextLines(owner, { inherited: owner !== threadKey });
+    return linkedProjectsContextLines(owner, { inherited: owner !== threadKey, subagent });
   } catch {
     return [];
   }
+};
+
+/**
+ * 이 턴에 실을 대화 맥락 — 어댑터가 준 그대로. **서브인데 비어 있으면** 맡긴 대화의 연결 프로젝트만 채운다(없으면 "").
+ * ★어댑터가 아니라 여기서 채운다(2026-12-30) — 어댑터마다 «서브는 대화 맥락 없음» 으로 두어 Codex·OpenAI 호환·외부 실행기의 서브만
+ *  프로젝트를 몰랐다. 목적지·직전 질문·전달 복구는 채우지 않는다(사람과 대화하는 턴의 몫).
+ */
+const convoContextFor = ({ convoContext, roleSource }: SystemContextInput): string => {
+  if (convoContext !== "" || turnKindOf(roleSource) !== "subagent" || roleSource.threadKey === undefined) return convoContext;
+  const linked = linkedProjectsLinesSafe(roleSource.threadKey, true);
+  return linked.length === 0 ? "" : ["## 맡긴 대화의 맥락", ...linked].join("\n");
 };
 
 /**
@@ -795,7 +829,7 @@ const buildContextSlotsInner = (
   // env 는 오늘 날짜를 포함 → 하루에 한 번 변한다. 0.2KB 라 올려도 이득이 없고, 올리면
   // 자정마다 시스템 채널 전체(30KB)의 캐시를 깨뜨린다. user 채널이 정답.
   { key: "env", text: input.env, channel: "user" },
-  { key: "convoContext", text: input.convoContext, channel: "user" },
+  { key: "convoContext", text: convoContextFor(input), channel: "user" },
   // claude 전용 — 그 외 어댑터는 ""(빈 슬롯은 걸러진다).
   { key: "foreignDelta", text: input.foreignDelta ?? "", channel: "user" },
   { key: "memorySnippet", text: input.memorySnippet, channel: "user" },

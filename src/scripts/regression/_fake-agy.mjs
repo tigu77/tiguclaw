@@ -43,7 +43,8 @@ if (signedOut && ["-p", "--add-dir", "usage", "models"].includes(args[0])) {
   setInterval(() => {}, 1000);
 } else if (args[0] === "-p") {
   if (sc.configGrandchild) spawnGrandchild("inherit");
-  const c = { gcp: "", modelProvider: "", toolPermission: "strict", useG1Credits: "false", ...sc.config };
+  // 실제 1.6.6(2026-12-31 실측): 설정하지 않은 객체는 글자 `null`, 설정하지 않은 문자열은 빈 값이다. 1.6.5 까지는 둘 다 빈 값.
+  const c = { gcp: "null", modelProvider: "", toolPermission: "strict", useG1Credits: "false", ...sc.config };
   for (const [k, v] of Object.entries(c)) if (v !== null) process.stdout.write(`${k}\t${v}\n`);
   process.exitCode = sc.configExit ?? 0;
   if (sc.configGrandchild) setTimeout(() => process.exit(), 50);

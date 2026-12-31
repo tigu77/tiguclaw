@@ -76,6 +76,7 @@ export const check: RegressionCheck = {
           loadModelProfiles: () => ({}),
           // 인증값 따라가기는 홈 `.env` 읽기다 — 모델 호출이 아니다.
           followHomeCredentials: () => {},
+          takeOnceNotices: () => ({ asked: "", recovering: "" }),
           linkAbort: (signal: AbortSignal) => ({ signal }),
         });
         const entries = runtimeGuard + "\n" + source;

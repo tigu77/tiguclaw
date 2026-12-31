@@ -162,8 +162,8 @@
           //  브라우저는 **`data:` 최상위 이동을 차단**한다 — 새 탭이 그냥 빈 화면이 된다.
           //  서빙 rel 이 있으면 그걸 쓰고, 없으면 base64 를 **blob URL** 로 바꿔 연다
           //  (blob 은 최상위 이동이 허용된다). 둘 다 없으면 열지 않는다(빈 탭 0).
+          const t = attachmentOpenTarget(a); // 판정은 util.js(순수) — 여기선 수행만.
           const openHref = () => {
-            const t = attachmentOpenTarget(a); // 판정은 util.js(순수) — 여기선 수행만.
             // 원래 이름을 싣는다 — 새 탭에서 «다른 이름으로 저장» 해도 해시가 아니라 이 이름이 제안된다.
             if (t.kind === "served") return t.url + "?name=" + encodeURIComponent(name);
             if (t.kind === "local") return t.url; // 낙관적 버블 — 파일 참조의 object URL(소유는 큐 항목/보낸 뒤엔 상관 id 표).
@@ -196,6 +196,9 @@
               chip.dataset.zoom = "1";
               chip.dataset.open = href;
               chip.addEventListener("click", () => { if (chip.dataset.open) window.open(chip.dataset.open, "_blank", "noopener"); });
+            } else if (t.kind === "wait") { // 서버 주소가 정해지면 `file-actions.js` 가 먼저 받아 연다
+              chip.dataset.zoom = "1";
+              chip.addEventListener("click", () => showToast(i18n("file.open.sending"), "warn"));
             }
           }
           // 받기 버튼(다운로드) — 아웃바운드 카드에서만(인바운드 무회귀). download 속성으로 저장.
@@ -414,13 +417,14 @@
           line.appendChild(bg);
         }
         if (hasDiff) line.appendChild(buildDiffBlock(a.diff));
+        if (hasInput(a)) appendInputBlock(line, a.input);
         if (a.label === "Read") wireReadToggle(line);
         if ((a.output && typeof a.output.text === "string") || a.label === "Read") line.appendChild(buildToolOutputBlock(a.output, a.file, a.label));
         if (a.plan) line.appendChild(buildPlanBlock(a.plan)); // ExitPlanMode 계획 — 항상 보이게.
         // 클릭 = 스텝 펼침/접힘(리치 블록 있으면). 부모 turn 접힘으로 전파 방지(stopPropagation).
-        if (line.querySelector(":scope > .act-diff, :scope > .act-output, :scope > .act-plan")) {
+        if (stepBlocks(line).length > 0 || line.querySelector(":scope > .act-plan")) {
           line.style.cursor = "pointer";
-          onToggleClick(line, (e) => { e.stopPropagation(); line.classList.toggle("expanded"); });
+          onToggleClick(line, (e) => { e.stopPropagation(); setStepOpen(line, !line.classList.contains("expanded")); });
         }
         return line;
       };

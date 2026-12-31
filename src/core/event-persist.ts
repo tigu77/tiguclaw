@@ -21,6 +21,7 @@ import type { ChatAttachmentMeta, ChatLogEntry } from "../store/chat-log.js";
 const SKIP_TYPES = new Set<string>([
   "next-requests.changed",
   "llm.sdk_message",
+  "context.gauge", // 요청마다 나오는 점유율 — 지금 값만 뜻이 있고 스냅샷이 갖는다. 횟수는 `thread_compactions`.
   "llm.delta", // 고volume 토큰 스트리밍(보조 점증 렌더) — 전체본은 channel.message.out·transcripts 가 이미 보관.
   // llm.delta 의 형제 이벤트(2026-07-26, ADR 2026-07-25-llm-gateway-openrouter-scope §Decision-5) —
   // 함수콜 인자 스트리밍 조각. externalToolCalls 최종본이 RegionASdkOutput/게이트웨이 응답에

@@ -60,7 +60,7 @@ const main = async (): Promise<void> => {
     },
     "wait-notice-tg-dash": async function* (req: Req) {
       const said = JSON.stringify(req.input);
-      noticed = [/앞선 대화 (\d+)개가 길이 때문에/.exec(said)?.[1], said.includes("search_conversations")];
+      noticed = [/앞선 대화 (\d+)개는 길이 때문에 이번 입력에서 가운데가/.exec(said)?.[1], said.includes("search_conversations")];
       yield { type: "response_done", response: { id: "r", usage, output: [message("끝")] } };
     },
     "wait-notice-dash-tg": async function* () {
@@ -190,11 +190,11 @@ const main = async (): Promise<void> => {
     const sent: string[] = [];
     registerChannelOutbound("telegram", { deliver: async (target: string) => { sent.push(target); }, defaultOutboundTarget: async () => "owner-default" } as never);
     registerWorkerHandler((async () => undefined) as never);
-    let dropped: unknown;
+    let trimmed: unknown;
     const to: Array<[unknown, unknown]> = [];
     getEventBus().subscribe((ev) => {
       const p = ev.payload as Record<string, unknown>;
-      if (ev.type === "llm.history_trimmed" && p.threadKey === tk) { to.push([p.waiterChannel, p.waiterAddress]); dropped = p.droppedTurns; }
+      if (ev.type === "llm.history_trimmed" && p.threadKey === tk) { to.push([p.waiterChannel, p.waiterAddress]); trimmed = p.clippedTurns; }
     });
     for (let i = 0; i < 40; i++) {
       appendApiTurn({ channel: SESSION_STORAGE_CHANNEL, threadKey: tk, claudeSessionId: `seed-${i}`, userContent: `질문 ${i} ${"가".repeat(3_000)}`, assistantContent: `답 ${i} ${"나".repeat(3_000)}` });
@@ -206,7 +206,7 @@ const main = async (): Promise<void> => {
         : { channel: "telegram", channelAddress: "777", userWaiting: { channel: "telegram", address: "777" } }),
     } as never);
     await sleep(50);
-    process.stdout.write(JSON.stringify({ outcome: "returned", text: r.text, sent, to, noticed, dropped }) + "\n");
+    process.stdout.write(JSON.stringify({ outcome: "returned", text: r.text, sent, to, noticed, trimmed }) + "\n");
     process.exit(0);
   }
   if (scenario === "tool-room") {

@@ -20,8 +20,8 @@
  *  - frontmatter `name`(우선)/`description` 필수. 누락 시 agent drop.
  *  - V7.2.a 는 *자동 발견 인프라만* — codex 측 `spawn_agent` MCP tool +
  *    실제 LLM turn 중첩 실행은 V7.2.b 후속.
- *  - 2026-05-25 격리 fix: claude 어댑터도 본 모듈을 직접 호출한다. SDK 는 격리
- *    모드(settingSources 미설정)라 `.claude/agents` 를 자동 발견하지 않으므로,
+ *  - 2026-05-25 격리 fix: claude 어댑터도 본 모듈을 직접 호출한다. SDK 의
+ *    `.claude/agents` 자동 발견은 쓰지 않으므로(Agent 도구를 막아 둔다),
  *    `discoverAgents(cwd)` 결과를 SDK `options.agents` 로 주입 → native Task tool
  *    이 발견·실행. 이전 "SDK 자동 발견 — 본 모듈 호출 0" 전제는 거짓이었다.
  */

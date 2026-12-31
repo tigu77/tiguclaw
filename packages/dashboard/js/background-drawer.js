@@ -344,6 +344,7 @@
         updateChev(entry);
         if (nowOpen) {
           hydrateFullTask(jobId, entry);
+          hydrateJobSteps(jobId, entry);
           if (entry.stepsEl) {
             requestAnimationFrame(() => { entry.stepsEl.scrollTop = entry.stepsEl.scrollHeight; });
           }
@@ -681,11 +682,28 @@
         if (!entry || !entry.stepsEl) return;
         for (const el of entry.stepsEl.querySelectorAll(".bg-step-running")) clearStepRunning(el);
       };
+      /**
+       * 이 시작이 그 끝의 짝일 수 있나 — `seq` 는 턴마다 0부터 다시 세므로 시각으로 가른다. 끝보다 늦거나 `끝 − 실행시간` 보다 앞서면 다른 턴이다
+       *  (제 시작을 못 받은 끝이 더 옛 턴에 붙는 것을 막는다). 어댑터는 모두 시작을 알리기 직전부터 잰다 — 0.1초는 끝을 만드는 사이의 여유다.
+       */
+      const isStartOf = (startTs, end) => !(startTs > end.ts) && !(end.durationMs != null && startTs < end.ts - end.durationMs - 100);
+      /** 끝 이벤트의 줄(메인·잡 카드 공통) — 짝일 수 있는 마지막 줄. 없으면 아무 데도 안 붙인다. */
+      const stepLineAt = (lines, end) => [...lines].filter((el) => isStartOf(Number(el.dataset.stepTs ?? el.dataset.ts), end)).pop() || null;
+      /** 메인 대화의 그 줄. 화면 밖 스텝은 문서에서 떼어 보관되므로(`vtItems`) 최신부터 거기서 찾는다 — 문서만 보면 화면에 남은 옛 줄이 걸린다. */
+      const mainStepLine = (ap, tk) => {
+        const sel = '.act-line[data-seq="' + ap.seq + '"][data-threadkey="' + tk + '"]';
+        for (let i = vtItems.length - 1; i >= 0; i--) {
+          const hit = stepLineAt(vtItems[i].node.querySelectorAll(sel), ap);
+          if (hit) return hit;
+        }
+        return stepLineAt(stream.querySelectorAll(sel), ap);
+      };
       const annotateToolDuration = (ap) => {
         if (ap.seq == null) return;
         const tk = ap.threadKey || "";
         // 사이드바 상세도 실행시간·출력 보이게 — 저장된 시작 payload 에 병합(있으면).
-        const stored = activityByStep.get(stepKey(tk, ap.seq));
+        const latest = activityByStep.get(stepKey(tk, ap.seq));
+        const stored = latest && isStartOf(latest.ts, ap) ? latest : undefined; // 저장된 시작이 다른 턴의 것이면 짝이 아니다.
         const toolLabel = ap.label || (stored && stored.label);
         if (stored) {
           if (ap.durationMs != null) stored.durationMs = ap.durationMs;
@@ -695,18 +713,10 @@
         // 리치 출력(Bash/Read/Grep/Glob, phase:end) — 시작 스텝 라인에 접이식 블록 append.
         // (메인 스트림 스텝만; 잡 카드 스텝은 durationMs 뱃지만 — 아래 (a) 에서 return.)
         if ((ap.output || toolLabel === "Read") && (tk.indexOf("worker:") !== 0 && tk.indexOf("agent:") !== 0)) {
-          const oLines = stream.querySelectorAll('.act-line[data-seq="' + ap.seq + '"][data-threadkey="' + tk + '"]');
-          let target = null;
-          for (let i = oLines.length - 1; i >= 0; i--) {
-            if (toolLabel === "Read" || !oLines[i].querySelector(":scope > .act-output")) { target = oLines[i]; break; }
-          }
-          if (target) {
-            if (toolLabel === "Read") {
-              const prior = target.querySelector(":scope > .act-output");
-              if (prior) prior.remove();
-              wireReadToggle(target);
-            }
-            target.appendChild(buildToolOutputBlock(ap.output, stored && stored.file, toolLabel));
+          const target = mainStepLine(ap, tk);
+          if (target && (toolLabel === "Read" || !target.querySelector(":scope > .act-output"))) {
+            if (toolLabel === "Read") wireReadToggle(target);
+            addOutputBlock(target, buildToolOutputBlock(ap.output, stored && stored.file, toolLabel));
             // 표면 A(Phase 3b) — 백그라운드 셸 인라인 칩. 백엔드 무변경, 출력 텍스트에 이미 실린
             // bash_id 를 파싱만(virtualization.js SHELL_CHIP_ID_RE/attachShellChip, 정의 순서
             // 무관 — SSE 는 부팅 완료 후에만 발화, typeof 가드 불요할 만큼 확정적이나 방어적으로 유지).
@@ -721,24 +731,21 @@
           const jobId = tk.slice(tk.indexOf(":") + 1);
           const card = jobCards.get(jobId);
           if (card && card.stepsEl) {
-            const stepEl = card.stepsEl.querySelector('.bg-step[data-seq="' + ap.seq + '"]');
+            // 단계를 복원하는 중이면 미룬다 — 제 시작이 아직 안 그려졌을 수 있고, 지금 고르면 같은 번호의 옛 줄에 붙는다(`hydrateJobSteps`).
+            if (card.endsWhileHydrating) { card.endsWhileHydrating.push(ap); return; }
+            const stepEl = stepLineAt(card.stepsEl.querySelectorAll('.bg-step[data-seq="' + ap.seq + '"]'), ap);
+            if (stepEl === null) return;
             if (toolLabel === "Read") clearStepRunning(stepEl);
             if (ap.durationMs != null) applyDurationBadge(stepEl, ap.durationMs);
             // 매니저 output(Bash/Read/Grep/Glob 등)은 자동 append 하지 않고(채팅 누수/컴팩트 유지)
             // 스텝에 보관 + 펼침 affordance 만 배선 — on-demand 로만 buildOutputBlock 렌더.
-            if (stepEl && (ap.output || toolLabel === "Read")) {
+            if (ap.output || toolLabel === "Read") {
               stepEl._readComplete = toolLabel === "Read";
               if (ap.output) stepEl._output = ap.output;
-              stepEl._toolLabel = ap.label || (stored && stored.label) || stepEl._toolLabel;
-              stepEl._readFile = (stored && stored.file) || stepEl._readFile;
-              if (stepEl._toolLabel === "Read") {
-                wireReadToggle(stepEl);
-                if (ap.output && stepEl.classList.contains("expanded")) {
-                  const prior = stepEl.querySelector(":scope > .act-output");
-                  if (prior) prior.remove();
-                  stepEl.appendChild(buildReadBlock(stepEl._output, stepEl._readFile));
-                }
-              }
+              stepEl._toolLabel = ap.label || stepEl._toolLabel || (stored && stored.label);
+              stepEl._readFile = stepEl._readFile || (stored && stored.file);
+              if (stepEl._toolLabel === "Read") wireReadToggle(stepEl);
+              if (ap.output && stepBlocks(stepEl).length > 0) addOutputBlock(stepEl, buildToolOutputBlock(stepEl._output, stepEl._readFile, stepEl._toolLabel));
               ensureStepExpandable(stepEl);
             }
           }
@@ -746,16 +753,9 @@
         }
         if (ap.durationMs == null) return;
         // (b) 메인 스트림 활동 라인 — threadKey+seq 매칭. seq 는 턴마다 리셋(0,1,2…)이라
-        // 스트림에 같은 seq 라인이 누적될 수 있으므로, 아직 실행시간이 안 붙은 가장 최근 라인을
-        // 고른다(방금 끝난 도구 = 그 스텝). 전부 붙었으면 마지막. threadKey 엔 따옴표 없어 안전.
-        const lines = stream.querySelectorAll('.act-line[data-seq="' + ap.seq + '"][data-threadkey="' + tk + '"]');
-        if (lines.length) {
-          let target = null;
-          for (let i = lines.length - 1; i >= 0; i--) {
-            if (!lines[i].querySelector(":scope > .dur-badge")) { target = lines[i]; break; }
-          }
-          applyDurationBadge(target || lines[lines.length - 1], ap.durationMs);
-        }
+        // 같은 seq 라인이 누적될 수 있으므로 출력과 같은 규칙으로 고른다. threadKey 엔 따옴표 없어 안전.
+        const line = mainStepLine(ap, tk);
+        if (line) applyDurationBadge(line, ap.durationMs);
       };
 
       // ★드로어를 여는 순간 서버와 맞춘다 (2026-08-02) — **보는 순간이 정확해야 할 순간**이다.
@@ -785,7 +785,7 @@
         if (wasOpen && !narrow) openBg();
       } catch { /* 조회 실패 = 닫힌 채 시작(기존 동작) */ }
       /** @param {boolean} [keepRemembered] 자리가 모자라 닫는 것(side-panels) — «열려 있었다» 기억은 그대로(레드팀 10-20: 부팅 때 저장값이 0 으로 지워졌다). */
-      const closeBg = (keepRemembered) => { if (typeof window.closeBgTimerDetail === "function") window.closeBgTimerDetail(); document.body.classList.remove("bg-open"); bgPanel.setAttribute("aria-hidden", "true"); if (keepRemembered !== true) rememberBgOpen(false); };
+      const closeBg = (keepRemembered) => { if (typeof window.closeBgTimerDetail === "function") window.closeBgTimerDetail(); closeGaugeDetailIn(bgPanel); document.body.classList.remove("bg-open"); bgPanel.setAttribute("aria-hidden", "true"); if (keepRemembered !== true) rememberBgOpen(false); };
       sidePanels.register("bg", { el: bgPanel, cls: "bg-open", close: () => closeBg(true) });
       /**
        * **그 카드로 간다** — 패널 열기 → 카드를 가린 축만 풀기 → 펼치기 → 가운데로 → 잠깐 강조 (2026-10-21,
@@ -956,6 +956,7 @@
           bgGeometryChanged();
           head.classList.toggle("collapsed", collapsed);
           if (collapsed && typeof window.closeBgTimerDetail === "function") window.closeBgTimerDetail();
+          if (collapsed) closeGaugeDetailIn(bgPanel);
           head.setAttribute("aria-expanded", collapsed ? "false" : "true");
           bgPin();
           if (headId === "bg-shells-head" && typeof stopHiddenShellTailPolls === "function") stopHiddenShellTailPolls();
@@ -1066,7 +1067,7 @@
             const jid = node.dataset ? node.dataset.jobId : null;
             if (!jid) continue;
             const entry = jobCards.get(jid);
-            if (entry && entry.status !== "running") { bgUnobserveCard(node); node.remove(); jobCards.delete(jid); syncParentLinks(jid); removed = true; break; }
+            if (entry && entry.status !== "running") { closeGaugeDetailIn(node); bgUnobserveCard(node); node.remove(); jobCards.delete(jid); syncParentLinks(jid); removed = true; break; }
           }
           if (!removed) break; // 전부 running 이면 중단.
         }
@@ -1258,6 +1259,9 @@
           const usageEl = document.createElement("span");
           usageEl.className = "turn-cost bg-job-usage"; usageEl.style.display = "none";
           meta.appendChild(usageEl);
+          // 컨텍스트 게이지 + 압축 횟수 — 누적 토큰과 다른 값이다(마지막 요청 하나의 점유율).
+          const gauge = createGauge(document.createElement("button"), true);
+          meta.appendChild(gauge.label);
           // ★"지금 무엇을 하는 중인가" (2026-08-24 사용자 신고: "새로고침하면 백그라운드
           //  매니저·에이전트의 뭘 진행중인지가 사라져"). 종전엔 이 정보가 SSE 스텝으로만
           //  왔는데, replay 창(50) 밖으로 밀린 긴 잡은 새로고침 뒤 영영 안 왔다 — 카드는
@@ -1331,6 +1335,7 @@
             resultEl: result, errEl: err, kindBadgeEl: kindBadge,
             liveEl: live, elapsedEl: elapsed, agoEl: ago, lastStepEl: laststep, tierBadgeEl: tierBadge, summaryEl: summary,
             modelBadgeEl: modelBadge, modelSeen: "", // 실제 응답 모델(활동 이벤트에서 채움).
+            gauge, // 컨텍스트 게이지 — 서버 `gauge` 와 `context.gauge` 이벤트가 채운다(context-gauge.js).
             usageEl, usage: null, // 토큰 합계(서버 `usage`) — setJobUsage 가 채운다.
             doingEl, // "지금 무엇을 하는 중" 한 줄(서버 activity).
             todoEl, // 할 일 «▾ 📋 2/5» — 누르면 항목 전부(모델이 적었을 때만). 펼침 상태는 entry.todoOpen.
@@ -1608,6 +1613,8 @@
         // 토큰 합계는 상태 단조 가드보다 **앞**에서 — 끝난 카드에 온 스냅샷도 반영해야 한다
         //  (합계 자체가 단조라 옛 값은 setJobUsage 가 거른다).
         if (p.usage) setJobUsage(entry, p.usage);
+        if (p.gauge) entry.gauge.offer(p.gauge); // 순서는 (epoch, seq) 가 거른다 — 끝난 카드에도 확정값이 온다.
+        entry.gauge.offer(lateGauges.get(p.jobId)); // 종료 뒤 바로잡힌 값을 목록이 먼저 줬다
         if (p.effort && typeof p.effort === "object") applyJobEffort(entry, p.effort.model, p.effort.reasoning, p.effort.at);
         // 서버가 실어 준 할 일(하이드레이션 경로). 값이 없으면 **덮지 않는다** — SSE 로 이미 채워진 것을 빈 값으로 지우면
         //  새로고침만 못해진다. («지금 무엇을 하는 중» 한 줄은 상태가 정해진 **뒤**에 반영한다 — 아래.)
@@ -1658,6 +1665,7 @@
         //  끊김)가 죽은 잡 안에서 영원히 카운트업하는 것을 막는다. 이게 없으면 위 유령이
         //  그대로 재현된다(잡 상태는 끝났는데 그 안의 줄만 계속 돈다).
         if (status !== "running") clearAllStepsRunning(entry);
+        if (status !== "running") closeGaugeDetailIn(entry.el); // 끝난 카드는 필터에 숨을 수 있다 — 상세만 떠 남지 않게
         // ★«지금 무엇을 하는 중» 한 줄은 **도는 카드에만** 산다 (2026-10-23 실측: 끝난 카드에 «· Bash 37s째» 가 멈춘 채 남고,
         //  새로고침하면 사라졌다 — 서버는 끝난 잡의 활동 증거를 버려 목록에 안 싣는다). 위 진행 표식과 같은 자리에서 끈다.
         //  ★단조 가드 **뒤**라야 한다 — 앞에 두면 늦게 온 옛 running 스냅샷이 끝난 카드에 그 줄을 되살린다(가드가 상태만 막았다).
@@ -1694,20 +1702,23 @@
       // buildOutputBlock, 재사용)을 스텝 아래 append, 다시 클릭하면 제거. diff 는 스텝 시작 이벤트,
       // output 은 phase:end(annotateToolDuration)로 뒤늦게 도착하므로 데이터는 엘리먼트에 보관·지연 빌드.
       const toggleWorkerStepRich = (stepEl) => {
-        const existing = stepEl.querySelectorAll(":scope > .act-diff, :scope > .act-output");
+        const existing = stepEl.querySelectorAll(":scope > .act-diff, :scope > .act-io-break, :scope > .act-input, :scope > .act-output");
+        if (existing.length && !stepEl.classList.contains("expanded")) { setStepOpen(stepEl, true); return; } // 머리로 하나씩 접어 둔 상태.
         if (existing.length) { // 이미 펼침 → 접기(리치 블록 제거).
           existing.forEach((n) => n.remove());
-          stepEl.classList.remove("expanded");
+          stepEl.classList.remove("expanded", "has-io");
+          delete stepEl.dataset.openAll;
           return;
         }
         // 접힘 → 펼침. 현재 보관된 최신 데이터로 리치 블록 빌드(output 이 나중에 온 경우도 반영).
         if (stepEl._diff && Array.isArray(stepEl._diff.lines)) stepEl.appendChild(buildDiffBlock(stepEl._diff));
+        if (stepEl._input) appendInputBlock(stepEl, stepEl._input);
         if (stepEl._output || (stepEl._toolLabel === "Read" && stepEl._readComplete)) stepEl.appendChild(buildToolOutputBlock(stepEl._output, stepEl._readFile, stepEl._toolLabel));
-        stepEl.classList.add("expanded");
+        setStepOpen(stepEl, true);
       };
       const ensureStepExpandable = (stepEl) => {
         if (!stepEl) return;
-        const hasRich = (stepEl._diff && Array.isArray(stepEl._diff.lines)) || stepEl._output || (stepEl._toolLabel === "Read" && stepEl._readComplete);
+        const hasRich = (stepEl._diff && Array.isArray(stepEl._diff.lines)) || stepEl._input || stepEl._output || (stepEl._toolLabel === "Read" && stepEl._readComplete);
         if (!hasRich || stepEl._expandable) return; // 리치 데이터 없거나 이미 배선됨 → no-op(멱등).
         stepEl._expandable = true;
         stepEl.classList.add("bg-step-rich");
@@ -1739,7 +1750,7 @@
         //  오래 끊긴 연결) 카드가 영원히 "진행 중"으로 남는다 — 갱신해 줄 이벤트가 더는 없다.
         //  목록에서 빠진 카드는 단건으로 정확한 상태를 확인한다. 부재만으로 종료를 단정하지 않는다.
         const startedAt = Date.now();
-        return fetch("/api/worker-jobs").then((r) => r.json()).then((d) => {
+        return fetch("/api/worker-jobs" + cardGaugesQuery()).then((r) => r.json()).then((d) => {
           applyJobsSnapshot(d, startedAt);
           return d;
         }).catch(() => { /* 미도달 — SSE 로 채워짐 */ });
@@ -1777,6 +1788,8 @@
 
       const applyJobsSnapshot = (d, startedAt) => {
           if (!d || !Array.isArray(d.jobs)) return;
+          noteGaugeEpoch(d.gaugeEpoch);
+          noteLateGauges(d.lateGauges);
           const live = new Set();
           // ★★**서버는 최신 먼저 준다** (`worker-jobs.ts listJobs`: `b.startedAt - a.startedAt`).
           //  카드는 `appendChild` 로 쌓으므로 그대로 돌면 **먼저 온 최신이 맨 위**가 된다 —
@@ -2006,38 +2019,19 @@
         applyJobEffort(entry, p.model, p.reasoning, ts);
       };
 
-      const handleWorkerActivity = (p, ts) => {
-        const tk = typeof p.threadKey === "string" ? p.threadKey : "";
-        let jobId = null;
-        let cardOpts = { ts, threadKey: tk };
-        if (tk.indexOf("worker:") === 0) {
-          jobId = tk.slice("worker:".length);
-        } else if (tk.indexOf("agent:") === 0) {
-          jobId = tk.slice("agent:".length);
-          cardOpts.kind = "agent"; // 활동-선도 카드도 서브로 승격(agentName 은 lifecycle 이 채움).
-        } else {
-          return false;
-        }
-        const entry = ensureJobCard(jobId, cardOpts);
-        // ★이 매니저·에이전트가 **지금** 무엇을 하는 중인지 카드 머리에 (2026-08-21 사용자 제안).
-        //  스텝 목록은 접혀 있을 수 있어서, 펼치지 않고도 보이는 자리가 필요하다. 문구는
-        //  메인 진행 표시와 **같은 판정**(util.js `doingText`)을 쓴다 — 두 벌이면 같은 상태를
-        //  두 이름으로 부르게 된다. 끝난 잡은 안 건드린다(lifecycle 이 최종 상태를 쓴다).
-        if (entry.statusEl && entry.status === "running" && !entry._cancelRequested) {
-          entry.statusEl.textContent = BG_STATUS.running + " · " + doingText({ kind: p.kind, label: p.label });
-        }
-        // 실제 모델 — dedup(아래) *앞*에서 반영한다. 재전송된 스텝이라도 모델 정보는 유효하고,
-        //  폴백이 늦은 스텝에서 일어나면 그 스텝이 dedup 에 걸려도 전환은 남아야 한다.
-        //  ★턴 시작 정보(`applyJobEffort` — 요청 모델·전송 강도)가 있으면 활동의 모델로는 배지를 안 바꾼다 — 활동엔 SDK 가 보고한 식별자가
-        //   실려 요청 별칭과 달라 강도가 떨어졌고, 재생된 옛 활동은 옛 턴의 모델로 되돌렸다(GPT D-R1 #3 · 통합 검토 D-1). 실제 모델 전환(폴백)은
-        //   새 턴 시작이 알린다. 턴 시작 정보가 아직 없는 카드에서만 활동 모델을 대체 표시로 쓴다. 스텝 복원은 그대로.
-        if (!(entry.effortAt > 0)) setJobModel(entry, p.model);
-        // ★dedup — SSE replay(새로고침 시 재연결) 가 버퍼 이벤트를 재전송하면 같은 매니저 스텝이
-        // 매번 다시 append 돼 "무한 반복"처럼 보였다(2026-07-03 실측). seq(어댑터 단조) 로 판정,
-        // seq 없으면 label␟detail 로 폴백. 이미 그린 스텝이면 건너뛴다.
-        const stepKey = p.seq != null ? "s" + p.seq : (p.label || "") + "␟" + (p.detail || "");
-        if (entry.seenSteps.has(stepKey)) return true;
-        entry.seenSteps.add(stepKey);
+      // ★dedup — SSE replay(새로고침 시 재연결) 가 버퍼 이벤트를 재전송하면 같은 매니저 스텝이
+      // 매번 다시 append 돼 "무한 반복"처럼 보였다(2026-07-03 실측). 이미 그린 스텝이면 건너뛴다.
+      // ★시각까지 본다(2026-12-30) — `seq` 는 턴마다 0부터라, 번호만 보면 여러 턴을 도는 작업의 둘째 턴이 통째로 버려졌다.
+      //  재생과 서버 기록은 같은 시각을 싣는다. seq 가 없으면 label␟detail 로 폴백.
+      const markStepSeen = (entry, p) => {
+        const key = p.seq != null ? "s" + p.seq + "@" + (p.ts ?? "") : (p.label || "") + "␟" + (p.detail || "");
+        if (entry.seenSteps.has(key)) return false;
+        entry.seenSteps.add(key);
+        return true;
+      };
+
+      /** 잡 카드의 스텝 한 줄 — 실시간과 복원(`hydrateJobSteps`)이 함께 쓴다. */
+      const buildJobStepLine = (p) => {
         const line = document.createElement("div");
         line.className = "bg-step";
         line._toolLabel = p.label;
@@ -2070,9 +2064,105 @@
         }
         // 리치 diff(Edit/Write)가 스텝 시작 payload 에 실려 오면 보관 + 펼침 affordance 배선.
         // 자동 펼치지 않음(기본 접힘) — 클릭 시에만 buildDiffBlock 으로 렌더.
-        if (p.diff && Array.isArray(p.diff.lines)) { line._diff = p.diff; ensureStepExpandable(line); }
+        if (p.diff && Array.isArray(p.diff.lines)) line._diff = p.diff;
+        if (hasInput(p)) line._input = p.input;
+        ensureStepExpandable(line);
+        return { line, skill };
+      };
+
+      /**
+       * 새로고침한 카드의 단계 복원(2026-12-30) — 실시간 재생은 최근 50건뿐이라, 처음 펼칠 때 서버에 남은 단계를 한 번 받는다.
+       *  이미 그린 줄은 다시 만들지 않고 시각 순서로 끼운다. 끝난 단계는 새 줄이든 있던 줄이든 실시간 끝과 **같은 함수**로 출력·실행시간을
+       *  붙인다 — 끝 이벤트를 놓친 줄도 채워지고, 이미 붙은 줄은 그대로다.
+       */
+      const hydrateJobSteps = (jobId, entry) => {
+        if (entry.stepsHydrated || !entry.stepsEl) return;
+        entry.stepsHydrated = true;
+        entry.endsWhileHydrating = [];
+        const flushEnds = () => { // 미뤄 둔 끝 — 복원이 실패해도 그려 둔 줄엔 붙여야 한다.
+          const late = entry.endsWhileHydrating || [];
+          entry.endsWhileHydrating = null;
+          for (const ap of late) annotateToolDuration(ap);
+          if (entry.stepsStale) { entry.stepsStale = false; refreshJobSteps(jobId); }
+        };
+        fetch("/api/worker-jobs?steps=1&jobId=" + encodeURIComponent(jobId))
+          .then((r) => { if (!r.ok) throw new Error("http " + r.status); return r.json(); })
+          .then((d) => {
+            if (!d || !Array.isArray(d.steps)) throw new Error("no steps"); // 서버가 못 읽었다 — «단계 없음» 이 아니다.
+            const steps = d.steps;
+            const late = entry.endsWhileHydrating;
+            entry.endsWhileHydrating = null; // 아래 복원분은 미루지 않고 바로 붙인다.
+            const box = entry.stepsEl;
+            const nearBot = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
+            const before = box.scrollHeight;
+            let next = box.firstChild;
+            let added = 0;
+            for (const p of steps) {
+              if (markStepSeen(entry, p)) {
+                while (next && !(Number(next.dataset.ts) > p.ts)) next = next.nextSibling;
+                box.insertBefore(buildJobStepLine(p).line, next);
+                added += 1;
+              }
+              if (p.durationMs != null) annotateToolDuration(p); // `ts` 가 시작 시각이라 정확히 이 줄을 고른다.
+            }
+            if (d.stepsTruncated && !entry.stepsCutNoted) {
+              entry.stepsCutNoted = true;
+              const note = document.createElement("div");
+              note.className = "bg-step bg-step-detail"; note.textContent = i18n("stream.truncated");
+              box.insertBefore(note, box.firstChild);
+            }
+            entry.endsWhileHydrating = late;
+            flushEnds();
+            if (added === 0) return;
+            entry.stepCount += added;
+            // 읽던 자리를 지킨다 — 바닥이면 바닥, 아니면 위에 끼운 만큼 내린다.
+            box.scrollTop = nearBot ? box.scrollHeight : box.scrollTop + (box.scrollHeight - before);
+            updateChev(entry);
+          })
+          .catch(() => { entry.stepsHydrated = false; /* 다음 펼침에 재시도 */ flushEnds(); });
+      };
+
+      /** 이벤트 연결이 다시 섰다 — 끊긴 동안의 단계를 놓쳤을 수 있으니 다시 받는다(열려 있으면 지금, 아니면 다음 펼침에). 받는 중이면 그것이 끝난 뒤 한 번 더. */
+      const refreshJobSteps = (only) => {
+        for (const [jobId, entry] of jobCards) {
+          if (only !== undefined && jobId !== only) continue;
+          if (entry.endsWhileHydrating) { entry.stepsStale = true; continue; }
+          entry.stepsHydrated = false;
+          if (entry.el.classList.contains("open")) hydrateJobSteps(jobId, entry);
+        }
+      };
+      window.refreshJobSteps = refreshJobSteps;
+
+      const handleWorkerActivity = (p, ts) => {
+        const tk = typeof p.threadKey === "string" ? p.threadKey : "";
+        let jobId = null;
+        let cardOpts = { ts, threadKey: tk };
+        if (tk.indexOf("worker:") === 0) {
+          jobId = tk.slice("worker:".length);
+        } else if (tk.indexOf("agent:") === 0) {
+          jobId = tk.slice("agent:".length);
+          cardOpts.kind = "agent"; // 활동-선도 카드도 서브로 승격(agentName 은 lifecycle 이 채움).
+        } else {
+          return false;
+        }
+        const entry = ensureJobCard(jobId, cardOpts);
+        // ★이 매니저·에이전트가 **지금** 무엇을 하는 중인지 카드 머리에 (2026-08-21 사용자 제안).
+        //  스텝 목록은 접혀 있을 수 있어서, 펼치지 않고도 보이는 자리가 필요하다. 문구는
+        //  메인 진행 표시와 **같은 판정**(util.js `doingText`)을 쓴다 — 두 벌이면 같은 상태를
+        //  두 이름으로 부르게 된다. 끝난 잡은 안 건드린다(lifecycle 이 최종 상태를 쓴다).
+        if (entry.statusEl && entry.status === "running" && !entry._cancelRequested) {
+          entry.statusEl.textContent = BG_STATUS.running + " · " + doingText({ kind: p.kind, label: p.label });
+        }
+        // 실제 모델 — dedup(아래) *앞*에서 반영한다. 재전송된 스텝이라도 모델 정보는 유효하고,
+        //  폴백이 늦은 스텝에서 일어나면 그 스텝이 dedup 에 걸려도 전환은 남아야 한다.
+        //  ★턴 시작 정보(`applyJobEffort` — 요청 모델·전송 강도)가 있으면 활동의 모델로는 배지를 안 바꾼다 — 활동엔 SDK 가 보고한 식별자가
+        //   실려 요청 별칭과 달라 강도가 떨어졌고, 재생된 옛 활동은 옛 턴의 모델로 되돌렸다(GPT D-R1 #3 · 통합 검토 D-1). 실제 모델 전환(폴백)은
+        //   새 턴 시작이 알린다. 턴 시작 정보가 아직 없는 카드에서만 활동 모델을 대체 표시로 쓴다. 스텝 복원은 그대로.
+        if (!(entry.effortAt > 0)) setJobModel(entry, p.model);
+        if (!markStepSeen(entry, p)) return true;
+        const { line, skill } = buildJobStepLine(p);
         // 이 스텝은 **방금 시작했다** — 추정이 아니라 관측이다. 끝(뱃지)이나 잡 종료가 끈다.
-        if (p.kind === "tool" && stepTs > 0) markStepRunning(line, stepTs);
+        if (p.kind === "tool" && typeof p.ts === "number" && p.ts > 0) markStepRunning(line, p.ts);
         appendJobStep(entry, line);
         // 진행 중 라이브 줄의 "마지막 스텝"(현재 무엇을 하는 중) 갱신 — 펼치지 않아도 보이게.
         {

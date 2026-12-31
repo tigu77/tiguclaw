@@ -355,12 +355,12 @@ export const check: RegressionCheck = {
         /sendRejectionAction\(Date\.now\(\) - t0, r\.status, data, busyAtPost\)/.test(replySrc) &&
           /if \(act\.closed\) foldRejectedQueuedBubble\(correlationId\)/.test(replySrc) &&
           // 버튼·기타 입력이 한 제출 함수(`submit`)를 지나 질문 id 를 싣는다(2026-10-28 A2 — 결과로 카드를 고치려고 한 곳으로 모았다).
-          (promptSrc.match(/submitOptionValue\(v, payload\.promptId, \{/g) ?? []).length === 1 && /submit\(val\);/.test(promptSrc) && /submit\(v\);/.test(promptSrc),
+          (promptSrc.match(/submitOptionValue\(v, payload\.promptId, \{/g) ?? []).length === 1 && /submit\(val, "option"\);/.test(promptSrc) && /submit\(v, "typed"\);/.test(promptSrc),
         JSON.stringify({
           passesBusy: /sendRejectionAction\(Date\.now\(\) - t0, r\.status, data, busyAtPost\)/.test(replySrc),
           foldsClosed: /if \(act\.closed\) foldRejectedQueuedBubble\(correlationId\)/.test(replySrc),
           promptIdSubmissions: (promptSrc.match(/submitOptionValue\(v, payload\.promptId, \{/g) ?? []).length,
-          buttonAndOtherViaSubmit: /submit\(val\);/.test(promptSrc) && /submit\(v\);/.test(promptSrc),
+          buttonAndOtherViaSubmit: /submit\(val, "option"\);/.test(promptSrc) && /submit\(v, "typed"\);/.test(promptSrc),
         }),
       ));
     }

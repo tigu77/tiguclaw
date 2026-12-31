@@ -25,7 +25,7 @@ const build = (touch: boolean, saved?: string) => {
   vm.createContext(ctx);
   vm.runInContext(
     `let firstEvent = false; let localChatCount = 0; const refreshChatEmpty = () => {}; const currentView = "chat";
-     const showOverview = () => {}; const submitted = []; const submitOptionValue = (v) => submitted.push(v);
+     const showOverview = () => {}; const submitted = []; const by = []; const submitOptionValue = (v, _id, o) => { by.push(o.promptAnswerBy); submitted.push(v); };
      const vtAppend = () => {}; const registerChatKindBuilder = () => {}; const assistantName = "비서";
      const enterSends = () => ${String(!touch)};
      ${ENTER_KEY_SENDS_SRC}`,
@@ -37,7 +37,8 @@ const build = (touch: boolean, saved?: string) => {
   const input = div.querySelector(".prompt-other-input");
   const submitted = (): string[] => vm.runInContext("submitted", ctx) as string[];
   const key = (init: Record<string, unknown>): boolean => dispatch(input, makeEvent("keydown", { key: "Enter", shiftKey: false, isComposing: false, ...init }));
-  return { input, submitted, key };
+  const by = (): string => (vm.runInContext("by", ctx) as string[]).join();
+  return { div, input, submitted, key, by };
 };
 
 export const check: RegressionCheck = {
@@ -60,6 +61,10 @@ export const check: RegressionCheck = {
         { 보류중전송: afterHeld, shift기본동작유지: shiftDefault, 조합기본동작유지: composingDefault, 전송: d.submitted() },
       ),
     );
+    // 직접 쓴 글이 보기의 값과 같아도 서버에는 «직접 썼다» 고 간다 — 고르지 않은 승인이 만들어지지 않게(2026-12-30).
+    const typed = build(false); typed.input.value = "a"; typed.key({});
+    const picked = build(false); dispatch(picked.div.querySelector(".prompt-option-btn"), makeEvent("click", {}));
+    out.push(assert("★②-2 같은 값이라도 직접 쓴 글은 typed, 버튼은 option 으로 간다", typed.submitted().join() === "a" && typed.by() === "typed" && picked.submitted().join() === "a" && picked.by() === "option", { typed: [typed.submitted(), typed.by()], picked: [picked.submitted(), picked.by()] }));
     const t = build(true);
     t.input.value = "터치";
     t.key({});

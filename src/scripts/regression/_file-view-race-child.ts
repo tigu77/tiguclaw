@@ -7,6 +7,7 @@
  *   · `swapAfter`  — 연 **직후** 같은 교체(연 것은 원래 파일, 경로는 밖)
  *   · `replaceAfter` — 연 직후 같은 이름의 **다른 파일**로 바꾼다(경로 판정은 통과 · 파일이 다르다)
  *   · `growOnRead` — 첫 읽기 직전 같은 파일을 2MB+1 로 키운다(연 뒤 커짐 — 상한+1 까지만 읽어야 한다)
+ *   · `growPart` — 같은 성장인데 `offset=0` 으로 나눠 읽는다(2026-12-29) — 한 부분만 준다
  *   · `none` — 정상
  *   · `pathDevDiffers` — 정상 파일인데 **경로 stat** 이 장치 번호를 다르게 낸다(2026-12-09 집 Windows Node 22.14 실측: 경로 `dev=0`, 핸들은 실제 값).
  *     파일 신원은 연 파일과 같은 방법(핸들)으로 재야 한다 — 200
@@ -21,7 +22,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-const MODES = ["none", "swapBefore", "swapAfter", "replaceAfter", "growOnRead", "pathDevDiffers", "identityUnavailable", "otherDevice"] as const;
+const MODES = ["none", "swapBefore", "swapAfter", "replaceAfter", "growOnRead", "growPart", "pathDevDiffers", "identityUnavailable", "otherDevice"] as const;
 const { initStore } = await import("../../store/sessions.js");
 const { upsertProject } = await import("../../store/projects.js");
 initStore();
@@ -60,7 +61,7 @@ const isTarget = (p: fs.PathLike | number): boolean => typeof p !== "number" && 
   (fh as { close: unknown }).close = (() => { openHandles -= 1; return close(); }) as never;
   if (mode === "swapAfter") swapToOutside();
   if (mode === "replaceAfter") { fs.unlinkSync(target); fs.writeFileSync(target, "OTHER_FILE"); }
-  if (mode === "growOnRead") {
+  if (mode === "growOnRead" || mode === "growPart") {
     const read = fh.read.bind(fh);
     let first = true;
     (fh as { read: unknown }).read = (async (...a: unknown[]) => {
@@ -115,19 +116,20 @@ const { handleFileView, handleFileDownload } = (await import(new URL("../../../p
   handleFileView: (c: unknown) => Promise<void>;
   handleFileDownload: (c: unknown) => Promise<void>;
 };
-const out: Record<string, { status: number; bytes?: number; outside: boolean; other: boolean; leftOpen?: number; download?: number; readBytes?: number; reopens?: number; reopenNonBlocking?: boolean } | { skipped: string }> = {};
+const out: Record<string, { status: number; bytes?: number; outside: boolean; other: boolean; leftOpen?: number; download?: number; readBytes?: number; next?: number; reopens?: number; reopenNonBlocking?: boolean } | { skipped: string }> = {};
 const NONBLOCK = fs.constants.O_NONBLOCK;
 try {
   for (const m of MODES) {
     fs.rmSync(target, { force: true });
     fs.writeFileSync(target, "small");
     mode = m;
+    readBytes = 0;
     refused = undefined;
     openHandles = 0;
     reopenFlags = [];
     const res = { status: 0, body: "", writeHead(s: number) { res.status = s; return res; }, setHeader() {}, end(b?: string) { res.body = b ?? ""; } };
-    await handleFileView({ res, url: new URL("http://x/file-view?path=" + encodeURIComponent(target)) } as never);
-    const d = JSON.parse(res.body || "{}") as { content?: string };
+    await handleFileView({ res, url: new URL("http://x/file-view?path=" + encodeURIComponent(target) + (m === "growPart" ? "&offset=0" : "")) } as never);
+    const d = JSON.parse(res.body || "{}") as { content?: string; next?: number };
     // 같은 교체를 받기(`/file-download`)에도 — 거절돼야 하는 모드만(정상 받기는 `file-actions-server` 가 진짜 HTTP 로 본다).
     let download: number | undefined;
     if (refused === undefined && (m === "swapBefore" || m === "swapAfter" || m === "replaceAfter")) {
@@ -137,7 +139,7 @@ try {
       await handleFileDownload({ res: dres, url: new URL("http://x/file-download?path=" + encodeURIComponent(target)) } as never);
       download = dres.status;
     }
-    out[m] = refused !== undefined ? { skipped: refused } : { status: res.status, bytes: d.content?.length, outside: d.content === "SYNTHETIC_OUTSIDE", other: d.content === "OTHER_FILE", leftOpen: openHandles, download, ...(m === "growOnRead" ? { readBytes } : {}),
+    out[m] = refused !== undefined ? { skipped: refused } : { status: res.status, bytes: d.content?.length, outside: d.content === "SYNTHETIC_OUTSIDE", other: d.content === "OTHER_FILE", leftOpen: openHandles, download, ...(m === "growOnRead" || m === "growPart" ? { readBytes, next: d.next } : {}),
       ...(m === "none" ? { reopens: reopenFlags.length, reopenNonBlocking: reopenFlags.every((f) => typeof NONBLOCK !== "number" || (typeof f === "number" && (f & NONBLOCK) !== 0)) } : {}) };
   }
 } finally {

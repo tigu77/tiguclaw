@@ -566,6 +566,7 @@
           // 끊겨 있는 동안 끝난 잡이 "진행 중" 유령으로 남지 않게 서버와 대조(2026-07-28).
           // replay 는 창(최근 N건) 밖의 종료 이벤트를 못 주므로 replay 만으로는 못 고친다.
           try { if (typeof window.reconcileBgJobs === "function") window.reconcileBgJobs(); } catch {}
+          try { if (typeof window.refreshJobSteps === "function") window.refreshJobSteps(); } catch {}
           // 끊긴 동안 지나간 «현재 세션 컨텍스트» 변화도 스냅샷으로 맞춘다(부팅 첫 연결도 여기를 지난다).
           try { if (typeof window.syncSessionContext === "function") window.syncSessionContext(); } catch {}
           reloadIfServerChanged();

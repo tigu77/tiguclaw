@@ -206,7 +206,7 @@ export const check: RegressionCheck = {
     const branchAt = adapters.claude.indexOf('msg.subtype === "status") {');
     // 상태 메시지 판정은 한 함수(`onCompactMessage`, 2026-12-19 #47 — 턴 안 분기와 첫 result 뒤 경계가 같이 쓴다) — 분기가 그것을 부르는지와 그 본문을 본다.
     const at = branchAt > 0 && /^[\s\S]{0,1200}?onCompactMessage\(msg\)/.test(adapters.claude.slice(branchAt)) ? adapters.claude.indexOf("const onCompactMessage = (") : -1;
-    const statusBlock = at < 0 ? "" : adapters.claude.slice(at, at + 900);
+    const statusBlock = at < 0 ? "" : adapters.claude.slice(at, adapters.claude.indexOf("\n  };", at)); // 함수 끝까지 — 글자 수로 자르면 줄이 늘 때 판정이 창 밖으로 밀린다
     // 끝 발행은 한 곳(`publishCompactEnd`, 2026-12-19 #47) — 페이로드는 거기서 본다.
     const endAt = adapters.claude.indexOf("const publishCompactEnd = (");
     const endBlock = endAt < 0 ? "" : adapters.claude.slice(endAt, adapters.claude.indexOf("const closeCompaction", endAt));

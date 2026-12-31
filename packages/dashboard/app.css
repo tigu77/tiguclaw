@@ -847,8 +847,8 @@
       .md ul, .md ol { margin:4px 0 7px; padding-left:20px; }
       .md li { margin:2px 0; }
       .md blockquote { margin:6px 0; padding:2px 10px; border-left:3px solid var(--border-strong); color:var(--text-mute); }
-      .md a, .fv-code a { color:var(--info); text-decoration:underline; }
-      .md a[data-file-path], .fv-code a { cursor:pointer; }
+      .md a { color:var(--info); text-decoration:underline; }
+      .md a[data-file-path] { cursor:pointer; }
       .md code { font-family:var(--font-mono); font-size:0.75rem; background:rgb(var(--fg-rgb) / .07); padding:1px 5px; border-radius:5px; }
       .md pre { margin:7px 0; padding:10px 12px; background:rgb(var(--shadow-rgb) / .32); border:1px solid var(--border); border-radius:10px; overflow-x:auto; }
       .md pre code { display:block; background:none; padding:0; white-space:pre; line-height:1.5; }
@@ -859,6 +859,7 @@
         color:var(--text-dim); background:var(--panel); border:1px solid var(--border); border-radius:6px;
         cursor:pointer; opacity:0; transition:opacity .12s ease, color .12s ease; z-index:2; }
       pre.has-copy:hover .code-copy, .code-copy:focus-visible { opacity:1; }
+      @media (hover: none) { .code-copy { opacity:1; } } /* 터치엔 hover 가 없다 */
       .code-copy:hover { color:var(--text); }
       .code-copy.ok { opacity:1; color:var(--good); }
       /* highlight.js 테마 (다크, One-Dark/GitHub-dark 계열). vendored hljs 가 다는 .hljs-* 클래스 매핑. */
@@ -1037,9 +1038,10 @@
       .act-diff-head { display:inline-flex; align-items:center; gap:6px; cursor:pointer; user-select:none; font-size:0.625rem; color:var(--text-dim); padding:1px 4px; border-radius:6px; }
       .act-diff-head:hover { background:rgb(var(--fg-rgb) / .05); }
       .act-diff-caret { font-size:0.5rem; transition:transform .12s ease; }
-      /* 펼침 상태 = 스텝(라이브 act-step·이력 hist-tool) 단위 sticky 토글. 클릭으로만 열림
-         (hover 무관). 접힘=한 줄(헤더만), 펼침=전체 diff/출력. */
-      .act-step.expanded .act-diff-caret, .hist-tool.expanded .act-diff-caret, .hist-step.expanded .act-diff-caret, .bg-step.expanded .act-diff-caret { transform:rotate(90deg); }
+      @media (hover: none) { .act-input > .act-fold, .act-output > .act-fold { padding:7px 10px; } } /* 머리마다 따로 누른다 — 손가락 크기로 */
+      /* 펼침 상태 = 블록(diff·입력·출력)마다 `is-open`. 요약 줄은 전부, 블록 머리는 그 블록만 여닫는다
+         (virtualization.js `setStepOpen`·`wireBlockToggle`). hover 무관. */
+      .is-open > .act-fold > .act-diff-caret, .bg-step.expanded > .act-diff-caret { transform:rotate(90deg); }
       /* ★경로는 끝까지 보인다 (2026-08-02 요청) — 종전엔 max-width 280px + ellipsis 라
          긴 경로가 중간에서 잘렸다. 파일 경로는 **뒤쪽이 정보**(파일명·줄)라 앞만 보이면
          쓸모가 적다. 줄바꿈을 허용하고(헤더가 두 줄이 되어도 낫다) 단어 중간에서도 끊는다. */
@@ -1064,14 +1066,33 @@
       .fv-jump, .fv-close { flex:none; padding:3px 8px; border:1px solid var(--border); border-radius:7px; background:transparent; color:var(--text-mute); cursor:pointer; font-size:0.75rem; }
       .fv-jump:hover, .fv-close:hover { color:var(--text); background:var(--card-hover); }
       .fv-md { margin:0; padding:4px 18px 18px; font-family:var(--font-ui); }
-      /* HTML 을 웹페이지로 보는 틀(새 탭) — 바탕을 안 정한 페이지가 어두운 테마 위에 검은 글씨로 뜨지 않게 밝은 바탕을 준다. */
-      .fv-page { display:block; width:100%; height:100%; border:0; background:Canvas; color-scheme:light; }
       .fv-actions { flex:1; min-height:0; overflow:auto; padding:14px; display:flex; flex-direction:column; align-items:flex-start; gap:8px; }
       .fv-action { padding:8px 12px; border:1px solid var(--border); border-radius:9px; background:var(--card); color:var(--text); font-size:0.78125rem; text-align:left; cursor:pointer; }
       .fv-action:hover { background:var(--card-hover); }
       .fv-actions-note { font-size:0.6875rem; color:var(--text-mute); }
       .fv-frag { flex:none; max-height:30%; overflow:auto; padding:6px 10px; border-bottom:1px solid var(--border); }
       .fv-note { flex:none; padding:6px 12px; font-size:0.6875rem; color:var(--text-mute); border-bottom:1px solid var(--border); }
+      /* 큰 글을 나눠 볼 때의 이동 줄(2026-12-29) — 좁으면 줄을 바꾼다. */
+      .fv-parts { flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:6px 12px; font-size:0.75rem; color:var(--text-mute); border-bottom:1px solid var(--border); }
+      .fv-parts .fv-jump:disabled { opacity:.45; cursor:default; }
+      /* 창이 아주 낮으면(확대 500%) 이동 줄이 접혀 본문이 화면 밖으로 밀렸다 — 본문 몫을 남기고 상자를 굴린다. */
+      .fv-box:has(> .fv-parts) { overflow-y:auto; }
+      .fv-parts + .fv-file, .fv-parts + .fv-main { min-height:6rem; }
+      /* 마크다운의 본문과 목차 — 넓으면 옆에, 좁으면 본문을 덮는다 */
+      .fv-main { flex:1; min-height:0; display:flex; position:relative; }
+      .fv-main > .fv-file { min-width:0; }
+      .fv-toc { flex:none; width:min(280px, 34%); box-sizing:border-box; overflow:auto; overscroll-behavior:contain; padding:8px 6px; border-right:1px solid var(--border); background:var(--bg); }
+      .fv-toc[hidden], .fv-toc.off { display:none; }
+      .fv-toc-item { display:block; width:100%; padding:4px 8px; border:none; border-radius:6px; background:transparent; color:var(--text-mute); font-size:0.75rem; line-height:1.4; text-align:left; overflow-wrap:anywhere; cursor:pointer; }
+      .fv-toc-item:hover, .fv-toc-item:focus-visible { color:var(--text); background:var(--card-hover); }
+      .fv-toc-item[data-level="2"] { padding-left:20px; } .fv-toc-item[data-level="3"] { padding-left:32px; } .fv-toc-item[data-level="4"] { padding-left:44px; } .fv-toc-item[data-level="5"], .fv-toc-item[data-level="6"] { padding-left:56px; }
+      .fv-toc-note { padding:4px 8px; font-size:0.6875rem; color:var(--text-dim); }
+      .fv-md :is(h1,h2,h3,h4,h5,h6):focus { outline:none; }
+      .fv-md .md-raw { margin:8px 0; white-space:pre-wrap; overflow-wrap:anywhere; font-family:var(--font-mono); }
+      /* 원문 줄바꿈 — 접힌 줄과 번호가 어긋나므로 번호는 감춘다 */
+      .plain-cut { display:inline-block; }
+      .fv-wrap .fv-inner { display:block; } .fv-wrap .fv-gutter { display:none; } .fv-wrap .fv-code { white-space:pre-wrap; overflow-wrap:anywhere; }
+      .fv-jump[aria-pressed="true"], .fv-jump[aria-expanded="true"] { color:var(--text); background:var(--card-hover); }
       .fv-file { flex:1; min-height:0; overflow:auto; padding:8px 0; font-family:var(--font-mono); font-size:0.75rem; line-height:1.5; }
       /* 앞·뒤 구간(한 덩어리)과 바뀐 곳의 줄이 같은 칸에 선다 — 번호 칸 폭은 --fv-gw(가장 큰 번호의 자릿수), 코드 칸은 같은 여백. */
       .fv-inner { display:inline-block; min-width:100%; vertical-align:top; }
@@ -1083,8 +1104,8 @@
       /* 새 탭(`file.html`) — 창이 화면 전체다. */
       .file-page > .fv-back:not([role]) { padding:0; background:var(--bg); z-index:0; }
       .file-page > .fv-back:not([role]) > .fv-box { width:100%; height:100%; border:none; border-radius:0; }
-      @media (max-width: 900px) { .fv-back { padding:0; } .fv-box { width:100%; height:100%; border-radius:0; border:none; } .fv-frag { max-height:35%; } }
-      .act-step.expanded .act-diff-body, .hist-tool.expanded .act-diff-body, .hist-step.expanded .act-diff-body, .bg-step.expanded .act-diff-body { display:block; }
+      @media (max-width: 900px) { .fv-back { padding:0; } .fv-box { width:100%; height:100%; border-radius:0; border:none; } .fv-frag { max-height:35%; } .fv-toc { position:absolute; inset:0; z-index:2; width:auto; border-right:none; } .fv-toc-item { padding-top:9px; padding-bottom:9px; } }
+      .is-open > .act-diff-body { display:block; }
       /* ExitPlanMode 계획 카드 — 항상 표시(.expanded 무관). 계획(마크다운)을 사용자가 바로 보게. */
       .act-plan { flex-basis:100%; width:100%; margin:5px 0 3px; border:1px solid rgb(var(--accent-rgb) / .38); border-radius:10px; background:rgb(var(--accent-rgb) / .06); overflow:hidden; }
       .act-plan-head { font-size:0.6875rem; font-weight:800; color:var(--accent); padding:6px 10px; border-bottom:1px solid rgb(var(--accent-rgb) / .22); background:rgb(var(--accent-rgb) / .08); }
@@ -1108,7 +1129,7 @@
       .hist-step .hist-tool-label { color:var(--text); font-weight:700; flex:none; }
       .hist-step .hist-tool-detail { color:var(--text-dim); font-family:var(--font-mono); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .act-diff-pre { margin:3px 0 2px; padding:6px 8px; background:rgb(var(--shadow-rgb) / .28); border-radius:6px; overflow-x:auto; font:11px/1.5 ui-monospace,"SF Mono",Menlo,monospace; }
-      .act-diff-pre .dl { white-space:pre; display:block; padding:0 2px; border-radius:2px; color:var(--text-mute); }
+      .act-diff-pre .dl { white-space:pre-wrap; overflow-wrap:anywhere; display:block; padding:0 2px; border-radius:2px; color:var(--text-mute); }
       .act-diff-pre .dl-add { background:rgb(var(--diff-add-rgb) / .15); }
       .act-diff-pre .dl-del { background:rgb(var(--diff-del-rgb) / .15); }
       /* 줄 번호 거터 — 코드보다 흐리게(위치 참조지 내용이 아니다) + 선택 불가(복사에 안 섞이게). */
@@ -1127,11 +1148,19 @@
       .act-read-caption { margin:3px 4px; color:var(--text-dim); font-size:0.625rem; }
       [data-read-toggle="1"]:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 
-      .act-output { flex-basis:100%; width:100%; margin:2px 0 1px; }
+      .act-output, .act-input { flex-basis:100%; width:100%; margin:2px 0 1px; }
+      /* 접힌 «▸ 입력 ▸ 출력» 은 한 줄에 나란히 — 줄바꿈 칸 하나로 요약 줄과 갈라 세운다. */
+      .act-input .act-read-caption { overflow-wrap:anywhere; }
+      .act-io-break { flex-basis:100%; height:0; }
+      .has-io { row-gap:3px; }
+      .has-io > .act-input:not(.is-open), .has-io > .act-output:not(.is-open) { flex:0 0 auto; width:auto; }
+      .act-output-pre.has-copy { position:relative; padding-right:56px; }
+      .act-output-pre.has-copy code { font:inherit; color:inherit; background:none; padding:0; white-space:inherit; }
+      .act-fold:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
       .act-output-head { display:inline-flex; align-items:center; gap:6px; cursor:pointer; user-select:none; font-size:0.625rem; color:var(--text-dim); padding:1px 4px; border-radius:6px; }
       .act-output-head:hover { background:rgb(var(--fg-rgb) / .05); }
       .act-output.err .act-output-lbl { color:var(--diff-del-op); }
-      .act-output-pre { margin:3px 0 2px; padding:6px 8px; background:rgb(var(--shadow-rgb) / .28); border-radius:6px; overflow-x:auto; white-space:pre-wrap; word-break:break-word; font:11px/1.5 ui-monospace,"SF Mono",Menlo,monospace; color:var(--text-mute); }
+      .act-output-pre { margin:3px 0 2px; padding:6px 8px; background:rgb(var(--shadow-rgb) / .28); border-radius:6px; overflow-x:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:11px/1.5 ui-monospace,"SF Mono",Menlo,monospace; color:var(--text-mute); }
       .act-output.err .act-output-pre { color:var(--danger-pre); }
       /* P5 L3 — 진행(타이핑) 버블: 델타 누적 중엔 평문 + 깜빡이는 커서, out 도착 시 마크다운 전체본으로 승격. */
       .chat-message.streaming::after { content:"▌"; color:var(--accent-2); animation:tg-cursor-blink 1s step-start infinite; margin-left:1px; }
@@ -1361,7 +1390,7 @@
       .bg-timer-session { min-width:0; color:var(--text-mute); font-size:0.625rem; }
       .bg-timer-session .bg-job-session, .bg-timer-session .bg-job-rawtk { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; margin:0; }
       .bg-timer-session button.bg-job-session { border:0; padding:2px; background:transparent; font:inherit; color:var(--accent); cursor:pointer; }
-      .bg-reservation-detail { position:fixed; z-index:10020; box-sizing:border-box; width:max-content; max-width:min(360px, calc(100vw - 16px)); max-height:calc(100dvh - 16px); overflow:auto; padding:10px 12px; border:1px solid var(--border); border-radius:9px; background:rgb(var(--panel-solid-rgb)); color:var(--text); box-shadow:0 4px 20px rgba(var(--shadow-rgb) / calc(4 / 15)); white-space:pre-wrap; overflow-wrap:anywhere; font-size:0.75rem; }
+      .detail-tip { position:fixed; z-index:10020; box-sizing:border-box; width:max-content; max-width:min(360px, calc(100vw - 16px)); max-height:calc(100dvh - 16px); overflow:auto; padding:10px 12px; border:1px solid var(--border); border-radius:9px; background:rgb(var(--panel-solid-rgb)); color:var(--text); box-shadow:0 4px 20px rgba(var(--shadow-rgb) / calc(4 / 15)); white-space:pre-wrap; overflow-wrap:anywhere; font-size:0.75rem; }
       .bg-schedules-body { padding:4px 12px 8px; }
       .bg-schedule { display:flex; align-items:center; gap:8px; padding:6px 8px; border:1px solid var(--border); border-radius:9px; margin-bottom:4px; font-size:0.75rem; min-width:0; }
       .bg-schedule-when { min-width:0; color:var(--text-mute); overflow-wrap:anywhere; }
@@ -1562,7 +1591,7 @@
       .bg-step { display:flex; align-items:baseline; gap:6px; font-size:0.6875rem; color:var(--text-mute); line-height:1.4; flex-wrap:wrap; }
       .bg-step.bg-step-rich { cursor:pointer; }
       .bg-step.bg-step-rich:hover { background:rgb(var(--fg-rgb) / .04); border-radius:6px; }
-      .bg-step .act-diff, .bg-step .act-output { flex-basis:100%; width:100%; }
+      .bg-step .act-diff { flex-basis:100%; width:100%; }
       .bg-step-icon { flex:none; font-size:0.625rem; }
       .bg-step-label { font-weight:700; color:var(--text); flex:none; }
       .bg-step-detail { color:var(--text-dim); font-family:var(--font-mono); font-size:0.625rem; word-break:break-all; }
@@ -1886,7 +1915,7 @@
       /* 접기/펴기 토글 (라벨+caret+개수) — 항상 보임(칩 클리핑 밖). */
       .ctx-toggle { flex:none; background:none; border:none; color:var(--text-dim); font-size:0.625rem; cursor:pointer; padding:3px 2px 0 0; white-space:nowrap; }
       .ctx-toggle:hover { color:var(--text); }
-      .ctx-tcaret { font-size:0.5rem; display:inline-block; transition:transform .12s ease; }
+      .ctx-tcaret { font-size:1.375rem; line-height:0.75; width:0.8em; text-align:center; color:var(--text); display:inline-block; vertical-align:-3px; transition:transform .12s ease; }
       .ctx-count { opacity:.55; }
       /* 칩 영역 — 접힘: 1줄 클립 / 펼침: max-height + 세로 스크롤(너무 길어도 화면 안 넘침). */
       .ctx-chips { display:flex; flex-wrap:wrap; gap:6px; flex:1; min-width:0; max-height:27px; overflow:hidden; }
@@ -1943,8 +1972,7 @@
       .att-more:hover, .att-more:focus-visible { color:var(--accent-2); border-color:var(--accent-2); }
       /* 주 입력이 터치인 기기 — 길게 누르기가 파일 메뉴다. 글자 선택·iOS 링크 메뉴가 겹치지 않게 파일 대상에서만 끈다. */
       @media (pointer: coarse) {
-        /* 원문(`.fv-code`)은 누르는 동안만 — 늘 끄면 글을 골라 복사할 때 링크 글자가 빠진다. */
-        .md a[data-file-path], .fv-code a:active, .att-chip[data-file-rel] { -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
+        .md a[data-file-path], .att-chip[data-file-rel] { -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
         .att-more { width:24px; height:24px; top:-10px; right:-10px; font-size:0.75rem; }
       }
       .att-caption { font-size:0.625rem; color:var(--text-mute); line-height:1.3; max-width:200px; word-break:break-word; }
@@ -2001,11 +2029,26 @@
       #chat.info-collapsed .cit-caret { transform:rotate(180deg); }
       /* 펼침 — 태그 행이 아니라 패널(#chat) 우상단에 고정한다. 태그와 모바일 진행 표시는 오른쪽에 버튼 자리를 비워
          긴 이름·여러 줄 태그와 겹치지 않는다. 접힘의 펼치기 버튼은 기존 흐름에 그대로 둔다. */
-      #chat:not(.info-collapsed) > #chat-context { grid-column:span 2; order:-2; margin-right:40px; }
+      #chat:not(.info-collapsed) > #chat-context { grid-column:span 2; order:-2; margin-right:96px; }
       #chat:not(.info-collapsed) #chat-info-toggle { position:absolute; top:12px; right:12px; align-items:flex-start; min-height:0; margin:0; padding:2px 2px 0 8px; color:var(--text-dim); }
       #chat:not(.info-collapsed) #chat-info-toggle:hover { color:var(--text); }
       /* 태그 줄을 아직 안 그렸으면(첫 렌더 전 빈 DOM) 토글만 담은 행이 생긴다 — 그동안은 숨긴다(§11 설계 R1 D2). 접힘의 펼치기 버튼엔 안 걸린다. */
       #chat:not(.info-collapsed) > #chat-context:empty ~ #chat-summary > #chat-info-toggle { display:none; }
+      /* 컨텍스트 게이지 — 접기 버튼 바로 왼쪽에 고정(접힘·펼침 같은 좌표). 위 두 여백 96px 과 접힌 줄의 화살표 앞 56px 이 이 자리다. */
+      .ctx-gauge { display:inline-flex; align-items:center; gap:4px; border:0; background:none; color:var(--text-dim); font:inherit; font-size:0.6875rem;
+        font-variant-numeric:tabular-nums; white-space:nowrap; cursor:pointer; }
+      .ctx-gauge:hover { color:var(--text); }
+      .ctx-gauge:focus-visible { outline:2px solid var(--accent); outline-offset:1px; border-radius:6px; }
+      .gauge-ring { flex:none; width:14px; height:14px; border-radius:50%;
+        background:conic-gradient(var(--accent) calc(var(--gauge-p, 0) * 1%), var(--border-strong) 0);
+        -webkit-mask:radial-gradient(circle, transparent 3.5px, var(--text) 4px); mask:radial-gradient(circle, transparent 3.5px, var(--text) 4px); }
+      .chat-gauge { position:absolute; top:12px; right:46px; z-index:1; justify-content:flex-end; min-width:52px; height:30px; padding:0 4px; }
+      #chat.info-collapsed .cit-caret { margin-left:56px; }
+      .bg-job-meta .ctx-gauge { font-family:var(--font-ui); font-size:0.625rem; margin-left:8px; padding:3px 0; vertical-align:middle; }
+      .bg-job-meta .gauge-ring { width:12px; height:12px; -webkit-mask:radial-gradient(circle, transparent 3px, var(--text) 3.5px); mask:radial-gradient(circle, transparent 3px, var(--text) 3.5px); }
+      .gauge-count:empty { display:none; }
+      .gauge-detail-head { display:flex; align-items:center; gap:6px; font-weight:700; font-variant-numeric:tabular-nums; }
+      .gauge-detail-tokens { color:var(--text-dim); font-weight:400; }
       /* 접기 = 표시만. 각 줄은 자기 모듈이 계속 그리고, 숨은 동안 바뀐 것도 펼치면 그대로 보인다. 묶음 = 토글 aria-controls 와 같은 집합. */
       #chat.info-collapsed > :is(#chat-context, #chat-projects, #chat-work, #chat-attach, #chat-reply) { display:none; }
       /* 데스크톱 접힘 — 진행 표시는 폼 아래에 그대로 두고(접기 묶음 밖이라 늘 보인다), 토글 자신이 맨 위 한 줄 상자가 된다
@@ -2378,7 +2421,7 @@
            요약 전용 행을 없애고 토글은 패널 우상단(전역 규칙), 진행 표시는 작업 중일 때만 맨 위 한 줄(버튼 여백 제외, 대기 중엔 행 없음).
            ★풀린 상자의 자식은 DOM 상 #chat 직계가 아니라 `#chat > *` 를 못 받는다 — 칸을 명시한다(설계 R1 D1). */
         #chat:not(.info-collapsed) > #chat-summary { display:contents; }
-        #chat:not(.info-collapsed) #chat-status { grid-column:span 2; order:-3; margin:0 40px 4px 0; }
+        #chat:not(.info-collapsed) #chat-status { grid-column:span 2; order:-3; margin:0 96px 4px 0; }
         #chat:not(.info-collapsed) #chat-status:not(.working) { display:none; }
         #chat-form { order:2; flex-wrap:wrap; }
         /* 입력필드를 도구 버튼들 위 전용 행으로 — textarea 전폭 첫 행, 📎·🎤·(egress)·전송 아래 행.

@@ -157,8 +157,8 @@ export const check: RegressionCheck = {
       routeOut = { ...Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v.status])), content: r.ok.body.content, eventsDelta: eventsAfter - eventsBefore };
       const st = (v: { status: number }): string => String(v.status);
       // 판정 함수 자체 — 대소문자 무시 파일시스템에선 위 라우트 검사가 «진짜 이름» 판정(realpath.native)으로도 막혀, 이 함수가 대소문자를 놓쳐도 초록이 된다.
-      const secretCases = ["/a/.ENV", "/a/.Env.Local", "/a/.SSH/id", "/a/.Git/config", "/a/.AWS/credentials"];
-      const plainCases = ["/a/env.ts", "/a/.envrc-notes/x", "/a/my.git.md"];
+      const secretCases = ["/a/.ENV", "/a/.Env.Local", "/a/.SSH/id", "/a/.Git/config", "/a/.AWS/credentials", "/a/.env/", "/a/.env.local//", "/a/.env/.", "/a/.env/x/..", "C:\\a\\.env\\"];
+      const plainCases = ["/a/env.ts", "/a/.envrc-notes/x", "/a/my.git.md", "/a/.env/lib/x.py", "/a/b/", "/"];
       out.push(
         assert(
           "★비밀 판정은 대소문자를 가리지 않는다(`.ENV`·`.SSH/` — macOS·Windows 는 그 이름으로 비밀 파일이 열린다) · 평범한 이름은 막지 않는다",
@@ -197,7 +197,7 @@ export const check: RegressionCheck = {
     const raceHome = mkdtempSync(path.join(tmpdir(), "tiguclaw-regression-fvrace-home-"));
     const rr = spawnSync(process.execPath, ["--import", "tsx", child], { encoding: "utf8", timeout: 60_000, env: { ...process.env, TIGUCLAW_HOME: raceHome } });
     rmSync(raceHome, { recursive: true, force: true });
-    type RaceResult = { status: number; bytes?: number; outside: boolean; other: boolean; leftOpen?: number; download?: number; readBytes?: number; reopens?: number; reopenNonBlocking?: boolean } | { skipped: string };
+    type RaceResult = { status: number; bytes?: number; outside: boolean; other: boolean; leftOpen?: number; download?: number; readBytes?: number; next?: number; reopens?: number; reopenNonBlocking?: boolean } | { skipped: string };
     let race: Record<string, RaceResult | undefined> = {};
     try { race = JSON.parse((rr.stdout ?? "").trim().split("\n").pop() ?? "{}"); } catch { race = {}; }
     const ran = (m: string) => { const v = race[m]; return v === undefined || "skipped" in v ? undefined : v; };
@@ -212,6 +212,9 @@ export const check: RegressionCheck = {
         raceGot,
       ),
     );
+    const growPart = ran("growPart");
+    out.push(assert("★나눠 읽는 중에 파일이 커져도 **읽은 양은 상한+1 이하**이고 한 부분(2MB)과 이어 읽을 자리만 준다",
+      growPart?.status === 200 && growPart.bytes === 2 * 1024 * 1024 && growPart.next === 2 * 1024 * 1024 && growPart.readBytes === 2 * 1024 * 1024 + 1, raceGot));
     const devDiffers = ran("pathDevDiffers"), unavailable = ran("identityUnavailable"), otherDevice = ran("otherDevice");
     out.push(
       assert(

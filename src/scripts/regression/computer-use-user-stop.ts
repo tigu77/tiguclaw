@@ -298,14 +298,49 @@ export const check: RegressionCheck = {
     }
     {
       // ★시계가 뒤로 가 첫 울림 때 리스가 아직 살아 있으면 남은 만큼 다시 걸어, 리스가 끝나면 결국 내린다(R1-1).
-      const a = await arena({ idleMs: 80 });
-      const T = a.tools("t1");
-      await T.doTool.handler({ frameId: await a.frame(T.look), steps: CLICK }, a.extra());
-      (a.desktop["lease"] as { lastTouchedMs: number }).lastTouchedMs = Date.now() + 200;
-      await sleep(130); // 첫 울림(80ms) 지남 — 리스는 아직 산다
-      const firstFire = a.starts[0]!.stopped;
-      const hidden = await until(() => a.starts[0]!.stopped === true, 1500);
-      out.push(assert("#2 유휴: 울렸을 때 리스가 아직 살아 있으면(시계 뒤로) 남은 만큼 다시 걸어 리스가 끝나면 내린다", firstFire === false && hidden, { firstFire, hidden }));
+      // ★유휴 타이머만 붙잡아 검사가 정한 시각에 울린다 — 실제 시간이 흐른 뒤 한 점을 보면 관찰이 늦었을 때 정상 만료와 조기 종료를 못 가른다.
+      const IDLE = 61_234; // 이 값으로 거는 타이머는 유휴뿐이다(나머지는 진짜 타이머로 간다)
+      const a = await arena({ idleMs: IDLE });
+      const ind = a.indicator as { timer: unknown };
+      const armed: Array<{ fire: () => void; ms: number; handle: { off: boolean } }> = [];
+      const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, now: Date.now };
+      let firing = false;
+      globalThis.setTimeout = ((fn: () => void, ms?: number, ...rest: unknown[]) => {
+        if (!firing && ms !== IDLE) return (real.setTimeout as (...x: unknown[]) => unknown)(fn, ms, ...rest);
+        const handle = { off: false, unref: () => handle };
+        armed.push({ fire: fn, ms: ms ?? 0, handle });
+        return handle;
+      }) as unknown as typeof setTimeout;
+      globalThis.clearTimeout = ((h?: NodeJS.Timeout) => {
+        const mine = armed.find((x) => x.handle === (h as unknown));
+        if (mine === undefined) real.clearTimeout(h); else mine.handle.off = true; // 취소된 등록은 울리지 않는다
+      }) as typeof clearTimeout;
+      const fires: Array<{ leftMs: number; hidden: boolean; rearmed: boolean }> = [];
+      try {
+        const T = a.tools("t1");
+        await T.doTool.handler({ frameId: await a.frame(T.look), steps: CLICK }, a.extra());
+        const touched = (a.desktop["lease"] as { lastTouchedMs: number }).lastTouchedMs;
+        const expiry = touched + IDLE;
+        let now = touched - 120; // 시계가 마지막 조작보다 앞으로 돌아가, 첫 울림 때 리스가 아직 산다. 둘째 울림은 만료 120ms 전이다(재등록 상한 = 유휴 한 번)
+        while (fires.length < 5 && ind.timer !== null && ind.timer === armed.at(-1)?.handle && !armed.at(-1)!.handle.off) {
+          const seen = armed.length;
+          firing = true;
+          Date.now = () => now;
+          try { armed.at(-1)!.fire(); } finally { Date.now = real.now; firing = false; } // 콜백은 동기다 — 가짜 시계가 밖으로 새지 않는다
+          fires.push({ leftMs: expiry - now, hidden: a.starts[0]!.stopped, rearmed: armed.length > seen });
+          now += armed.length > seen ? armed.at(-1)!.ms : 0;
+        }
+      } finally {
+        globalThis.setTimeout = real.setTimeout;
+        globalThis.clearTimeout = real.clearTimeout;
+      }
+      const last = fires.at(-1);
+      out.push(assert(
+        "#2 유휴: 울렸을 때 리스가 아직 살아 있으면(시계 뒤로) 남은 만큼 다시 걸어 리스가 끝나면 내린다",
+        fires[0]?.leftMs === IDLE + 120 && fires.every((f) => (f.leftMs > 0 ? !f.hidden && f.rearmed : f.hidden)) &&
+          last !== undefined && last.leftMs <= 0 && last.leftMs > -1000,
+        { fires },
+      ));
       await a.plugin.stop();
     }
 

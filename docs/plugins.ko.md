@@ -367,6 +367,51 @@ getDataRoutes() {
 
 **`confirm: true` 면 승인과 무관하게 매번 확인합니다** — 되돌리기 어려운 일(배포·삭제·외부로 보내기)에 씁니다(처리기도 같습니다).
 
+### 확인 문구와 보기 — 커맨드 파일로만 정하기
+
+확인 카드의 문구는 같은 머리 블록에 적습니다(`confirm: true` 와 함께). 홈 커맨드도 똑같고, 프로젝트 안의 커맨드
+(`<프로젝트>/.tiguclaw/commands/`)라면 `scope: projects` 줄만 뺍니다.
+
+```
+---
+scope: projects
+run: npm run build:aab
+confirm: true
+confirm-message: 스토어용 AAB를 빌드할까요?
+accept-label: 빌드 시작
+cancel-label: 그만두기
+cancel-message: 빌드를 취소했어요
+---
+```
+
+문구를 바꿔도 실제로 돌 줄, 대상 프로젝트, 출처, 어느 버튼이 실행인지는 늘 함께 보입니다. **플러그인 승인 카드는 `cancel-message` 말고는 바꿀 수 없습니다.**
+
+`options` 를 적으면 커맨드가 보기를 띄우고, 고른 것 하나만 합니다:
+
+```
+---
+scope: projects
+message: 무엇을 빌드할까요?
+options: [{"label":"Android","command":"build-aab"},{"label":"iOS","run":"npm run build:ios"},{"label":"변경 요약","prompt":"지난 빌드 뒤 바뀐 것을 요약해줘"},{"label":"취소","cancel":true}]
+cancel-message: 빌드를 그만뒀어요
+---
+```
+
+| 보기 | 고르면 |
+|---|---|
+| `run` | 셸 한 줄. 실행형과 같습니다 — 플러그인이면 **보기마다** 처음 한 번 승인, `confirm: true` 면 매번 확인 |
+| `command` | 이미 있는 커맨드를 그 프로젝트에서 부릅니다(다른 선택형도 됩니다). 그 커맨드의 확인·승인은 그대로 묻습니다. 인자·내장 명령(`/status` 등)은 못 적습니다 |
+| `prompt` | 비서에게 그 글을 보냅니다 |
+| `cancel: true` | 끝냅니다 |
+
+- `options` 는 **한 줄 JSON** 입니다. 보기는 1~20개, 보기마다 동작은 정확히 하나입니다. 따옴표가 많은 셸 줄은 커맨드 파일로 두고 `command` 로 부르는 편이 쉽습니다.
+- `confirm: true` 는 그 파일의 `run` 보기 전부에 걸립니다. `prompt` 보기는 묻지 않고 보내며, `command` 보기는 그 커맨드의 설정을 따릅니다. `run` 보기가 없는데 적으면 틀린 정의입니다.
+- 선택형에 붙인 인자는 고른 커맨드로 그대로 가고, `run`·`prompt` 에서는 `$ARGUMENTS` 로 받습니다.
+- 카드가 뜬 뒤 커맨드 파일이 바뀌면 옛 버튼은 아무것도 돌리지 않고 다시 묻습니다.
+- **정의가 틀리면**(읽을 수 없는 `confirm`, 깨진 `options`, `confirm` 없는 확인 문구 등) 메뉴에서 빠지고, 부르면 이유를 알려 주고 끝납니다. 같은 이름의 다른 커맨드가 대신 돌지 않습니다.
+
+### 처리기
+
 처리기는 인스턴스 메서드 `getCommandHandlers()` 로 냅니다:
 
 ```js

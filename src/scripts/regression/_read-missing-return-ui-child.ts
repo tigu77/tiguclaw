@@ -43,9 +43,9 @@ vm.runInContext(ts.transpileModule(miniOnly, { compilerOptions: {
 const names = {
   // 출력·Read 블록이 부르는 문법 색 이웃(진짜 소스 — hljs 가 없는 이 VM 에선 평문).
   kinds: ["HL_EXT", "hlLangFromPath"],
-  virtual: ["hlLangFromName", "HL_TEXT_MAX", "hlHtml", "hlLines", "outputLangOf", "buildOutputBlock", "buildReadBlock", "wireReadToggle", "buildToolOutputBlock", "buildActivityLine"],
+  virtual: ["hlLangFromName", "HL_TEXT_MAX", "hlHtml", "hlLines", "outputLangOf", "buildOutputBlock", "buildReadBlock", "wireReadToggle", "stepBlocks", "setBlockOpen", "syncStepExpanded", "setStepOpen", "addOutputBlock", "wireBlockToggle", "buildInputBlock", "hasInput", "appendInputBlock", "buildToolOutputBlock", "buildActivityLine"],
   history: ["buildHistStepLine"],
-  drawer: ["applyDurationBadge", "markStepRunning", "clearStepRunning", "annotateToolDuration", "toggleWorkerStepRich", "ensureStepExpandable", "handleWorkerActivity"],
+  drawer: ["applyDurationBadge", "markStepRunning", "clearStepRunning", "isStartOf", "stepLineAt", "mainStepLine", "annotateToolDuration", "toggleWorkerStepRich", "ensureStepExpandable", "markStepSeen", "buildJobStepLine", "handleWorkerActivity"],
 };
 const original = [...names.kinds.map(n => declaration(kinds, n)), ...names.virtual.map(n => declaration(virtual, n)), ...names.history.map(n => declaration(history, n)), ...names.drawer.map(n => declaration(drawer, n))].join("\n");
 const boot = (productSource = original): any => {
@@ -55,7 +55,7 @@ const boot = (productSource = original): any => {
   // module loader is exposed to the product function VM.
   const code = `
     const i18n = (key, params = {}) => { let s = catalog[key] || key; for (const [k, v] of Object.entries(params)) s = s.replaceAll('{' + k + '}', String(v)); return s; };
-    const activityByStep = new Map(), jobCards = new Map();
+    const activityByStep = new Map(), jobCards = new Map(), vtItems = [];
     const stepKey = (tk, seq) => tk + ':' + seq;
     const stream = document.createElement('div'); document.body.appendChild(stream);
     const skillStepInfo = () => null, buildFileRefActions = () => null, isSpawnStep = () => false;

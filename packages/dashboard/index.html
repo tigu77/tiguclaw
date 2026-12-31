@@ -198,6 +198,8 @@
         <div id="chat">
           <button id="chat-jump" class="chat-jump" type="button" hidden aria-label="맨 아래로" title="맨 아래로 (최신)" data-i18n-attrs="aria-label=chat.jump.aria;title=chat.jump.title" data-i18n="chat.jump.text">↓ 최신</button>
           <div id="chat-slash" class="chat-slash" hidden></div>
+          <!-- 컨텍스트 게이지(2026-12-30) — #chat 직계라 태그 줄을 다시 그리거나 정보를 접어도 같은 자리(우상단)에 남는다. 내용은 context-gauge.js. -->
+          <button id="chat-gauge" class="chat-gauge" type="button"></button>
           <div id="chat-context" class="chat-context"></div>
           <div id="chat-projects" class="chat-projects"></div>
           <!-- 작업 알약 한 줄(2026-10-24 갱신 3 — 결정 문서 §12) — 둘이 함께 돌면 나란히 선다(모든 폭). 접기는 이 묶음째. -->
@@ -399,6 +401,8 @@
     <script src="/js/widget-panel.js"></script>
     <script src="/js/chat-core.js"></script>
     <script src="/js/step-detail.js"></script>
+    <script src="/js/detail-tip.js"></script>
+    <script src="/js/context-gauge.js"></script>
     <script src="/js/background-drawer.js"></script>
     <script src="/js/bg-timers.js"></script>
     <script src="/js/file-kinds.js"></script>

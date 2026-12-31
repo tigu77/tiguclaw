@@ -3,11 +3,12 @@
  *
  * 절차(줄·적재 따라잡기·SDK 복제)는 코어 `core/thread-fork.ts` 가 하고, 여기는 확정된 좌표를 **한 번에** 쓴다. 커밋 전엔 가지가
  *  어디에도 안 보이고(목록은 `threads` 행으로 뜬다), 실패하면 전부 롤백된다.
- * 복사: 세션 설정(프로젝트·모델 프로파일·모델 덮어쓰기)·요약·활성 경계·글자당 토큰. 복사 안 함: 매니저·할 일·스케줄·감시·채널 바인딩·
+ * 복사: 세션 설정(프로젝트·모델 프로파일·모델 덮어쓰기)·요약·활성 경계·압축 횟수·글자당 토큰. 복사 안 함: 매니저·할 일·스케줄·감시·채널 바인딩·
  *  알림 목적지(`last_channel`) — 분기 뒤 도착하는 매니저 결과는 원래 대화로 간다(설계 §4).
  */
 import type { ChannelName } from "../channels/types.js";
 import { copySessionModelSelection, getDb } from "./sessions.js";
+import { inheritCompactionsInTx } from "./thread-compactions.js";
 
 export interface ForkRecordInput {
   channel: ChannelName;
@@ -88,6 +89,7 @@ export const writeForkRecords = (f: ForkRecordInput): void => {
       f.childKey, f.parentKey, f.throughTs ?? Number.MAX_SAFE_INTEGER);
     copy(`INSERT INTO context_boundaries (channel, thread_key, boundary_ts, created_at)
             SELECT channel, ?, boundary_ts, ? FROM context_boundaries WHERE channel = ? AND thread_key = ?`, f.childKey, now, f.channel, f.parentKey);
+    inheritCompactionsInTx(f.parentKey, f.childKey, f.throughTs !== undefined); // 경계를 복사한 뒤 — 줄이 경계를 적는다
     copy(`INSERT INTO session_projects (thread_key, project_path, linked_at)
             SELECT ?, project_path, ? FROM session_projects WHERE thread_key = ?`, f.childKey, now, f.parentKey);
     logModelSelection = copySessionModelSelection(f.channel, f.parentKey, f.childKey);

@@ -21,7 +21,6 @@
  * (`getPaths()` 메모이즈 때문에 홈을 바꾸려면 프로세스를 갈라야 한다).
  */
 import { probeSpec, spawnProbe } from "./_probe-helpers.js";
-import { readSourceSync } from "./_wiring.js";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -85,11 +84,26 @@ export const check: RegressionCheck = {
       const b = wj.registerJob({ label: "probe-b", threadKey: "dashboard:probe", cwd: process.cwd() });
       wj.markDone(b, "ok");
       const snap = rr.stampFor(rr.RUNNING_WORK);
+      const events = seen.map((p) => ({ resource: p.resource, epoch: p.epoch, revision: p.revision }));
+      // 목록 응답 — 도는 잡 **둘**을 두고 **실제 핸들러**를 부른다(소스의 필드 순서가 아니라 화면이 받는 값을 본다. 하나면 잘린 목록이 통과한다).
+      const running = ["probe-c", "probe-d"].map((label) => wj.registerJob({ label, threadKey: "dashboard:probe", cwd: process.cwd() }));
+      // 목록을 만드는 **도중에** 변경이 하나 들어온다 — 응답의 좌표는 그 앞의 것이어야 한다(뒤에서 읽으면 화면이 그 변경을 «이미 봤다» 고 버린다).
+      Object.defineProperty(wj.getJob(running[0]), "label", { enumerable: true, configurable: true, get() { rr.bumpRevision(rr.RUNNING_WORK); return "probe-c"; } });
+      const listAt = rr.stampFor(rr.RUNNING_WORK);
+      const { handleWorkerJobs } = await import(${probeSpec(REPO, "plugins/http-bridge/routes-work.ts")});
+      let body = "", status = 0;
+      await handleWorkerJobs({ req: {}, res: { writeHead(s) { status = s; }, end(s) { body = s; } }, url: new URL("http://x/worker-jobs") });
+      const moved = rr.currentRevision(rr.RUNNING_WORK) - listAt.revision;
+      for (const id of running) wj.markDone(id, "ok"); // 공용 회귀 홈에 도는 잡을 남기지 않는다.
       console.log("__J__" + JSON.stringify({
         before,
         epoch: rr.revisionEpoch(),
-        events: seen.map((p) => ({ resource: p.resource, epoch: p.epoch, revision: p.revision })),
+        events,
         snapshot: snap,
+        status,
+        list: JSON.parse(body),
+        listAt,
+        moved,
       }));
     })();`;
     const r = spawnProbe(REPO, ["-e", probe], {
@@ -106,10 +120,13 @@ export const check: RegressionCheck = {
           epoch: string;
           events: Array<{ resource?: string; epoch?: string; revision?: number }>;
           snapshot: { resource: string; epoch: string; revision: number };
+          status: number;
+          list: { resource?: string; epoch?: string; revision?: number; items?: Array<{ label?: string }>; jobs?: unknown };
+          listAt: { resource: string; epoch: string; revision: number };
+          moved: number;
         });
 
     // ── ③ 배선 ──
-    const bridge = readSourceSync("plugins/http-bridge");
     // ★`git grep` 으로 **추적되는 파일 전부**를 훑는다(손 목록 금지 — G5).
     const grep = spawnSync(
       "git",
@@ -194,6 +211,8 @@ export const check: RegressionCheck = {
       (e) => e.resource === RUNNING_WORK && typeof e.revision === "number" && e.epoch !== undefined,
     );
     const revs = live.events.map((e) => e.revision ?? -1);
+    const { list, listAt } = live;
+    const labels = (list.items ?? []).map((j) => j.label).sort();
     out.push(
       assert(
         "★lifecycle 이벤트가 **전부** 좌표를 싣는다(하나라도 빠지면 그 지점에서 순서가 끊긴다)",
@@ -230,15 +249,15 @@ export const check: RegressionCheck = {
       ),
       assert(
         "★스냅샷 엔드포인트가 좌표를 싣는다 + **목록보다 먼저** 읽는다(잃어버린 갱신 방지)",
-        /const stamp = stampFor\(RUNNING_WORK\);\n\s+const jobs = listJobs/.test(bridge) &&
-          /writeJson\(res, 200, \{ \.\.\.stamp, items: jobs/.test(bridge),
-        `먼저 읽음=${/const stamp = stampFor\(RUNNING_WORK\);\n\s+const jobs = listJobs/.test(bridge)}`,
+        live.status === 200 && live.moved > 0 &&
+          list.resource === listAt.resource && list.epoch === listAt.epoch && list.revision === listAt.revision,
+        `상태=${live.status} · 목록 도중 변경=${live.moved}건 · 응답=${JSON.stringify([list.resource, list.epoch, list.revision])} · 기대=${JSON.stringify(listAt)}`,
       ),
       // ★기존 화면을 깨지 않는다 — 증분의 조건이다.
       assert(
-        "★응답이 옛 키(`jobs`)를 그대로 유지한다(지금 드로어가 그걸 읽는다)",
-        /items: jobs, jobs \}/.test(bridge),
-        /jobs \}/.test(bridge) ? "jobs 유지" : "★옛 키를 지우면 백그라운드 뷰가 죽는다",
+        "★응답이 옛 키(`jobs`)를 그대로 유지한다(지금 드로어가 그걸 읽는다) — `items` 와 같은 도는 잡 목록",
+        JSON.stringify(labels) === JSON.stringify(["probe-c", "probe-d"]) && JSON.stringify(list.jobs) === JSON.stringify(list.items),
+        list.jobs === undefined ? "★옛 키를 지우면 백그라운드 뷰가 죽는다" : JSON.stringify([list.items, list.jobs]).slice(0, 300),
       ),
     );
     return out;

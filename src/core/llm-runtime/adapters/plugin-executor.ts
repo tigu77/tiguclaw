@@ -9,6 +9,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { Attachment } from "../../../channels/types.js";
+import { createGaugeReporter } from "../../context-gauge.js";
 import { getEventBus } from "../../eventbus.js";
 import { runPostToolUseHooks, runPreToolUseHooks } from "../../entry/hook-runner.js";
 import { agentSizeWarning, readAgent, readSystem } from "../../identity.js";
@@ -72,6 +73,7 @@ import { linkAbort } from "../turn-timeout.js";
 import type { RegionAActivityPayload, RegionASdkInput, RegionASdkOutput, RequestUsageEntry } from "../types.js";
 import { buildActivityDetailFromJson } from "./_activity-detail.js";
 import { buildActivityDiffFromJson, buildActivityFileFromJson } from "./_activity-diff.js";
+import { buildActivityInputFromJson } from "./_activity-input.js";
 import { buildActivityOutput } from "./_activity-output.js";
 import { createDeltaStream } from "./_delta-stream.js";
 import { executorToolServers, startExecutorBridge, type ExecutorBridge, type ExecutorToolServer } from "./_executor-bridge.js";
@@ -305,9 +307,11 @@ const createTurnRecorder = (input: RegionASdkInput, adapter: ExecutorId, cwd: st
       });
       const diff = buildActivityDiffFromJson(name, json, input.cwd);
       const file = buildActivityFileFromJson(name, json, cwd);
+      const shown = buildActivityInputFromJson(name, json);
       publish({
         ...base, seq: mine, kind: "tool", label: name, detail: buildActivityDetailFromJson(json),
         ...(diff !== undefined ? { diff } : {}), ...(file !== undefined ? { file } : {}),
+        ...(shown !== undefined ? { input: shown } : {}),
       });
     },
     /** 끝난 도구의 이름·인자를 돌려준다(훅 재료). 모르는 id 면 undefined. */
@@ -552,7 +556,7 @@ export const runPluginExecutor = async (adapter: ExecutorId, input: RegionASdkIn
   const assemble = ({ allTurns, summary, watermark }: CompactedThreadHistory) => {
     const turns = allTurns.filter((t) => t.id > watermark);
     const assembled = assembleExecutorPrompt({ current, summary, turns, promptBytes });
-    const omitted = assembled === undefined ? 2 : assembled.droppedTurns > 0 || assembled.summaryClipped ? 2 : assembled.clippedTurns > 0 ? 1 : 0;
+    const omitted = assembled === undefined ? 2 : assembled.droppedTurns > 0 || assembled.summaryClipped || assembled.olderClipped ? 2 : assembled.clippedTurns > 0 ? 1 : 0;
     return { turns, watermark, assembled, omitted };
   };
   /** 새 상대 대화에 보낼 글 — 요약과 이력까지 전부(파생 스레드는 필요하면 여기서 접는다). */
@@ -632,6 +636,7 @@ export const runPluginExecutor = async (adapter: ExecutorId, input: RegionASdkIn
     }
     const live = bridge;
     const setup = continues ? resumeSetup({ model: `${provider}:${model}`, reasoning, cwd, trustedCwd, system, tools: live?.list, memories }) : undefined;
+    const gauge = createGaugeReporter({ threadKey: input.threadKey, channel: idChannel, internal: input.internal, turnBoundary: input.turnBoundary, requestedModel: model, effectiveWindowTokens: () => null });
     const found = setup !== undefined ? takeConversation(idChannel, input.threadKey, executor, setup, () => assemble(storedThreadHistory(compactArgs)).omitted) : undefined;
     let prior: { held: HeldConversation; rows: string } | undefined = found !== undefined && "held" in found ? found : undefined;
     let sent: Awaited<ReturnType<typeof freshPrompt>> | undefined;
@@ -682,6 +687,9 @@ export const runPluginExecutor = async (adapter: ExecutorId, input: RegionASdkIn
       }
     }
     if (!r.ok) throw failureError(r, provider, "send");
+    // 상대는 턴 합계만 주고 스스로 접는지도 알리지 않는다 — 점유율은 «—», 횟수는 «더 있을 수 있음».
+    gauge.unsure();
+    gauge.finish();
     const picked = rec.answer(r.text);
     const turnItems = collectTurnItems(rec.items, picked.text);
     const usage = usageOf(r.usage);

@@ -39,6 +39,7 @@
           shownKey = k;
           cur = null;
           res.set(null);
+          if (mainGauge) mainGauge.reset();
         };
         const offer = (incoming) => {
           follow();
@@ -54,7 +55,7 @@
           if (k === "") return;
           fetch("/api/session-context?threadKey=" + encodeURIComponent(k))
             .then((r) => (r.ok ? r.json() : null))
-            .then((v) => { if (g === gen) offer(v); })
+            .then((v) => { if (g !== gen) return; offer(v); if (v) offerGauge(v.gauge); })
             .catch(() => { /* 다음 대화 이동·재연결·이벤트가 다시 채운다 */ });
         };
         window.acceptSessionContext = acceptSessionContext;

@@ -6,7 +6,7 @@
  *  POST /session-projects {threadKey, action:"link"|"unlink", project}                                                          (write)
  * 세션 id 는 `/messages` 와 같은 정규화(`resolveSessionId`) — 대화 턴이 보는 세션과 같아야 한다.
  * ★메뉴(커맨드·빌트인 동작)는 코어 `projectMenu` 한 곳에서 나온다 — 텔레그램 `/project open` 과 같은 목록(2026-11-03 공통 커맨드 §2.3).
- *  `run` = 비서 없이 돈다(실행형·플러그인 처리기, `runsWithoutModel`) · `common` = 모든 프로젝트 공통.
+ *  `run` = 비서 없이 돈다(실행형·선택형·플러그인 처리기, `runsWithoutModel`) · `common` = 모든 프로젝트 공통.
  */
 import { resolveSessionId } from "../../src/core/threadkey.js";
 import { runsWithoutModel } from "../../src/core/entry/command-registry.js";

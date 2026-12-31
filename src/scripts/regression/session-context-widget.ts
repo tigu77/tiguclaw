@@ -324,11 +324,20 @@ export const check: RegressionCheck = {
     out.push(assert(
       "★★T2 브리지 `/session-context`: 토큰 없음·무효 401 · read 토큰 200 · 쿼리 그대로 · 빈 키 400 · 매니저·에이전트 키는 없음 · 응답은 정해진 필드뿐(원문·비용·하위 작업 없음)",
       br.processOk && br.noToken === 401 && br.badToken === 401 && br.ok?.status === 200 && okBody?.threadKey === "dashboard:sc-http" &&
-        JSON.stringify(Object.keys(okBody ?? {}).sort()) === JSON.stringify(["context", "epoch", "revision", "threadKey"]) &&
+        JSON.stringify(Object.keys(okBody ?? {}).sort()) === JSON.stringify(["context", "epoch", "gauge", "revision", "threadKey"]) &&
+        JSON.stringify(Object.keys(okBody?.gauge ?? {}).sort()) === JSON.stringify(["compactions", "epoch", "measure", "seq", "threadKey"]) &&
         JSON.stringify(Object.keys(okBody?.context ?? {}).sort()) === JSON.stringify(FIELDS) && okBody?.context?.inputTokens === 1_234 &&
         br.empty?.status === 400 && br.emptyValue === 400 &&
         br.worker?.status === 200 && br.worker?.body?.context === null && br.agent?.body?.context === null && br.unknown?.body?.context === null,
       { ...br, ok: br.ok },
+    ));
+    const jobOf = br.jobs?.body?.jobs?.[0];
+    out.push(assert(
+      "★작업 목록·단건도 게이지를 싣고(작업 좌표), 목록은 `gaugeEpoch` 를 준다 — 기존 최상위 `epoch` 는 그대로 문자열",
+      br.jobs?.status === 200 && jobOf?.gauge?.threadKey === `worker:${br.jobId}` && jobOf.gauge.measure === null &&
+        br.jobs.body.gaugeEpoch === jobOf.gauge.epoch && typeof br.jobs.body.epoch === "string" &&
+        JSON.stringify(br.job?.body?.gauge) === JSON.stringify(jobOf.gauge),
+      { jobs: br.jobs, job: br.job },
     ));
     out.push(assert(
       "★T2 대시보드 프록시 `/api/session-context` — 쿼리째 브리지로 넘겨 같은 응답 · 빈 키 400",

@@ -28,6 +28,8 @@ const fakeBin = path.join(home, "bin");
 const launchLog = path.join(home, "launched");
 mkdirSync(fakeBin);
 for (const n of ["open", "xdg-open", "explorer"]) writeFileSync(path.join(fakeBin, n), `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a" >> '${launchLog}'; done\ncase "$*" in *fail*) exit 1;; esac\n`, { mode: 0o755 });
+// macOS 의 «한 덩어리인가» 도 가짜로 — `.app` 이면 true, 이름에 `broken` 이면 실패, `odd` 면 엉뚱한 답.
+writeFileSync(path.join(fakeBin, "osascript"), '#!/bin/sh\nfor a in "$@"; do last="$a"; done\ncase "$last" in *broken*) echo false; exit 1;; *odd*) echo;; *.app) echo true;; *) echo false;; esac\n', { mode: 0o755 });
 process.env.PATH = fakeBin + path.delimiter + String(process.env.PATH);
 process.env.DISPLAY = ":0";
 const token = issueToken("regr-read", "read").token;
@@ -100,7 +102,8 @@ const both = async (query: string): Promise<{ target: number; view: number; down
   const c = await down(query + "&check=1");
   const t = await get("/file-target?" + query);
   const v = await get("/file-view?" + query);
-  return { target: t.status, view: v.status, download: d.status, check: c.status, open: Number((await tab(query)).status), leaked: d.disposition !== null || !String(d.type).startsWith("application/json") || v.body.content !== undefined || t.body.path !== undefined };
+  const part = await get("/file-view?" + query + "&offset=0"); // 나눠 읽기도 같은 거절
+  return { target: t.status, view: v.status === part.status ? v.status : -1, download: d.status, check: c.status, open: Number((await tab(query)).status), leaked: d.disposition !== null || !String(d.type).startsWith("application/json") || v.body.content !== undefined || part.body.content !== undefined || t.body.path !== undefined };
 };
 const menuOf = async (): Promise<Array<Record<string, unknown>>> => ((await get("/context-menu-items")).body.items ?? []) as Array<Record<string, unknown>>;
 
@@ -117,6 +120,7 @@ const refused = {
   pathMissing: await both(q("path", path.join(outside, "nope"))),
   bothGiven: await both(q("path", outFile) + "&" + q("rel", "box/report.md")),
   noneGiven: await both(""),
+  pathDir: await both(q("path", outside)),
 };
 // ── 다운로드(`/file-download`) ─────────────────────────────────────
 const { spawnSync } = await import("node:child_process");
@@ -212,23 +216,73 @@ upsertProject({ path: proj, name: "regr", status: "active" });
 const f = (n: string, body = "0123456789"): string => put(path.join(proj, n), body);
 const png = f("그 림.png");
 const pdf = f("a.pdf");
-for (const n of ["x.html", "x.svg", "x.xml", "x.js", "x.bin"]) f(n, "<script>1</script>");
+for (const n of ["x.html", "x.svg", "x.xml", "x.js", "x.bin", "x.xhtml"]) f(n, "<script>1</script>");
 put(path.join(att, "box", "0a1b.png"), "0123456789");
 const evilPng = links.linkFile(path.join(proj, "x.html"), path.join(proj, "evil.png")); // 그림 이름, 실제는 HTML
+/** HTML 원본(2026-12-30) — 머리말·바이트·문자 집합·큰 파일. 진짜 대시보드 프록시를 거친 응답도 같이 본다. */
+const htmlCases = async (): Promise<Record<string, unknown>> => {
+  const B = 64 * 1024;
+  const utf8 = (head: string, size: number): string => head + "가".repeat(Math.ceil((size - Buffer.byteLength(head)) / 3));
+  const euc = Buffer.from([0xc7, 0xd1, 0xb1, 0xdb]); // «한글»
+  const late = (head: string): Buffer => Buffer.concat([Buffer.from(head.padEnd(B + 10, " ")), euc]); // 앞 64KB 에는 한글이 없다 — 선언을 놓치면 UTF-8 이라고 적게 된다
+  const files: Record<string, string | Buffer> = {
+    "plain.html": "<p>한글</p>", "UP.HTM": "<p>한글</p>", "cut0.html": utf8("", B * 2), "cut1.html": utf8("a", B * 2), "cut2.html": utf8("ab", B * 2), "exact.html": utf8("a", B),
+    "word.html": '<!-- charset=euc-kr --><script charset="euc-kr" src="a.js"></script><p>charset=euc-kr 한글</p>', "empty.html": "", "comment.html": '<!-- <meta charset="euc-kr"> --><p>한글</p>', "about.html": '<meta name="description" content="charset=euc-kr 이야기"><p>한글</p>', "quoted.html": '<meta name="description" content="예: <meta charset=euc-kr>"><p>한글</p>', "data.html": "<meta data-charset=euc-kr><p>한글</p>", "open-comment.html": '<p>한글</p><!-- <meta charset="euc-kr">',
+    "meta.html": Buffer.concat([Buffer.from("<html><head>\n<META\n CharSet = 'euc-kr'>"), euc]), "http.html": Buffer.concat([Buffer.from('<meta http-equiv="Content-Type" content="text/html; charset=euc-kr">'), euc]), "http8.html": '<meta http-equiv=Content-Type content="text/html; charset=utf-8">한글', "utf8meta.html": '<meta charset="utf-8">한글', "bare.html": "<!-- 머리 --><meta name=x content='a'><meta charset=utf-8>한글", "xml.html": '<?xml version="1.0" encoding="utf-8"?>한글',
+    "euc.html": Buffer.concat([Buffer.from("<p>"), euc]), "utf16.html": Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("<p>한글", "utf16le")]), "broken-end.html": Buffer.concat([Buffer.from("<p>한"), Buffer.from([0xea, 0xb0])]),
+    "slow.html": "<meta ".repeat(20_000), "late1.html": late('<meta data-label="A > B" charset=euc-kr>'), "late2.html": late('<meta name="description" content="<!--"><meta charset=euc-kr>'), "late3.html": late('<META content="text/html; charset=euc-kr" http-equiv=Content-Type>'),
+    "slow3.html": "<meta " + "a".repeat(70_000), "slow2.html": "<!--".repeat(20_000),
+  };
+  const types: Record<string, unknown> = {};
+  let slowest = 0;
+  for (const [n, body] of Object.entries(files)) { const p = put(path.join(outside, n), body); const t0 = Date.now(); const g = await tab(q("path", p)); slowest = Math.max(slowest, Date.now() - t0); types[n] = [g.type, g.status === 200 && Buffer.from(String(g.text), "latin1").equals(Buffer.from(body as string))]; }
+  const big = Buffer.concat([Buffer.from("<p>큰 글</p>"), Buffer.alloc(3 * 1024 * 1024, "<b></b>")]);
+  const bigFile = put(path.join(outside, "bigpage.html"), big);
+  const direct = await tab(q("path", bigFile));
+  const doc = put(path.join(outside, "plan.html"), "0123456789");
+  put(path.join(att, "box", "0a1c.html"), "<p>첨부</p>");
+  const pdfNamed = links.linkFile(pdf, path.join(proj, "really.html")), svgNamed = links.linkFile(path.join(proj, "x.svg"), path.join(proj, "svg.html"));
+  const env = put(path.join(outside, ".env.html"), "KEY=1"); // 이름은 비밀 규칙에 걸리지 않을 수 있다 — 판정은 `/file-view` 와 같아야 한다
+  const inUrl = async (p: string): Promise<unknown[]> => { const r = await fetch(`http://127.0.0.1:${port}/file-open?${q("path", p)}&token=${token}`, { signal: AbortSignal.timeout(5000) }); await r.arrayBuffer(); return [r.status, r.headers.get("content-type")]; };
+  // 진짜 대시보드 프록시
+  const { spawn } = await import("node:child_process");
+  const dashPort = await freePort();
+  const dash = spawn(process.execPath, ["--import", "tsx", path.join(import.meta.dirname, "../../../packages/dashboard/index.ts")], { env: { ...process.env, DASHBOARD_PORT: String(dashPort), DASHBOARD_HOST: "127.0.0.1", HTTP_BRIDGE_HOST: "127.0.0.1" }, stdio: ["ignore", "ignore", "pipe"] });
+  let why = ""; dash.stderr.on("data", (d) => { why += String(d); });
+  const through = async (url: string, init: RequestInit = {}): Promise<Record<string, unknown>> => {
+    const r = await fetch(`http://127.0.0.1:${dashPort}${url}`, { ...init, signal: AbortSignal.timeout(5000) }); const h = (k: string): string | null => r.headers.get(k);
+    return { status: r.status, type: h("content-type"), nosniff: h("x-content-type-options"), csp: h("content-security-policy"), referrer: h("referrer-policy"), cache: h("cache-control"), acao: h("access-control-allow-origin"), coop: h("cross-origin-opener-policy"), disposition: h("content-disposition"), range: h("content-range"), body: Buffer.from(await r.arrayBuffer()) };
+  };
+  try {
+    for (let i = 0; ; i += 1) { try { await through("/file.html"); break; } catch (e) { if (i > 100) throw new Error("대시보드가 안 떴다 " + why.slice(-300) + String(e)); await sleep(100); } }
+    const brief2 = (g: Record<string, unknown>, want: Buffer): Record<string, unknown> => ({ ...g, body: (g.body as Buffer).equals(want) });
+    const opaque = { Origin: "null", "Sec-Fetch-Site": "cross-site", "Content-Type": "text/plain" };
+    return {
+      types, slowest, direct: { ...direct, text: undefined, same: String(direct.text) === big.toString("latin1") },
+      proxied: brief2(await through("/api/file-open?" + q("path", bigFile)), big), part: brief2(await through("/api/file-open?" + q("path", doc), { headers: { Range: "bytes=2-4" } }), Buffer.from("234")),
+      att: brief2(await through("/api/file-open?" + q("rel", "box/0a1c.html") + "&" + q("name", "보고서.html")), Buffer.from("<p>첨부</p>")),
+      pdf: pdfNamed === true ? (await tab(q("path", path.join(proj, "really.html")))).type : { skipped: pdfNamed }, svg: svgNamed === true ? (await tab(q("path", path.join(proj, "svg.html")))).status : { skipped: svgNamed },
+      env: [(await tab(q("path", env))).status, (await get("/file-view?" + q("path", env))).status], inUrl: [await inUrl(doc), await inUrl(png)],
+      writes: [(await through("/api/file-launch", { method: "POST", headers: opaque, body: JSON.stringify({ path: doc }) })).status, (await through("/api/file-launch", { method: "POST", headers: { Origin: "null" }, body: JSON.stringify({ path: doc }) })).status],
+      reads: (await through("/api/file-target?" + q("path", doc), { headers: { Origin: "null", "Sec-Fetch-Site": "cross-site" } })).acao,
+    };
+  } finally { dash.kill(); }
+};
 const opened = {
   png: await tab(q("path", png)), pdf: await tab(q("path", pdf)), att: await tab(q("rel", "box/0a1b.png") + "&" + q("name", "원래 이름.png")),
-  script: await Promise.all(["x.html", "x.svg", "x.xml", "x.js", "x.bin"].map(async (n) => (await tab(q("path", path.join(proj, n)))).status)),
-  evil: evilPng === true ? (await tab(q("path", path.join(proj, "evil.png")))).status : { skipped: evilPng },
+  script: await Promise.all(["x.svg", "x.xml", "x.js", "x.bin", "x.xhtml"].map(async (n) => (await tab(q("path", path.join(proj, n)))).status)),
+  evil: evilPng === true ? await tab(q("path", path.join(proj, "evil.png"))) : { skipped: evilPng },
+  html: await htmlCases(),
   missing: await tab(q("path", path.join(proj, "none.png"))),
   ranges: Object.fromEntries(await Promise.all(["bytes=0-1", "bytes=2-", "bytes=-3", "bytes=5-99", "bytes=10-", "bytes=0-1,3-4", "bytes=4-2", "x"].map(async (r) => { const g = await tab(q("path", png), r); return [r, [g.status, g.text, g.range, g.length]]; }))),
   exts: Object.keys(TAB_TYPE_BY_EXT),
 };
 const { existsSync, readFileSync, renameSync } = await import("node:fs");
-const launch = async (body: unknown, t = writer): Promise<{ status: number; error: unknown; ran: string[] }> => {
+const launch = async (body: unknown, t = writer): Promise<{ status: number; error: unknown; folder: unknown; ran: string[] }> => {
   rmSync(launchLog, { force: true });
   const res = await fetch(`http://127.0.0.1:${port}/file-launch`, { method: "POST", headers: { Authorization: `Bearer ${t}`, "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
-  const d = (await res.json().catch(() => ({}))) as { error?: unknown };
-  return { status: res.status, error: d.error ?? null, ran: existsSync(launchLog) ? readFileSync(launchLog, "utf8").trimEnd().split("\n") : [] };
+  const d = (await res.json().catch(() => ({}))) as { error?: unknown; folder?: unknown };
+  return { status: res.status, error: d.error ?? null, folder: d.folder ?? null, ran: existsSync(launchLog) ? readFileSync(launchLog, "utf8").trimEnd().split("\n") : [] };
 };
 const deck = f("발표 자료.pptx");
 const plusX = f("run.txt"); chmodSync(plusX, 0o755);
@@ -236,10 +290,37 @@ const launched = process.platform === "win32" ? { skipped: "여는 명령을 가
   open: await launch({ path: deck }), reveal: await launch({ path: deck, reveal: true }), readToken: await launch({ path: deck }, token),
   outside: await launch({ path: hostPpt }), outsideReveal: await launch({ path: hostPpt, reveal: true }),
   plusX: await launch({ path: plusX }), runs: await Promise.all(["a.command", "a.webloc", "a.JAR", "a.exe", "a.py"].map((n) => f(n))).then(async (ps) => { const o: unknown[] = []; for (const p of ps) { const g = await launch({ path: p }); o.push([g.status, g.ran.length]); } return o; }),
-  secret: await launch({ path: f(".env.local"), reveal: true }), dir: await launch({ path: proj, reveal: true }), missing: await launch({ path: path.join(proj, "none.pptx") }), relative: await launch({ path: "a.pptx" }), none: await launch({}),
+  secret: await launch({ path: f(".env.local"), reveal: true }), fifo: hasFifo ? await launch({ path: fifo, reveal: true }) : { status: 403, error: "없음", folder: null, ran: [] }, missing: await launch({ path: path.join(proj, "none.pptx") }), relative: await launch({ path: "a.pptx" }), none: await launch({}),
   fail: await launch({ path: f("fail.pptx") }),
   deck: realpathSync(deck), hostPpt: realpathSync(hostPpt),
 };
+
+// ── 폴더 링크(2026-12-29) — 등록 프로젝트 밖의 폴더로 본다. ──
+const folderCases = async (): Promise<Record<string, unknown>> => {
+  const at = path.join(outside, "folders");
+  const dir = (n: string): string => { mkdirSync(path.join(at, n), { recursive: true }); return path.join(at, n); };
+  const plain = dir("자료, 1차"), dotted = dir("v1.2"), app = dir("Evil.app"), broken = dir("broken"), odd = dir("odd"), fail = dir("fail"), ssh = dir(".ssh"), env = dir(".env");
+  links.linkDir(plain, path.join(at, "link"));
+  links.linkDir(plain, path.join(at, ".env.local")); // 이름만 비밀, 실제는 평범한 폴더
+  links.linkDir(ssh, path.join(at, "keys")); // 평범한 이름, 실제는 비밀 폴더
+  const named = path.join(at, ".env.local");
+  const secrets = [ssh, env, env + "/", env + "/.", named, named + "/", named + "/.", named + "/x/..", path.join(at, "keys")];
+  const real = (p: string): string => realpathSync(p);
+  const secret: unknown[] = [];
+  for (const p of secrets) for (const reveal of [false, true]) { const g = await launch({ path: p, reveal }); secret.push([g.status, g.ran.length, g.folder]); }
+  const target = await get("/file-target?" + q("path", plain));
+  return {
+    at: { plain: real(plain), dotted: real(dotted), app: real(app), broken: real(broken), odd: real(odd), fail: real(fail) },
+    open: await launch({ path: plain }), reveal: await launch({ path: plain, reveal: true }), slash: await launch({ path: plain + "/", reveal: true }), link: await launch({ path: path.join(at, "link"), reveal: true }),
+    dotted: await launch({ path: dotted, reveal: true }), app: await launch({ path: app }), appReveal: await launch({ path: app, reveal: true }),
+    broken: await launch({ path: broken, reveal: true }), odd: await launch({ path: odd, reveal: true }), fail: await launch({ path: fail, reveal: true }),
+    readToken: await launch({ path: plain, reveal: true }, token), secret,
+    target, view: (await get("/file-view?" + q("path", plain))).body, check: (await get("/file-download?" + q("path", plain) + "&check=1")).body, tab: (await tab(q("path", plain))).text,
+    secretTarget: (await get("/file-target?" + q("path", ssh))).body, relTarget: (await get("/file-target?" + q("rel", "box"))).body,
+    notice: (await import("../../core/i18n.js")).translate("srv.fileView.folder"),
+  };
+};
+const folders = process.platform === "win32" ? { skipped: "여는 명령을 가짜로 바꿀 수 없다" } : await folderCases();
 
 // ── 홈 `workspace/` 까지 기본 앱으로 열기 — 2026-12-24 §14.2. 위의 `launched` 는 `workspace/` 가 **없는** 홈에서 돌았다. ──
 const openPath = async (p: string): Promise<{ status: number; error: unknown }> => {
@@ -262,7 +343,7 @@ const workspaceCases = async (): Promise<Record<string, unknown>> => {
   const codes = async (ps: string[]): Promise<unknown[]> => { const o: unknown[] = []; for (const p of ps) { const g = await launch({ path: p }); o.push([g.status, g.ran.length]); } return o; };
   const r: Record<string, unknown> = {
     absent, doc: realpathSync(doc), open: await launch({ path: doc }), reveal: await launch({ path: doc, reveal: true }),
-    runs: await codes([w("run.txt", 0o755), w("a.command"), w("a.JAR"), w("a.py"), w(".env"), path.join(ws, "Evil.app")]),
+    runs: await codes([w("run.txt", 0o755), w("a.command"), w("a.JAR"), w("a.py"), w(".env")]),
     outside: await codes([near, inData, inHome, path.join(ws, "escape", "제안 서.pptx"), `${ws}/../a.pptx`, ...(fileLink === true ? [path.join(ws, "link.pptx")] : [])]),
     outsideWhy: (await launch({ path: inHome })).error,
   };
@@ -328,13 +409,68 @@ const windowsCases = async (): Promise<Record<string, unknown>> => {
     const allowed = [...dirs.flatMap((d) => [...opens, "example.com"].map((n) => path.join(d, n))), put(path.join(dirs[0]!, ".env.local"), "x")];
     const refusedOk: string[] = [];
     for (const p of allowed) { const a = await openPath(p); if (a.status !== 200) refusedOk.push(`${path.relative(home, p)}:${a.status}`); }
-    return { kept, keptRan, keptWant: real(here), links: viaLink.length, opened, refusedOk, ran: await settle(allowed.length), want: real(allowed) };
+    const allowedRan = await settle(allowed.length);
+    rmSync(launchLog, { force: true });
+    const folder = { ...(await launch({ path: path.join(dirs[0]!, "example.com") })), ran: await settle(1) }; // Windows 는 시작하면 바로 답한다
+    return { folder, folderWant: `"${realpathSync(path.join(dirs[0]!, "example.com"))}"`, kept, keptRan, keptWant: real(here), links: viaLink.length, opened, refusedOk, ran: allowedRan, want: real(allowed) };
   } finally {
     nodeFs.default.realpathSync.native = native;
     Object.defineProperty(process, "platform", was);
   }
 };
 const windows = process.platform === "win32" ? { skipped: "여는 명령을 가짜로 바꿀 수 없다" } : await windowsCases();
+
+// ── 큰 글 나눠 읽기(2026-12-29) — 화면처럼 `next` 를 따라가며 읽는다. ──
+const MAX = 2 * 1024 * 1024;
+const partCases = async (): Promise<Record<string, unknown>> => {
+  const file = path.join(outside, "parts.txt");
+  const view = (offset: string): Promise<{ status: number; body: Record<string, unknown> }> => get("/file-view?" + q("path", file) + "&offset=" + offset);
+  const walk = async (body: Buffer): Promise<Record<string, unknown>> => {
+    put(file, body);
+    const starts: number[] = [];
+    const versions = new Set<unknown>();
+    let text = "";
+    let at: number | undefined = 0;
+    let bad = 0;
+    while (at !== undefined && starts.length < 20) {
+      starts.push(at);
+      const g = await view(String(at));
+      const b = g.body as { content?: string; size?: number; version?: string; next?: number };
+      if (g.status !== 200 || typeof b.content !== "string" || b.size !== body.length || (b.next !== undefined && (b.next <= at || b.next - at > MAX))) { bad += 1; break; }
+      versions.add(b.version);
+      text += b.content;
+      at = b.next;
+    }
+    return { starts, bad, versions: versions.size, same: Buffer.from(text).equals(body), whole: (await get("/file-view?" + q("path", file))).status };
+  };
+  const lines = Buffer.from(Array.from({ length: 300_000 }, (_, i) => `줄${i} abcdefg\n`).join(""));
+  const r: Record<string, unknown> = {
+    max: MAX,
+    lines: await walk(lines), lineEnds: [] as unknown[],
+    newlines: await walk(Buffer.alloc(MAX + 5, 10)), maxLines: await walk(Buffer.alloc(180_000, 10)), maxLinesOne: await walk(Buffer.concat([Buffer.alloc(180_000, 10), Buffer.from("a")])),
+    oneLine: await walk(Buffer.alloc(2 * MAX + 5, 0x61)), edgeLine: await walk(Buffer.concat([Buffer.alloc(MAX, 0x61), Buffer.from("\nb")])),
+    hangul: await walk(Buffer.concat([Buffer.from("a"), Buffer.from("가".repeat(MAX / 2))])), // 3바이트 글자가 상한에 걸린다
+    emoji: await walk(Buffer.concat([Buffer.from("a"), Buffer.from("😀".repeat(MAX / 2))])),
+    exact: await walk(Buffer.alloc(MAX, 0x61)), over: await walk(Buffer.alloc(MAX + 1, 0x61)), empty: await walk(Buffer.alloc(0)),
+    notUtf8: await walk(Buffer.alloc(MAX + 9, 0x80)),
+  };
+  for (const at of (r.lines as { starts: number[] }).starts.slice(1)) (r.lineEnds as unknown[]).push(lines[at - 1]);
+  put(file, Buffer.concat([Buffer.alloc(MAX, 0x61), Buffer.from([0x61, 0, 0x61])]));
+  r.binary = [(await view("0")).status, (await view(String(MAX))).status];
+  r.badOffset = await Promise.all(["", "-1", "1.5", "1e3", "0x10", "abc", "1".repeat(16)].map(async (o) => (await view(o)).status));
+  const past = await view(String(MAX + 3));
+  r.past = [past.status, typeof past.body.error, "content" in past.body];
+  const { utimesSync } = await import("node:fs");
+  const when = new Date(1_700_000_000_000);
+  utimesSync(file, when, when);
+  const before = (await view("0")).body.version;
+  const other = put(path.join(outside, "parts-other.txt"), Buffer.alloc(MAX + 3, 0x62)); // 같은 크기의 다른 파일
+  utimesSync(other, when, when);
+  renameSync(other, file);
+  r.replaced = before !== (await view("0")).body.version;
+  return r;
+};
+const parts = await partCases();
 
 // 임시 폴더는 두 표기(`/var/…`·`/private/var/…`)로 올 수 있다 — 같은 **파일**인지 보게 양쪽을 진짜 경로로 맞춘다.
 const invokedVerify = (await getSkillFile("verify", home))?.filePath;
@@ -343,8 +479,10 @@ const out = {
   download,
   opened,
   launched,
+  folders,
   workspace,
   windows,
+  parts,
   envLink: envLink === true ? await both(q("rel", "box/plain.md")) : { skipped: envLink },
   secretNameLink: secretNameLink === true ? await both(q("rel", "box/.env.local")) : { skipped: secretNameLink },
   alias: aliasLink === true ? (await get("/file-target?" + q("rel", "box/alias.md"))).body : { skipped: aliasLink },

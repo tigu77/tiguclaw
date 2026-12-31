@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang="ko">
   <head>
-    <!-- 파일 하나를 보는 새 탭 — `/file.html?path=|rel=&name=`(2026-12-24, 설계 docs/decisions/2026-12-22-dashboard-file-actions-design.md §14). 언어·테마·아이콘·보고 있는 기기는 index.html 과 같은 처리기가 채운다. CSP 도 같고, 웹페이지로 보는 HTML 이 물려받으므로 그 안에 든 글꼴·소리(`data:`)를 더 열고, 그 틀이 다른 주소로 옮겨 가지 못하게 `frame-src` 를 닫는다. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:; font-src 'self' data:; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'">
+    <!-- 파일 하나를 보는 새 탭 — `/file.html?path=|rel=&name=`(2026-12-24, 설계 docs/decisions/2026-12-22-dashboard-file-actions-design.md §14). 언어·테마·아이콘·보고 있는 기기는 index.html 과 같은 처리기가 채운다. CSP 도 같다. HTML 을 누르면 여기가 아니라 `/api/file-open` 이 원본을 연다(2026-12-30). -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'">
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title></title>
@@ -29,7 +29,7 @@
       (() => {
         const q = new URLSearchParams(location.search);
         const at = q.has("rel") ? { rel: q.get("rel") } : { path: q.get("path") || "" };
-        const name = (q.has("rel") && q.get("name")) || fileBaseName(at.rel || at.path); // 원본은 경로의 이름만 — 형식(웹페이지·기본 앱 단추)을 이름으로 정한다
+        const name = (q.has("rel") && q.get("name")) || fileBaseName(at.rel || at.path); // 원본은 경로의 이름만 — 서식을 이름으로 정한다
         document.title = name;
         void openFileView(null, { ...at, name, mime: "", bytes: 0, origin: "", opener: null }, true);
       })();

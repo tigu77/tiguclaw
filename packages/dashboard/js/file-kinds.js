@@ -18,6 +18,8 @@
         const dot = base.lastIndexOf(".");
         return dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
       };
+      /** HTML 인가 — 누르면 원본을 브라우저가 그대로 연다(`file-actions.js openFileTarget`). 서버(`routes-files.ts tabTypeOf`)처럼 보이는 이름이 아니라 **파일 자신의 이름**으로 본다(첨부는 저장된 이름). */
+      const isHtmlFile = (f) => ["html", "htm"].includes(fileExtOf(f.rel !== undefined ? f.rel : f.path));
       const fileTargetQuery = (f) => (f.rel !== undefined ? "rel=" + encodeURIComponent(f.rel) : "path=" + encodeURIComponent(f.path));
 
       /** 브라우저 새 탭이 바로 보여 주는 형식 — 서버의 같은 목록(`attachments.ts TAB_TYPE_BY_EXT`)과 같아야 한다(회귀 `file-actions-server`). */

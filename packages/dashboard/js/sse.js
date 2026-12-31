@@ -323,6 +323,8 @@
         // 첨부 메시지의 자리 확정(브리지 — 2026-12-13 순서 `reply.js` `noteMessagePlaced`) — 순서 상태만 고치고 끝(이벤트 수·로그·개요에 안 샘).
         // «현재 세션 컨텍스트» 측정(세션 저장 뒤·무효화) — 리소스만 고치고 끝(`session-context.js` 가 지금 보는 대화·리비전을 대조한다).
         if (ev && ev.type === "session.context") { if (typeof window.offerSessionContext === "function") window.offerSessionContext(ev.payload); return; }
+        // 컨텍스트 게이지(요청마다) — 메인 게이지나 그 작업 카드 하나만 고치고 끝.
+        if (ev && ev.type === "context.gauge") { offerGauge(ev.payload); return; }
         if (ev && ev.type === "channel.message.placed") { if (typeof noteMessagePlaced === "function" && ev.payload) noteMessagePlaced(ev.payload.threadKey, ev.payload.correlationId); return; }
         if (firstEvent) {
           const logEmpty = document.getElementById("log-empty");
@@ -541,7 +543,9 @@
           setTurnPhase(ap.threadKey, ap.kind, ap.label);
           // ★§3.4 마스터 데이터 보존 — 전 스레드 활동 원본을 activityByStep 에 무필터 저장(후속
           // 전체 활동 뷰 인에이블러). 렌더 게이트(B계층)는 아래 activeThreadKey 필터에서만 건다.
-          activityByStep.set(stepKey(ap.threadKey || "?", ap.seq), ap);
+          // 재연결 때 재생된 옛 턴의 시작이 같은 번호의 새 시작을 덮지 않게 한다 — 덮으면 뒤이은 옛 끝이 새 단계의 것으로 읽힌다.
+          const known = activityByStep.get(stepKey(ap.threadKey || "?", ap.seq));
+          if (!(known && known.ts > ap.ts)) activityByStep.set(stepKey(ap.threadKey || "?", ap.seq), ap);
           // 멀티세션(B계층) — 채팅 스트림 DOM(스폰 칩 포함)은 active 세션만. 세션 A 스폰 칩이 B 에
           // 새지 않음(§3.3 교차 누수 0 — 스폰 스텝의 부모 threadKey 가 곧 그 세션이므로 자연 격리).
           if (!isActiveThread(ap.threadKey)) return;

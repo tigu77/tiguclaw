@@ -7,7 +7,7 @@
  */
 import * as nodeFs from "node:fs";
 import { systemOpener } from "../../src/core/onboard-ready.js";
-import { NoDisplayError, launchFile, openHomeDirectory } from "../../src/core/open-home-directory.js";
+import { NoDisplayError, defaultBrowserApp, launchFile, openFolder, openHomeDirectory, openInBrowser } from "../../src/core/open-home-directory.js";
 
 import crypto from "node:crypto";
 import { resolveTranscriptionProvider } from "../../src/core/llm-runtime/transcription/index.js";
@@ -327,27 +327,37 @@ const resolveInOpenRoots = (
 
 /** «지금 파일에서 보기» 가 읽을 수 있는 크기 — 관측의 시작 줄 계산과 같은 상한(최악 ~9ms). */
 export const FILE_VIEW_MAX_BYTES = 2 * 1024 * 1024;
+/** 나눠 줄 때 한 부분의 줄 수 상한 — 거의 빈 줄뿐인 글은 2MB 에 200만 줄이라 브라우저가 놓을 수 있는 높이(약 3,355만 px)를 넘어 뒤쪽 줄이 안 보였다(두 엔진 실측 2026-12-29).
+ *  Chrome 은 그 높이를 화면 배율·확대까지 곱한 픽셀로 센다 — 한 줄 18px(`app.css` `.fv-file`) × 18만 줄이면 배율 2 에서 가장 큰 확대(500%)까지 든다. 멈춤과 메모리도 줄 수를 따라간다. */
+const FILE_VIEW_MAX_LINES = 180_000;
 
 /**
  * 비밀 파일인가 — 이름이 `.env`·`.env.*` 이거나 경로 조각에 `.git`·`.ssh`·`.aws` 가 있다(2026-10-21 설계 §2.2 · `.ssh`·`.aws` 는 범위를 연 날 더했다).
  *  ★읽기는 내용이 HTTP 로 나간다 — tiguclaw 레포 자신이 프로젝트로 등록돼 있어 `.env`(봇 토큰)가 범위 안이다. 손 목록을 키우지 않는다.
  *  ★**대소문자를 가리지 않는다**(10-21 적대 검토 — macOS·Windows 기본 파일시스템은 `.ENV` 로 `.env` 가 열린다, 실측 200 · 비밀 내용).
+ *  이름은 끝의 `/`·`/.` 와 `..` 를 줄여서 본다 — `.env/` 의 마지막 조각은 빈 글자라 폴더 링크가 빠져나갔다(2026-12-29).
  */
 export const isSecretPath = (p: string): boolean => {
   const parts = p.toLowerCase().split(/[\\/]+/);
-  const name = parts[parts.length - 1] ?? "";
+  const at: string[] = [];
+  for (const s of parts) {
+    if (s === "..") at.pop();
+    else if (s !== "" && s !== ".") at.push(s);
+  }
+  const name = at.pop() ?? "";
   return name === ".env" || name.startsWith(".env.") || parts.includes(".git") || parts.includes(".ssh") || parts.includes(".aws");
 };
 
-type FileTargetError = { status: number; error: string };
+/** `folder` = 폴더라서 거절했다 — 같은 컴퓨터의 화면이 이것을 보고 폴더 열기로 바꾼다. */
+type FileTargetError = { status: number; error: string; folder?: true };
 type FileTarget = { entry: string; real: string; st: import("node:fs").Stats };
 
 /**
- * 파일 대상 → **읽어도 되는 일반 파일**(2026-12-22). 대상은 둘뿐이다 — `path`(이 컴퓨터의 절대 경로) · `rel`(대화 첨부 사본). `/file-view`·
- *  `/file-target`·`/file-download` 가 같은 판정을 쓴다. `entry` 는 **여는 이름**(링크를 풀기 전), `real` 은 링크를 푼 진짜 경로다.
+ * 파일 대상 → 있는 것이고 비밀이 아닌 **진짜 경로**. 종류(파일·폴더)는 가리지 않는다 — 읽는 길은 `resolveFileTarget` 을 쓴다.
+ *  대상은 둘뿐이다 — `path`(이 컴퓨터의 절대 경로) · `rel`(대화 첨부 사본). `entry` 는 **여는 이름**(링크를 풀기 전), `real` 은 링크를 푼 진짜 경로다.
  *  비밀 파일은 링크 **전후** 둘 다 본다. 크기·바이너리는 내용을 읽는 쪽(`/file-view`)의 규칙이라 여기 없다.
  */
-export const resolveFileTarget = (query: URLSearchParams): FileTargetError | FileTarget => {
+const resolveTarget = (query: URLSearchParams): FileTargetError | FileTarget => {
   const pathIn = (query.get("path") ?? "").trim();
   const rel = query.get("rel") ?? "";
   if (pathIn !== "" && rel !== "") return { status: 400, error: "path and rel are mutually exclusive" };
@@ -377,17 +387,25 @@ export const resolveFileTarget = (query: URLSearchParams): FileTargetError | Fil
     return { status: 404, error: translate("srv.fileView.notFound") };
   }
   if (isSecretPath(found.real)) return { status: 403, error: translate("srv.fileView.secret") };
-  if (!found.st.isFile()) return { status: 403, error: translate("srv.fileView.notFile") };
   return found;
+};
+
+/** 파일 대상 → **읽어도 되는 일반 파일**(2026-12-22) — `/file-view`·`/file-target`·`/file-download`·`/file-open` 이 같은 판정을 쓴다. */
+export const resolveFileTarget = (query: URLSearchParams): FileTargetError | FileTarget => {
+  const found = resolveTarget(query);
+  if ("status" in found || found.st.isFile()) return found;
+  if (found.st.isDirectory() && (query.get("rel") ?? "") === "") return { status: 403, error: translate("srv.fileView.folder"), folder: true };
+  return { status: 403, error: translate("srv.fileView.notFile") };
 };
 
 /**
  * `GET /file-target?path=|rel=` — 파일 메뉴가 비서에게 보내기 **직전**에 묻는 확인(2026-12-22). 진짜 경로와 이름만 주고 **내용은 주지 않는다**.
+ *  폴더면 거절에 `folder: true` 만 붙는다(경로·목록 없음).
  */
 export const handleFileTarget = async (ctx: RouteCtx): Promise<void> => {
   const found = resolveFileTarget(ctx.url.searchParams);
   if ("status" in found) {
-    writeJson(ctx.res, found.status, { error: found.error });
+    writeJson(ctx.res, found.status, { error: found.error, ...(found.folder ? { folder: true } : {}) });
     return;
   }
   writeJson(ctx.res, 200, { path: found.real, name: nodePath.basename(found.real) });
@@ -395,11 +413,11 @@ export const handleFileTarget = async (ctx: RouteCtx): Promise<void> => {
 
 /**
  * 판정한 파일을 **연다** — 연 파일 = 연 뒤 다시 판정한 그 경로의 파일. `/file-view` 와 `/file-download` 가 같이 쓴다(2026-12-23).
- *  성공하면 핸들은 부른 쪽이 닫는다. 실패면 여기서 닫고 이유만 돌려준다.
+ *  성공하면 핸들은 부른 쪽이 닫는다. 실패면 여기서 닫고 이유만 돌려준다. `version` = 읽기 전에 잰 그 파일의 표식(나눠 읽는 화면이 같은 파일인지 견준다).
  */
 const openFileTarget = async (
   judge: () => FileTargetError | FileTarget,
-): Promise<FileTargetError | { fh: import("node:fs/promises").FileHandle; real: string; size: number }> => {
+): Promise<FileTargetError | { fh: import("node:fs/promises").FileHandle; real: string; size: number; version: string }> => {
   // ① 열기 전 — 빨리 거절한다(비밀·특수 파일은 열지도 않는다: FIFO 를 열면 요청이 매달린다).
   const before = judge();
   if ("status" in before) return before;
@@ -437,7 +455,7 @@ const openFileTarget = async (
     }
     if (atPath.dev !== opened.dev || atPath.ino !== opened.ino) return await refuse({ status: 409, error: translate("srv.fileView.changing") });
     if (!opened.isFile()) return await refuse({ status: 403, error: translate("srv.fileView.notFile") });
-    return { fh, real: after.real, size: Number(opened.size) };
+    return { fh, real: after.real, size: Number(opened.size), version: [opened.dev, opened.ino, opened.size, opened.mtimeNs].join(".") };
   } catch {
     return await refuse({ status: 404, error: translate("srv.fileView.cantRead") });
   }
@@ -446,41 +464,67 @@ const openFileTarget = async (
 /**
  * `GET /file-view?path=<절대경로>` — Edit·Write 카드의 «지금 파일에서 보기»(2026-10-21 설계 v2)와 파일 보기 창. 지금 디스크의 내용을 **읽기만** 한다.
  *  `?rel=<첨부 주소>` 면 대화에 주고받은 첨부 사본을 읽는다(2026-12-22).
- *  판정 = 대상 규칙(`resolveFileTarget`) + 2MB · NUL 이면 바이너리. 범위는 어떤 경로든(10-21 정태님 — 처음엔 「↗ 열기」와 같은 «등록 프로젝트 하위» 였다).
+ *  `?offset=<바이트>` 면 그 자리부터 한 부분만 준다(2026-12-29) — `{ content, size, version, next }`, 뒤가 없으면 `next` 가 없다. **없으면 언제나 전체**이고
+ *  2MB 를 넘으면 거절한다 — 나눠 읽을 줄 모르는 호출자가 앞부분을 전체로 오해하지 않게.
+ *  판정 = 대상 규칙(`resolveFileTarget`) + 2MB(한 번에 읽는 양) · NUL 이면 바이너리. 범위는 어떤 경로든(10-21 정태님 — 처음엔 「↗ 열기」와 같은 «등록 프로젝트 하위» 였다).
  *  ★판정은 **열기 전과 연 뒤 두 번**(`openFileTarget`). 아무것도 저장하지 않는다.
  */
 export const handleFileView = async (ctx: RouteCtx): Promise<void> => {
   const { res, url } = ctx;
+  const asked = url.searchParams.get("offset");
+  if (asked !== null && !/^\d{1,15}$/.test(asked)) {
+    writeJson(res, 400, { error: "offset must be a non-negative integer" });
+    return;
+  }
+  const offset = Number(asked ?? 0);
   const opened = await openFileTarget(() => {
     const found = resolveFileTarget(url.searchParams);
-    if (!("status" in found) && found.st.size > FILE_VIEW_MAX_BYTES) return { status: 413, error: translate("srv.fileView.tooBig") };
+    if (asked === null && !("status" in found) && found.st.size > FILE_VIEW_MAX_BYTES) return { status: 413, error: translate("srv.fileView.tooBig") };
     return found;
   });
   if ("status" in opened) {
     writeJson(res, opened.status, { error: opened.error });
     return;
   }
-  const { fh } = opened;
+  const { fh, size, version } = opened;
   try {
     // 상한+1 바이트까지만 읽는다 — 연 뒤에 커져도 무제한으로 읽지 않는다(크기는 열기 전 판정이 이미 봤고, 그 뒤 커진 것은 여기서 걸린다).
     const buf = Buffer.alloc(FILE_VIEW_MAX_BYTES + 1);
     let n = 0;
     for (;;) {
-      const { bytesRead } = await fh.read(buf, n, buf.length - n, n);
+      const { bytesRead } = await fh.read(buf, n, buf.length - n, offset + n);
       if (bytesRead === 0) break;
       n += bytesRead;
       if (n >= buf.length) break;
     }
-    if (n > FILE_VIEW_MAX_BYTES) {
+    const more = n > FILE_VIEW_MAX_BYTES;
+    if (more && asked === null) {
       writeJson(res, 413, { error: translate("srv.fileView.tooBig") });
       return;
     }
-    const data = buf.subarray(0, n);
+    if (n === 0 && offset > 0) { // 앞 부분을 읽은 뒤 파일이 줄었다
+      writeJson(res, 409, { error: translate("srv.fileView.changing") });
+      return;
+    }
+    let end = n;
+    if (more) {
+      // 줄 끝에서 자른다. 줄바꿈이 없으면 상한에서 — 글자(UTF-8, 최대 4바이트) 가운데면 그 글자 앞으로. 깨진 글에서도 3바이트까지만 물러나 언제나 나아간다.
+      end = buf.lastIndexOf(10, FILE_VIEW_MAX_BYTES - 1) + 1;
+      if (end === 0) {
+        end = FILE_VIEW_MAX_BYTES;
+        while (end > FILE_VIEW_MAX_BYTES - 3 && (buf[end]! & 0xc0) === 0x80) end -= 1;
+      }
+    }
+    if (asked !== null) {
+      for (let i = 0, lines = 0; i < end; i += 1) if (buf[i] === 10 && (lines += 1) === FILE_VIEW_MAX_LINES) end = i + 1;
+    }
+    const data = buf.subarray(0, end);
     if (data.includes(0)) {
       writeJson(res, 415, { error: translate("srv.fileView.binary") });
       return;
     }
-    writeJson(res, 200, { content: data.toString("utf8") });
+    const content = data.toString("utf8");
+    writeJson(res, 200, asked === null ? { content } : { content, size, version, ...(end < n ? { next: offset + end } : {}) });
   } catch {
     writeJson(res, 404, { error: translate("srv.fileView.cantRead") });
   } finally {
@@ -553,20 +597,66 @@ export const parseRange = (header: string | undefined, size: number): [number, n
   return start >= size ? "outside" : [start, m[2] === "" ? size : Math.min(size, Number(m[2]) + 1)];
 };
 
+/** 새 탭에서 바로 보여 주는 형식 — 실제 파일의 확장자로 정한다. 없으면 보여 주지 않는다. */
+const tabTypeOf = (real: string): string | undefined => {
+  const ext = path.extname(real).slice(1).toLowerCase();
+  return ext === "html" || ext === "htm" ? "text/html" : TAB_TYPE_BY_EXT[ext];
+};
 /**
- * `GET /file-open?path=|rel=` — PDF·이미지·영상·음악을 **브라우저 새 탭에서 바로** 보여 준다(2026-12-24 설계 §14). `name=` 은 저장할 때의 이름(첨부 사본은 저장 이름이 해시라).
- *  대상 규칙과 연 뒤 재판정은 `/file-view` 와 같다. 형식은 허용 목록(`TAB_TYPE_BY_EXT`)만 — 실제 파일의 확장자로 정하고 브라우저가 추측하지 못하게 한다.
+ * HTML 원본의 머리말(2026-12-30 설계 docs/decisions/2026-12-30-html-direct-open.md) — 스크립트와 외부 자원은 브라우저에 맡긴다.
+ * ★`allow-same-origin` 을 **넣지 않는다** — 문서가 고유한 출처로 돌아 대시보드의 저장소·화면·API 답에 닿지 못한다. 이 한 줄이 원본 실행의 유일한 울타리다.
+ */
+const HTML_HEADERS = {
+  "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads allow-pointer-lock allow-orientation-lock allow-presentation allow-top-navigation-by-user-activation",
+  "Referrer-Policy": "no-referrer",
+};
+const HTML_HEAD_BYTES = 64 * 1024;
+/**
+ * 문자 집합을 선언했나 — `<meta charset>`·`<meta http-equiv="Content-Type" content="…charset=…">`·XML 선언.
+ *  주석과 `<meta>` 를 앞에서부터 차례로 읽어, 주석 속이나 다른 속성의 값에 있는 «charset=» 은 선언으로 보지 않는다.
+ */
+const declaresCharset = (head: string): boolean => {
+  if (/^\s*(?:\xef\xbb\xbf)?<\?xml\b[^>]{0,1024}\bencoding\s*=/i.test(head)) return true;
+  for (const [tag] of head.matchAll(/<!--[\s\S]*?(?:-->|$)|<meta\b(?:"[^"]*"|'[^']*'|[^"'>])*/gi)) {
+    if (tag.startsWith("<!--")) continue;
+    const attrs = new Map([...tag.matchAll(/(?<![\w-])([a-z-]+)\s*=\s*("[^"]*"|'[^']*'|[^\s"']+)/gi)].map((m) => [m[1]!.toLowerCase(), m[2]!]));
+    if (attrs.has("charset") || (/content-type/i.test(attrs.get("http-equiv") ?? "") && /\bcharset\s*=/i.test(attrs.get("content") ?? ""))) return true;
+  }
+  return false;
+};
+/**
+ * HTML 의 `Content-Type` — 문자 집합을 적지 않은 UTF-8 에만 적어 준다. 안 적으면 한국어 브라우저가 EUC-KR 로 읽어 한글이 깨지고(실측),
+ *  선언이 있는데 적으면 머리말이 이겨 EUC-KR 파일이 깨진다. 앞부분만 보며, 그 끝에서 잘린 글자는 틀린 것으로 치지 않는다.
+ */
+const htmlTypeOf = async (fh: import("node:fs/promises").FileHandle): Promise<string> => {
+  const buf = Buffer.alloc(HTML_HEAD_BYTES);
+  const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+  const head = buf.subarray(0, bytesRead);
+  if (declaresCharset(head.toString("latin1"))) return "text/html";
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(head, { stream: true });
+    return "text/html; charset=utf-8";
+  } catch {
+    return "text/html";
+  }
+};
+
+/**
+ * `GET /file-open?path=|rel=` — HTML·PDF·이미지·영상·음악의 원본을 **브라우저 새 탭에서 바로** 보여 준다(2026-12-24 설계 §14, HTML 은 2026-12-30). `name=` 은 저장할 때의 이름(첨부 사본은 저장 이름이 해시라).
+ *  대상 규칙과 연 뒤 재판정은 `/file-view` 와 같다. 형식은 허용 목록(`tabTypeOf`)만 — 실제 파일의 확장자로 정하고 브라우저가 추측하지 못하게 한다.
  *  거절은 이유를 **글로** 답한다 — 이미 열린 탭에 그대로 보인다.
  */
 export const handleFileOpen = async (ctx: RouteCtx): Promise<void> => {
   const { req, res, url } = ctx;
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Content-Type-Options", "nosniff");
-  const typeOf = (p: string): string | undefined => TAB_TYPE_BY_EXT[path.extname(p).slice(1).toLowerCase()];
+  // 주소에 토큰을 실어 브리지를 바로 부른 요청 — HTML 의 스크립트가 자기 주소에서 그 토큰을 읽을 수 있다. 대시보드는 머리말로만 싣는다.
+  const tokenInUrl = url.searchParams.has("token");
   const opened = await openFileTarget(() => {
     const found = resolveFileTarget(url.searchParams);
-    if (!("status" in found) && typeOf(found.real) === undefined) return { status: 415, error: translate("srv.fileOpen.type") };
-    return found;
+    if ("status" in found) return found;
+    const type = tabTypeOf(found.real);
+    return type === undefined || (type === "text/html" && tokenInUrl) ? { status: 415, error: translate("srv.fileOpen.type") } : found;
   });
   if ("status" in opened) {
     res.writeHead(opened.status, { "Content-Type": "text/plain; charset=utf-8" });
@@ -581,14 +671,16 @@ export const handleFileOpen = async (ctx: RouteCtx): Promise<void> => {
     res.end();
     return;
   }
-  const type = typeOf(real) as string;
+  const type = tabTypeOf(real) as string;
+  const html = type === "text/html";
   const [start, end] = range ?? [0, size];
   const stored = nodePath.basename(real);
   await sendOpenedFile(res, fh, range === null ? 200 : 206, {
-    "Content-Type": type,
-    // ★`sandbox` 는 걸지 않는다 — 문서 출처가 null 이 되어 브라우저 재생기가 자기 주소의 영상·음악을 다시 못 받고(실측 2026-12-24) PDF 뷰어도 안 뜬다.
+    "Content-Type": html ? await htmlTypeOf(fh).catch(() => type) : type,
+    // ★HTML 밖에는 `sandbox` 를 걸지 않는다 — 문서 출처가 null 이 되어 브라우저 재생기가 자기 주소의 영상·음악을 다시 못 받고(실측 2026-12-24) PDF 뷰어도 안 뜬다.
     //  스크립트가 돌 수 있는 형식은 허용 목록(`TAB_TYPE_BY_EXT`)에 없고, `nosniff`·`default-src 'none'` 이 그 밖을 막는다.
     "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'",
+    ...(html ? HTML_HEADERS : {}),
     "Content-Disposition": contentDispositionFor("inline", url.searchParams.get("name") ?? stored, stored),
     "Accept-Ranges": "bytes",
     ...(range === null ? {} : { "Content-Range": `bytes ${start}-${end - 1}/${size}` }),
@@ -631,6 +723,7 @@ const runsWhenOpened = (real: string, st: import("node:fs").Stats): boolean => {
  *  누가 보고 있는 컴퓨터인지는 대시보드가 판정한다. 여기는 **무엇을** 여는지만 본다:
  *  - 보여 주기 = `/file-view` 와 같은 대상 규칙(비밀·일반 파일). 파일을 실행하지 않으므로 **자리를 가리지 않는다**(§14 표에 위치 제한 없음).
  *  - 열기 = 앱이 파일을 받아 돈다. 그래서 자리(`resolveInOpenRoots` — 등록 프로젝트·작업 폴더)와 실행 여부(`runsWhenOpened`)를 더 본다.
+ *  - 폴더 = 어느 쪽으로 왔든 그 안을 파일 관리자로 연다(2026-12-29). 앱에 넘기지 않으므로 «보여 주기» 처럼 자리를 가리지 않는다. 답의 `folder` 가 한 일이다.
  *  명령이 실패하면(열 앱 없음 등) 이유를 답한다 — 화면이 다운로드로 이어 준다.
  */
 export const handleFileLaunch = async (ctx: RouteCtx): Promise<void> => {
@@ -643,9 +736,22 @@ export const handleFileLaunch = async (ctx: RouteCtx): Promise<void> => {
     return;
   }
   const reveal = body.reveal === true;
-  const found = resolveFileTarget(new URLSearchParams({ path: typeof body.path === "string" ? body.path : "" }));
+  const found = resolveTarget(new URLSearchParams({ path: typeof body.path === "string" ? body.path : "" }));
   if ("status" in found) {
     writeJson(res, found.status, { error: found.error });
+    return;
+  }
+  if (found.st.isDirectory()) {
+    try {
+      writeJson(res, 200, { ok: true, folder: await openFolder(found.real) });
+    } catch (e) {
+      console.warn(`http-bridge: file-launch 실패(folder) — ${e instanceof Error ? e.message : String(e)}`);
+      writeJson(res, 502, { error: translate(e instanceof NoDisplayError ? "srv.fileLaunch.noDisplay" : "srv.fileLaunch.folderFailed"), folder: true });
+    }
+    return;
+  }
+  if (!found.st.isFile()) {
+    writeJson(res, 403, { error: translate("srv.fileView.notFile") });
     return;
   }
   if (!reveal) {
@@ -667,6 +773,29 @@ export const handleFileLaunch = async (ctx: RouteCtx): Promise<void> => {
     return;
   }
   writeJson(res, 200, { ok: true });
+};
+
+/**
+ * `POST /file-browser {path}` — HTML 원본을 이 컴퓨터의 **기본 웹 브라우저**로 한 번 넘긴다(2026-12-30 설계 §9). 답은 `{result}` 하나다:
+ *  `opened` · `no`(여는 명령을 시작하지 않았다 — 화면이 새 탭으로 연다) · `unknown`(시작했는데 결과를 모른다 — 화면이 또 열지 않는다).
+ *  이 컴퓨터의 브라우저에서 누른 것인지는 대시보드가 판정한다. 여기는 «열기» 와 같은 조건(자리·비밀·실행 여부)과 실제 형식을 본다.
+ */
+export const handleFileBrowser = async (ctx: RouteCtx): Promise<void> => {
+  const { req, res } = ctx;
+  let target = "";
+  try {
+    const body = await readJsonBody(req);
+    if (typeof body.path === "string") target = body.path;
+  } catch {
+    /* 못 읽은 요청 — 아래에서 대상이 없어 `no` 다 */
+  }
+  const app = process.platform === "darwin" ? await defaultBrowserApp() : null;
+  // 파일은 앱을 알아낸 **뒤에** 본다 — 판정과 여는 명령 사이를 비우지 않는다.
+  const found = resolveFileTarget(new URLSearchParams({ path: target }));
+  const allowed = app !== null && !("status" in found) && tabTypeOf(found.real) === "text/html" && !("status" in resolveInOpenRoots(found.real)) && !runsWhenOpened(found.real, found.st);
+  const result = allowed ? await openInBrowser(found.real, app) : "no";
+  if (result === "unknown") console.warn("http-bridge: file-browser — 여는 명령이 실패했거나 시한을 넘겼다. 열렸는지 모른다");
+  writeJson(res, 200, { result });
 };
 
 export const handleOpenPath = async (ctx: RouteCtx): Promise<void> => {

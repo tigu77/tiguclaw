@@ -9,6 +9,7 @@ import { beginSummaryUsage } from "../auxiliary-usage.js";
  * 공개 표면은 메인 파일의 배럴 re-export 로 보존된다.
  */
 import { summarizeCacheAttribution, type CacheAttribution } from "./_codex-cache-attribution.js";
+import { fillNewestFirst, fitTexts, rowFloor } from "./_history-room.js";
 import type { ChannelName } from "../../../channels/types.js";
 import { getEventBus } from "../../eventbus.js";
 import { promises as fs } from "node:fs";
@@ -41,6 +42,7 @@ export { isUsableSummary, MIN_USABLE_SUMMARY_CHARS, SUMMARY_SECTION_SEP };
 import type { RegionASdkInput, TurnContextPolicy } from "../types.js";
 import type { SteeringInput } from "../../steering.js";
 import { isDerivedThread } from "../../threadkey.js";
+import { currentBoundary } from "../../../store/thread-compactions.js";
 import { threadRevision } from "../../../store/thread-revision.js";
 import { listFoldedToolResults, TOOL_RECALL_NAME, toolResultRef } from "../../../store/tool-recall.js";
 import { getContextBoundary } from "../../../store/sessions.js";
@@ -401,7 +403,7 @@ export const parseCodexSse = async (
   itemObservation?: ReturnType<typeof newCodexItemObservation>,
   // 완료 이벤트로 받은 이 요청의 유효 사용량 — 그 뒤 읽기가 끊겨 이 함수가 반환하지 못해도 호출부가 읽는다(시도별 객체).
   //  정상 반환이면 같은 값이 `usage` 로도 온다 — 호출부는 둘 중 한 갈래에서만 센다. 미지정 = no-op.
-  receivedUsage?: { usage?: CodexSseResult["usage"] },
+  receivedUsage?: { usage?: CodexSseResult["usage"]; completed?: boolean; model?: string },
 ): Promise<CodexSseResult> => {
   /** 마지막으로 본 SSE 이벤트 타입 — 빈 응답이 completed 없이 끊겼는지 판별용. */
   let lastEvent = "(없음)";
@@ -727,7 +729,11 @@ export const parseCodexSse = async (
                   }
                 : undefined;
             }
-            if (receivedUsage !== undefined) receivedUsage.usage = usage;
+            if (receivedUsage !== undefined) {
+              receivedUsage.usage = usage;
+              receivedUsage.completed = completed;
+              if (typeof event.response?.model === "string") receivedUsage.model = event.response.model;
+            }
             // V5.10 — prompt_cache_key 효과 메트릭. CODEX_DEBUG_USAGE=1 gate.
             if (process.env.CODEX_DEBUG_USAGE === "1" && event.response?.usage) {
               const u = event.response.usage;
@@ -1101,7 +1107,15 @@ interface ProgressSpan {
   cancelled: boolean;
   yielded: boolean;
   discarded: boolean;
+  /** 이 구간의 압축을 센 초기화 경계 — 없으면 아직. 여러 패스·재압축·다른 참여자는 한 번이고, 도중에 `/clear` 되면 새 경계에서 다시 센다. */
+  countedBoundary?: number;
 }
+/** 구간의 요약 저장 — 이 경계에서 첫 저장이면 압축 한 번으로 센다. */
+const saveSpanSummary = (span: ProgressSpan | undefined, s: { threadKey: string; summary: string; compactedThrough: number }): void => {
+  const boundary = currentBoundary(s.threadKey);
+  const countCompaction = span === undefined || span.countedBoundary !== boundary;
+  if (upsertThreadSummary({ ...s, countCompaction }) && span !== undefined) span.countedBoundary = boundary;
+};
 /** 한 호출의 참여. */
 export interface ProgressHandle { span: ProgressSpan }
 const progressSpans = new Map<string, ProgressSpan>();
@@ -1790,6 +1804,9 @@ export const turnSize = (t: { content?: string; sent?: string; itemsChars?: numb
 export const turnItemsChars = (items: readonly CodexTurnItem[]): number =>
   items.reduce((n, it) => n + JSON.stringify(it).length, 0);
 
+/** 작업 중 사용자가 보낸 추가 지시인가. */
+const isSaid = (it: CodexTurnItem): it is Extract<CodexTurnItem, { type: "message" }> => it.type === "message" && it.role === "user";
+
 const bodyOf = (it: CodexTurnItem): string =>
   it.type === "function_call" ? it.arguments : it.type === "function_call_output" ? it.output : it.text;
 const shrinkBody = (it: CodexTurnItem, keep: number): CodexTurnItem => {
@@ -2070,7 +2087,8 @@ export const foldBody = (t: { id?: number; content?: string; items?: CodexTurnIt
  * 본다(같은 턴을 자리마다 다르게 세면 갈린다).
  * ★항목은 **어댑터와 무관하게** 읽는다 — 접을 때 요약 입력에 들어가야 하기 때문이다. 종전엔 openai 가 안 읽고 접어,
  *  워터마크가 넘어간 뒤 Codex 로 돌아와도 그 턴들의 도구 사실이 **영구히** 사라졌다(적대 검토 2026-09-27 재현).
- *  되살리지 않는 어댑터(`replays=false`)는 크기만 0 으로 센다 — 안 보내는 것을 세면 창만 헛되이 준다.
+ *  되살리지 않는 어댑터(`replays=false`)는 크기만 0 으로 센다 — 안 보내는 것을 세면 창만 헛되이 준다. 작업 중 추가 지시(`said`)는
+ *  보내지만 요약 계획·발동 기준은 그대로 두려고 `itemsChars` 가 아니라 **조립할 때만** 센다(`sentSize`).
  */
 const loadHistoryTurns = (
   channel: ChannelName,
@@ -2091,7 +2109,9 @@ const loadHistoryTurns = (
     const foldItems = seqsMatch
       ? t.items.map((item, i) => ({ seq: itemSeqs![i]!, item }))
       : undefined;
-    return { ...rest, items, itemsChars: replays ? turnItemsChars(items) : 0, ...(foldItems !== undefined ? { foldItems } : {}) };
+    // 되살린 항목으로 안 나가는 추가 지시 — 되살리지 않는 어댑터는 전부, 되살리는 어댑터는 항목이 너무 많아 메시지까지 다 뺀 턴(`replayTurnItems`)만.
+    const said = replays && items.some(isSaid) ? [] : t.items.filter(isSaid).map((it) => it.text);
+    return { ...rest, items, itemsChars: replays ? turnItemsChars(items) : 0, ...(said.length > 0 ? { said } : {}), ...(foldItems !== undefined ? { foldItems } : {}) };
   });
 
 /**
@@ -2415,6 +2435,8 @@ export const buildCodexInputArray = (
         : t.sent ?? (stripInternalRuntimeScaffolding(t.content).trim() || t.content);
     // 턴 간 도구 기억 — «사용자 → 도구 항목 → 비서 답» 순서로 되살린다.
     if (t.role === "assistant" && t.items !== undefined) for (const it of t.items) out.push(historyInputItem(it));
+    // 항목으로 안 나가는 작업 중 추가 지시 — 사용자의 말이라 남긴다.
+    for (const text of t.said ?? []) out.push(historyInputItem({ type: "message", role: "user", text }));
     // 본문이 빈 비서 행 = 선택지만 띄우고 끝난 턴의 도구 항목 그릇(`appendApiTurn`) — 항목만 되살리고 빈 글 메시지는 내지 않는다.
     if (t.role === "assistant" && text === "") continue;
     out.push({
@@ -2582,6 +2604,7 @@ const compactThreadNowUnlocked = async (
       threadKey,
       summary: appendSummarySection(prior, fresh),
       compactedThrough: plan.nextWatermark,
+      countCompaction: true,
     });
     noteCompactionOutcome(threadKey, true, "", prompt.length);
     return {
@@ -2880,7 +2903,7 @@ const compactThreadHistoryUnlocked = async (args: {
   let existing = getThreadSummary(args.threadKey);
   let watermark = existing?.compactedThrough ?? 0;
   let summary = existing?.summary ?? "";
-  // 도구 항목을 되살리는 건 지금 codex 뿐이다 — 다른 어댑터는 요약 입력에만 쓰고 크기는 안 센다.
+  // 도구 항목을 되살리는 건 지금 codex 뿐이다 — 다른 어댑터는 요약 입력에만 쓰고 크기는 안 센다(추가 지시는 조립이 센다).
   const allTurns = loadHistoryTurns(args.channel, args.threadKey, watermark, args.adapter === "codex");
   if (allTurns.length === 0 && watermark === 0) return { allTurns, summary, watermark };
 
@@ -2987,11 +3010,7 @@ const compactThreadHistoryUnlocked = async (args: {
         foldedTurnsTotal = applied.next.foldedTurns;
         foldedCharsTotal = applied.next.foldedChars;
         freshSummaryChars += fresh.trim().length;
-        upsertThreadSummary({
-          threadKey: args.threadKey,
-          summary,
-          compactedThrough: watermark,
-        });
+        saveSpanSummary(progress?.span, { threadKey: args.threadKey, summary, compactedThrough: watermark });
         expectedGeneration = generation();
         stopped = false;
         console.log(
@@ -3142,7 +3161,7 @@ const compactThreadHistoryUnlocked = async (args: {
     }
     if (!stillOurs()) return discarded();
     summary = next;
-    upsertThreadSummary({ threadKey: args.threadKey, summary, compactedThrough: watermark });
+    saveSpanSummary(progress?.span, { threadKey: args.threadKey, summary, compactedThrough: watermark });
     expectedGeneration = generation();
     if (progress !== undefined) { progress.span.recompacted += 1; progress.span.recompactedTo = summary.length; }
     console.log(
@@ -3272,15 +3291,16 @@ export const foldedToolIndex = (channel: ChannelName, threadKey: string, waterma
  * **워터마크 이후의 원문 턴** — 요약에 안 접힌 것만, 예산 안에서 (2026-09-15 추출).
  *
  * 압축 성공이면 최근 keepRecent + 그간 신규, 실패면 전체 미요약분이 대상이다.
- * `charCap`/`limitTurns` 가드는 **요약이 없을 때의 안전망**이라 최신부터 역누적하고
- * 넘치면 오래된 것부터 버린다.
+ * `charCap`/`limitTurns` 가드는 **요약이 아직 못 접었을 때의 안전망**이다 — 넘치면 사용자 대화는 앞선 행마다 최소 몫을 두고
+ * 나눠 싣고(`share`), 파생 스레드는 최신부터 담다가 안 들어가는 행에서 멈춘다.
  *
  * ★어댑터가 둘이 되면서 꺼냈다 — 이 자르기까지 각자 적으면 «같은 판단이 두 곳» 이고,
  *  한쪽만 고쳐질 때 두 어댑터의 기억 범위가 조용히 갈린다.
  */
 /**
  * **이번 요청이 창에 다 들어가는가** — 워터마크 뒤 원문 턴 전부(도구 항목까지) + 고정 비용 + 요약이 이력 상한 안이면 참.
- *  참이면 `recentTurnsAfter` 가 아무것도 버리거나 줄이지 않는다(같은 자 `turnSize` · 같은 상한).
+ *  참이면 `recentTurnsAfter` 가 행을 버리거나 줄이지 않는다(같은 자 `turnSize` · 같은 상한). 항목과 따로 싣는 추가 지시(`said`)는
+ *  세지 않으므로, 싣는 쪽이 `usedChars` 에 더하거나(사용자 대화) 남는 자리에만 싣는다(파생 스레드).
  * ★`usedChars` 엔 보내는 요약 뒤에 붙는 접힌 도구 결과 목록 몫을 넣는다 — 상한(`FOLDED_TOOL_INDEX_MAX_CHARS`)으로 보수적으로.
  */
 export const historyFitsCap = (allTurns: CodexTurnWithId[], watermark: number, usedChars: number, capChars: number): boolean => {
@@ -3289,17 +3309,30 @@ export const historyFitsCap = (allTurns: CodexTurnWithId[], watermark: number, u
   return sum <= capChars;
 };
 
+/** 넘치는 요청에서 앞선 행의 글 하나(그 턴의 글, 작업 중 추가 지시 하나하나)가 먼저 받는 몫(자) — 짧으면 전문, 길면 앞·뒤가 이만큼은 실린다. */
+const HISTORY_ROW_FLOOR_CHARS = 500;
+const sumOf = (ns: readonly number[]): number => ns.reduce((a, b) => a + b, 0);
+/** 이 행이 항목과 따로 싣는 추가 지시의 크기 — `frame` 은 메시지마다 드는 틀. */
+const saidSize = (t: { said?: readonly string[] }, frame: number): number => sumOf((t.said ?? []).map((s) => frame + s.length));
+/** 되살리는 메시지 항목(추가 지시·중간 발화)은 저장 모양보다 보내는 모양이 이만큼 길다(`content` 배열, `historyInputItem`). */
+const ITEM_MESSAGE_FRAME_CHARS = 40;
+/** 이 행을 다 실을 때의 크기. 요약 계획이 쓰는 `turnSize` 에 따로 싣는 추가 지시와 틀(`frame` 이 0이면 세지 않는다)을 더한다. */
+const sentSize = (t: CodexTurnWithId | CodexTurn, frame: number): number =>
+  frame + turnSize(t) + saidSize(t, frame) + (frame > 0 && (t.itemsChars ?? 0) > 0 ? ITEM_MESSAGE_FRAME_CHARS * (t.items ?? []).filter((it) => it.type === "message").length : 0);
+
 export const recentTurnsAfter = (
   allTurns: CodexTurnWithId[],
   watermark: number,
   opts: {
     budgetUsedChars: number; limitTurns?: number; charCap?: number; threadKey?: string;
-    /** 바로 앞 문답(최신 두 행)은 자리를 넘어도 버리지 않고 앞·뒤를 남긴다. */
-    clipNewest?: boolean;
+    /** 넘치면 앞선 행마다 최소 몫을 두고 긴 행은 앞·뒤를 남긴다(`fillNewestFirst`). 없으면 안 들어가는 행에서 멈춘다(파생 스레드). */
+    share?: boolean;
     /** 요약의 가운데를 이미 뺐다 — 알림에 함께 센다. */
     summaryClipped?: boolean;
-    /** 턴마다 더 드는 글자(메시지 틀) — 요청 전체 상한에 맞출 때만 센다. */
+    /** 메시지마다 더 드는 글자(틀) — 요청 전체 상한에 맞출 때만 센다. */
     frameChars?: number;
+    /** 파생 스레드가 종전대로 다 실은 뒤 **남는 자리에** 추가 지시를 더해도 되나 — 넘으면 보내지 않는 상한이 있으면 안 된다(턴 도중 줄이지 못한다). */
+    addSaid?: boolean;
     waiter?: HistoryWaiter;
   },
 ): CodexTurn[] => {
@@ -3307,40 +3340,77 @@ export const recentTurnsAfter = (
   //  크기는 요약(historyTriggerChars)이 묶는다. 글자 상한은 요약이 실패했을 때의 안전망으로만 남는다.
   const limit = opts.limitTurns ?? Number.POSITIVE_INFINITY;
   const charCap = opts.charCap ?? STORE_TURN_HISTORY_CHAR_CAP;
-  const after = allTurns
-    .filter((t) => t.id > watermark)
-    .map((t) => ({
-      role: t.role,
-      content: t.content,
-      ...(t.sent !== undefined ? { sent: t.sent } : {}),
-      ...(t.items !== undefined ? { items: t.items, itemsChars: t.itemsChars } : {}),
-    }));
-  let charSum = opts.budgetUsedChars;
+  const unfolded = allTurns.filter((t) => t.id > watermark);
+  const after = unfolded.map((t): CodexTurn => ({
+    role: t.role,
+    content: t.content,
+    ...(t.sent !== undefined ? { sent: t.sent } : {}),
+    ...(t.items !== undefined ? { items: t.items, itemsChars: t.itemsChars } : {}),
+    ...(t.said !== undefined ? { said: t.said } : {}),
+  }));
+  /** 이 턴의 추가 지시 전부 — 깎기 전 원문에서 읽는다. 되살릴 모양(`items`)은 도구가 많은 턴일수록 줄어 있다. */
+  const allSaid = unfolded.map((t) => (t.foldItems?.map((f) => f.item) ?? t.items ?? []).filter(isSaid).map((it) => it.text));
   const frame = opts.frameChars ?? 0;
   const kept: CodexTurn[] = [];
   let textOnly = 0;
   let clipped = opts.summaryClipped === true ? 1 : 0;
-  for (let i = after.length - 1; i >= 0; i--) {
-    if (kept.length >= limit) break;
-    const full = after[i] as CodexTurn;
-    // ★안전망 — 도구 항목까지는 안 들어가도 텍스트는 들어가면 **텍스트로라도** 남긴다.
-    //  종전 모양대로면 큰 최신 턴 하나에서 멈춰 이전 이력을 통째로 잃는다(아스트라 재현: 0턴).
-    const latest = opts.clipNewest === true && kept.length < 2;
-    // 최신 행을 채울 때 그 앞 행의 몫(자리의 4분의 1까지)은 남긴다 — 긴 답이 바로 앞 질문을 밀어내지 않게.
-    const before = latest && kept.length === 0 ? after[i - 1] : undefined;
-    const room = charCap - charSum - frame - (before === undefined ? 0 : Math.min(frame + before.content.length, Math.floor((charCap - charSum) / 4)));
-    const t = turnSize(full) <= room || full.items === undefined ? full : { role: full.role, content: full.content };
-    if (turnSize(t) > room) {
-      const part = latest ? clipMiddle(full.content, room) : "";
-      if (part === "") break;
-      clipped += 1;
-      charSum += frame + part.length;
-      kept.unshift({ role: full.role, content: part });
-      continue;
+  const costOf = (s: string): number => (s === "" ? 0 : frame + s.length);
+  /** 이 행을 `max` 안에서 가장 온전한 모양으로 — 전부 → 도구 기록을 뺀 글(추가 지시는 남긴다) → 앞·뒤만 남긴 글. */
+  const take = (i: number, max: number): number | undefined => {
+    if (kept.length >= limit) return undefined;
+    const full = after[i]!;
+    if (opts.share !== true) {
+      // 종전 규칙 — 전부, 아니면 도구 기록을 뺀 글, 그것도 안 되면 멈춘다. 추가 지시는 아래에서 남는 자리에만 더한다.
+      const { said: _said, ...plain } = full;
+      const t: CodexTurn = turnSize(full) <= max || full.items === undefined ? plain : { role: full.role, content: full.content };
+      if (turnSize(t) > max) return undefined;
+      if (t !== plain) textOnly += 1;
+      kept.unshift(t);
+      return turnSize(t);
     }
-    if (t !== full) textOnly += 1;
-    charSum += frame + turnSize(t);
-    kept.unshift(t);
+    const whole = sentSize(full, frame);
+    if (whole <= max) { kept.unshift(full); return whole; }
+    const { role } = full;
+    const said = allSaid[i]!;
+    const content = role === "user" ? stripInternalRuntimeScaffolding(full.content).trim() || full.content : full.content;
+    const light = sumOf([...said, content].map(costOf));
+    if (light <= max) {
+      // 보낼 도구 기록이 있던 행만 «도구 기록을 뺐다» 로 센다(추가 지시만 싣는 어댑터가 있다).
+      if ((full.itemsChars ?? 0) > turnItemsChars((full.items ?? []).filter(isSaid))) textOnly += 1;
+      kept.unshift({ role, content, ...(said.length > 0 ? { said } : {}) });
+      return light;
+    }
+    const fit = fitTexts([...said, content], max, frame, (s) => s.length, clipMiddle);
+    if (fit === undefined) return undefined;
+    const body = fit.at(-1)!;
+    const parts = fit.slice(0, -1).filter((s) => s !== "");
+    clipped += 1;
+    kept.unshift({ role, content: body, ...(parts.length > 0 ? { said: parts } : {}), clipped: true });
+    return sumOf([...parts, body].map(costOf));
+  };
+  const room = charCap - opts.budgetUsedChars;
+  if (opts.share === true) {
+    const floors = allSaid.map((said, i) => rowFloor([...said, after[i]!.content].map((s) => s.length), HISTORY_ROW_FLOOR_CHARS, frame));
+    fillNewestFirst(after.map((t) => sentSize(t, frame)), room, { floors, latest: Math.floor(room / 4) }, take);
+  } else {
+    let left = room;
+    for (let i = after.length - 1; i >= 0; i--) {
+      const used = take(i, left);
+      if (used === undefined) break;
+      left -= used;
+    }
+    const missing = kept.map((t, k) => (t.items === undefined ? allSaid[after.length - kept.length + k]! : after[after.length - kept.length + k]!.said ?? []));
+    // 다 못 실으면 모델에게 말할 한 문장의 자리부터 뺀다. 그 자리도 없거나 더하면 안 되는 요청이면 종전 입력 그대로 두고 사용자 알림에만 센다.
+    const free = kept.length < after.length ? left - DROPPED_NOTE_RESERVE : left; // 행이 빠졌으면 그 안내의 자리도 남긴다
+    let spare = opts.addSaid !== true ? -1 : sumOf(missing.flat().map((s) => s.length)) <= free ? free : left - DROPPED_NOTE_RESERVE - CLIPPED_NOTE_EXTRA;
+    const tell = spare >= 0;
+    for (let k = kept.length - 1; k >= 0; k--) {
+      const cost = sumOf(missing[k]!.map((s) => s.length));
+      if (cost === 0) continue;
+      if (cost <= spare) { spare -= cost; kept[k] = { ...kept[k]!, said: missing[k]! }; continue; }
+      clipped += 1;
+      if (tell) kept[k] = { ...kept[k]!, clipped: true };
+    }
   }
   // ★안전망이 실제로 잘랐으면 남긴다 (2026-10-15 회사돌쇠 압축 인계서) — 종전엔 조용했다. 버린 턴은 요약에도 원문에도 없어 모델이 못 본다.
   //  정리는 답한 뒤에 하므로 모델을 바꾼 첫 요청처럼 아직 못 접은 대화가 여기 닿는다 — 이 줄이 그 빈도를 잰다.
@@ -3379,10 +3449,16 @@ export const publishHistoryTrimmed = (
     /* 관측 발행 실패가 턴을 무르지 않는다(원칙 3). */
   }
 };
-/** 빠졌다고 모델에게 알리는 한 문장 — 모든 어댑터가 같은 글을 쓴다. */
-export const droppedTurnsNote = (n: number): string =>
-  `(앞선 대화 ${n}개가 길이 때문에 이번 입력에서 빠졌습니다. 사용자가 그 내용을 물으면 search_conversations 로 찾아보고, 못 찾으면 모른다고 답하세요)`;
+/** 빠지거나 줄었다고 모델에게 알리는 한 문장 — 모든 어댑터가 같은 글을 쓴다. */
+export const droppedTurnsNote = (n: number, clipped = 0): string =>
+  `(앞선 대화 ${
+    clipped === 0 ? `${n}개가 길이 때문에 이번 입력에서 빠졌습니다`
+    : n === 0 ? `${clipped}개는 길이 때문에 이번 입력에서 가운데가 생략됐습니다`
+    : `${n}개가 길이 때문에 이번 입력에서 빠졌고 ${clipped}개는 가운데가 생략됐습니다`
+  }. 사용자가 그 내용을 물으면 search_conversations 로 찾아보고, 못 찾으면 모른다고 답하세요)`;
 const DROPPED_NOTE_RESERVE = droppedTurnsNote(9_999_999).length + 2;
+/** 줄인 수까지 적을 때 더 드는 글자 — 행을 실을 자리에서만 뺀다(안내 때문에 새로 거절하는 요청이 없게). */
+const CLIPPED_NOTE_EXTRA = droppedTurnsNote(9_999_999, 9_999_999).length + 2 - DROPPED_NOTE_RESERVE;
 /** `max` 자 안으로 — 넘치면 앞·뒤를 남기고 생략을 적는다. 표시조차 안 들어가면 빈 글. */
 const clipMiddle = (s: string, max: number): string => {
   if (s.length <= max) return s;
@@ -3396,7 +3472,7 @@ const clipMiddle = (s: string, max: number): string => {
 
 /**
  * **이번 요청에 실을 요약과 원문 턴** — Codex·OpenAI 공용(외부 실행기는 바이트로 재는 `assembleExecutorPrompt`). 다 들어가면 그대로다.
- * 안 들어가면 거절하지 않고 최근 것부터 싣고, 빠진 것을 모델(요약 끝 한 문장)과 사용자(이벤트)에게 알린다.
+ * 안 들어가면 거절하지 않고 앞선 행마다 최소 몫을 둔 채 최근 것부터 싣고(`_history-room.ts`), 빠지거나 줄인 것을 모델(요약 끝 한 문장)과 사용자(이벤트)에게 알린다.
  * ★파생 스레드는 이미 접고 온 것이라 작은 창(bounded)에서 그래도 안 들어가면 종전처럼 보내지 않는다.
  */
 export const historyForRequest = (
@@ -3407,28 +3483,32 @@ export const historyForRequest = (
   const after = h.allTurns.filter((t) => t.id > h.watermark);
   const withNote = (summary: string, turns: CodexTurn[]): { turns: CodexTurn[]; summary: string } => {
     const dropped = after.length - turns.length;
-    return { turns, summary: dropped === 0 ? summary : [summary.trim(), droppedTurnsNote(dropped)].filter((s) => s !== "").join("\n\n") };
+    const clipped = turns.filter((t) => t.clipped === true).length;
+    return { turns, summary: dropped + clipped === 0 ? summary : [summary.trim(), droppedTurnsNote(dropped, clipped)].filter((s) => s !== "").join("\n\n") };
   };
   const derived = isDerivedThread(o.threadKey);
   const frameChars = o.historyRoom === undefined ? 0 : MESSAGE_FRAME_CHARS;
-  const wanted = after.reduce((n, t) => n + frameChars + turnSize(t), 0);
+  const wanted = sumOf(after.map((t) => sentSize(t, frameChars)));
   // ★이력 상한에 들어가도 사용자가 정한 요청 전체 상한(`historyRoom`)을 넘으면 «다 들어간다» 가 아니다 — 그대로 실으면 보내지 않는다.
-  const fits = historyFitsCap(h.allTurns, h.watermark, o.fixedChars + h.summary.length, o.capChars)
+  const loose = derived ? 0 : sumOf(after.map((t) => saidSize(t, 0)));
+  const fits = historyFitsCap(h.allTurns, h.watermark, o.fixedChars + h.summary.length + loose, o.capChars)
     && (derived || o.historyRoom === undefined || wanted + h.summary.length <= o.historyRoom);
   if (!fits && derived && o.bounded === true) {
     throw new Error(`Cannot fit required history, instructions and current input in ${o.capChars} chars; request not sent.`);
   }
   if (fits || derived) {
-    return withNote(h.summary, recentTurnsAfter(h.allTurns, h.watermark, { ...base, budgetUsedChars: o.fixedChars + h.summary.length }));
+    const addSaid = o.bounded !== true && o.historyRoom === undefined;
+    return withNote(h.summary, recentTurnsAfter(h.allTurns, h.watermark, { ...base, budgetUsedChars: o.fixedChars + h.summary.length, ...(derived ? { addSaid } : { share: true }) }));
   }
   // 요약은 남는 자리의 절반까지(최근 대화가 덜 쓰면 그만큼 더) — 최근 대화를 통째로 밀어내지 않게. 작은 창이 아니면 상한은 안전 여유라,
   //  긴 붙여넣기가 자리를 다 써도 이력 몫으로 요약 상한만큼은 둔다(종전에도 요약은 그만큼 넘어서 실렸다) — 안 그러면 바로 앞 말도 모른 채 답한다.
   //  단 사용자가 요청 전체 상한을 정했으면(`historyRoom`) 그 안에서만 — 넘기면 어댑터가 보내지 않아 답 자체가 없다.
   const floor = o.bounded === true ? 0 : summaryCapChars(o.capChars);
   const room = Math.max(0, Math.min(Math.max(floor, o.capChars - o.fixedChars - DROPPED_NOTE_RESERVE), (o.historyRoom ?? Number.POSITIVE_INFINITY) - DROPPED_NOTE_RESERVE));
-  const summary = clipMiddle(h.summary, Math.max(Math.floor(room / 2), room - wanted));
+  const space = h.summary.length + wanted <= room ? room : Math.max(0, room - CLIPPED_NOTE_EXTRA);
+  const summary = clipMiddle(h.summary, Math.max(Math.floor(space / 2), space - wanted));
   return withNote(summary, recentTurnsAfter(h.allTurns, h.watermark, {
-    ...base, charCap: o.fixedChars + room, budgetUsedChars: o.fixedChars + summary.length, clipNewest: true, frameChars, summaryClipped: summary !== h.summary,
+    ...base, charCap: o.fixedChars + space, budgetUsedChars: o.fixedChars + summary.length, share: true, frameChars, summaryClipped: summary !== h.summary,
   }));
 };
 

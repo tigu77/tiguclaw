@@ -4,6 +4,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import type { ChannelName } from "../channels/types.js";
 import { getPaths } from "../core/paths.js";
+import { announceCompactions, resetCompactionsInTx } from "./thread-compactions.js";
 import { bumpThreadRevision } from "./thread-revision.js";
 
 /**
@@ -998,6 +999,17 @@ export const initStore = (): void => {
     );
   `);
 
+  // 대화·작업의 압축 횟수(2026-12-30) — 뜻과 규칙은 `thread-compactions.ts` 머리말. 줄이 없으면 «모름» 이다.
+  handle.exec(`
+    CREATE TABLE IF NOT EXISTS thread_compactions (
+      thread_key  TEXT PRIMARY KEY,
+      boundary_ts INTEGER NOT NULL,
+      count       INTEGER NOT NULL,
+      unsure      INTEGER NOT NULL,
+      updated_at  INTEGER NOT NULL
+    );
+  `);
+
   // ─── 대화 가지 (2026-10-15, docs/decisions/2026-10-14-conversation-fork-design.md §2) ──
   // 가지당 한 행 — 만든 뒤 **바뀌지 않는다**(부모의 이후 /clear·새 기록·삭제가 기존 가지의 소속을 못 바꾸게).
   //  through_transcript_id T = 물려받는 부모 기록의 상한(transcripts.id) · through_chat_id Tc = 화면 기록 상한(chat_log.id)
@@ -1526,6 +1538,10 @@ export const pruneInternalThreads = (olderThanMs: number): number => {
         WHERE last_used_at < ?
           AND (${conds.join(" OR ")})`,
     )
+    .run(cutoff, ...params);
+  // 압축 횟수 줄도 작업마다 하나씩 생긴다 — 같은 조건으로 같이 정리한다(사용자 대화 줄은 대상이 아니다).
+  handle
+    .prepare(`DELETE FROM thread_compactions WHERE updated_at < ? AND (${conds.join(" OR ").replaceAll("channel_thread_id", "thread_key")})`)
     .run(cutoff, ...params);
   return result.changes;
 };
@@ -2302,15 +2318,19 @@ export const setContextBoundary = (
 ): void => {
   const handle = requireDb("setContextBoundary");
   bumpThreadRevision(threadKey); // 경계가 바뀌면 뒤에서 도는 요약의 결과는 낡았다(thread-revision.ts).
-  handle
-    .prepare(
-      `INSERT INTO context_boundaries (channel, thread_key, boundary_ts, created_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT (channel, thread_key) DO UPDATE SET
-         boundary_ts = excluded.boundary_ts,
-         created_at = excluded.created_at`,
-    )
-    .run(channel, threadKey, ts, Date.now());
+  handle.transaction(() => {
+    handle
+      .prepare(
+        `INSERT INTO context_boundaries (channel, thread_key, boundary_ts, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT (channel, thread_key) DO UPDATE SET
+           boundary_ts = excluded.boundary_ts,
+           created_at = excluded.created_at`,
+      )
+      .run(channel, threadKey, ts, Date.now());
+    resetCompactionsInTx(threadKey);
+  })();
+  announceCompactions(threadKey, "folded");
 };
 
 /** thread 의 context boundary(epoch ms) 회수. 미설정(리셋 이력 없음) → 0(전체 노출). */

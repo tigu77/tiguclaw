@@ -377,10 +377,10 @@ export const check: RegressionCheck = {
         JSON.stringify(claudeSpeedSettings("fast")),
       ),
       assert(
-        "★옵션이 펼치는 조립 함수 `claudeFlagSettings` 도 빠름을 **그대로 싣고**(압축 창이 있어도 · 없어도) 둘 다 없으면 키가 없다 — 감싼 함수가 빠름을 버리면 위 번역이 맞아도 턴은 표준 속도다",
-        JSON.stringify(claudeFlagSettings("fast", undefined)) === JSON.stringify({ settings: { fastMode: true } }) &&
-          JSON.stringify(claudeFlagSettings("fast", 400_000)) === JSON.stringify({ settings: { fastMode: true, autoCompactWindow: 400_000 } }) &&
-          Object.keys(claudeFlagSettings(undefined, undefined)).length === 0,
+        "★옵션이 펼치는 조립 함수 `claudeFlagSettings` 도 빠름을 **그대로 싣고**(압축 창이 있어도 · 없어도) 둘 다 없으면 늘 끄는 것만 남는다 — 감싼 함수가 빠름을 버리면 위 번역이 맞아도 턴은 표준 속도다",
+        JSON.stringify(claudeFlagSettings("fast", undefined)) === JSON.stringify({ settings: { autoMemoryEnabled: false, disableClaudeAiConnectors: true, fastMode: true } }) &&
+          JSON.stringify(claudeFlagSettings("fast", 400_000)) === JSON.stringify({ settings: { autoMemoryEnabled: false, disableClaudeAiConnectors: true, fastMode: true, autoCompactWindow: 400_000 } }) &&
+          JSON.stringify(claudeFlagSettings(undefined, undefined)) === JSON.stringify({ settings: { autoMemoryEnabled: false, disableClaudeAiConnectors: true } }),
         `${JSON.stringify(claudeFlagSettings("fast", undefined))} · ${JSON.stringify(claudeFlagSettings("fast", 400_000))} · ${JSON.stringify(claudeFlagSettings(undefined, undefined))}`,
       ),
       assert(

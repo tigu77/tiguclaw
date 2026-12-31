@@ -54,6 +54,7 @@ import OpenAI from "openai";
 import { retrieveContext } from "../../memory.js";
 import { stripInternalRuntimeScaffolding } from "../../outbound-sanitize.js";
 import {
+  buildSteeringInputItem,
   preservedToolOutputItem,
   collectTurnItems,
   compactThreadHistory,
@@ -71,6 +72,7 @@ import {
   toolMediaNote,
   createToolMediaWindow,
 } from "./_mcp-content.js";
+import { createGaugeReporter } from "../../context-gauge.js";
 import { getEventBus } from "../../eventbus.js";
 import { getPaths } from "../../paths.js";
 import { envValue, resolveProviderConn } from "../provider-registry.js";
@@ -112,6 +114,7 @@ import { claimToolNames, hideTakenTools, probeBridgeTools } from "../tool-name-c
 import { buildActivityDetailFromJson } from "./_activity-detail.js";
 import { createRequestTimeline, openAiStreamMark } from "./_request-timing.js";
 import { buildActivityDiffFromJson, buildActivityFileFromJson } from "./_activity-diff.js";
+import { buildActivityInputFromJson } from "./_activity-input.js";
 import { buildActivityOutput } from "./_activity-output.js";
 import { createDeltaStream } from "./_delta-stream.js";
 import { pickVisibleAnswer, TURN_MAX_MODEL_CALLS, type AnswerStep } from "./_turn-completion.js";
@@ -396,6 +399,8 @@ export const createTurnInputFilter = (deps: {
   steering?: { drain: () => SteeringInput[] };
   buildSteeringItem: (s: SteeringInput) => Promise<AgentInputItem>;
   accumulatedSteering: AgentInputItem[];
+  /** 새로 도착한 추가 지시 하나 — `outputs` 는 그때까지 이 턴에서 끝난 도구 결과 수(저장할 때의 자리). */
+  onSteering?: (s: SteeringInput, outputs: number) => Promise<void>;
   mediaWindow: {
     takeForRequest: () => { tools: string[]; items: SdkImageItem[]; dropped: number }[];
   };
@@ -407,8 +412,10 @@ export const createTurnInputFilter = (deps: {
     // 이번 turn 새로 도착한 steer 를 축적(조립 1회) 후, accumulator 전량을
     // 이 turn 의 (clone) input 에 재-append → N/N+1/N+2 모든 후속 호출 present.
     const drained = deps.steering?.drain() ?? [];
+    const outputs = args.modelData.input.filter((it) => it.type === "function_call_result").length;
     for (const s of drained) {
       deps.accumulatedSteering.push(await deps.buildSteeringItem(s));
+      await deps.onSteering?.(s, outputs);
     }
     if (drained.length > 0) {
       console.error(
@@ -530,6 +537,46 @@ export const openAiTurnItemsField = (slice: readonly ResponseInputItem[], finalT
   return turnItems.length > 0 ? { turnItems } : {};
 };
 
+/**
+ * 도구 기록에 작업 중 추가 지시를 **받은 자리에** 끼운다(2026-12-30) — 종전엔 이 턴의 요청에만 싣고 저장하지 않아 다음 턴부터 이력에 없었다.
+ * 스트림 이벤트가 요청보다 늦게 도착할 수 있어 도착 순서가 아니라 «그때까지 끝난 도구 결과 수» 로 자리를 정한다.
+ */
+export const withSteering = (items: readonly ResponseInputItem[], said: readonly { item: ResponseInputItem; outputs: number }[]): ResponseInputItem[] => {
+  const out: ResponseInputItem[] = [];
+  let next = 0;
+  let outputs = 0;
+  const place = (): void => { while (next < said.length && said[next]!.outputs <= outputs) out.push(said[next++]!.item); };
+  place();
+  for (const it of items) {
+    out.push(it);
+    if (it.type === "function_call_output") { outputs += 1; place(); }
+  }
+  return [...out, ...said.slice(next).map((s) => s.item)];
+};
+
+// ★스캐폴딩 스트립 (2026-07-28) — transcripts 의 user 턴에는 SYSTEM.md·system-reminder 등
+//  런타임 주입물이 함께 박혀 있다(실측: 최근 14일 282행 평균 41,132자·최대 1,324,574자).
+//  그대로 재주입하면 **캡의 대부분을 헌법 재전송이 먹어** 정작 대화 히스토리가 밀려난다
+//  (charCap 200,000 기준 스캐폴딩 5턴이면 대화 0). codex 는 같은 자리에서 이미 스트립한다
+//  (openai-codex-oauth-history.ts) — 어댑터 간 동작이 갈리던 것을 맞춘다(원칙 2).
+//  스트립 결과가 비면 원문 유지(정보 손실 방지) — codex 와 같은 폴백.
+const stripped = (c: string): string => stripInternalRuntimeScaffolding(c).trim() || c;
+/**
+ * 이력 턴을 SDK 입력으로 — 도구 기록은 되살리지 않지만 작업 중 추가 지시(`said`)는 사용자의 말이라 그 답 앞에 싣는다(2026-12-30, 종전엔 조용히 빠졌다).
+ * 본문이 빈 비서 행(선택지만 띄운 턴의 도구 항목 그릇, `appendApiTurn`)은 글로 낼 것이 없다.
+ */
+export const openAiHistoryItems = (turns: ReturnType<typeof historyForRequest>["turns"]): AgentInputItem[] => {
+  const user = (text: string): AgentInputItem => ({ role: "user", content: [{ type: "input_text", text }] });
+  return turns.flatMap((t): AgentInputItem[] =>
+    t.role === "user"
+      ? [user(stripped(t.content))]
+      : [
+          ...(t.said ?? []).map(user),
+          ...(t.content === "" ? [] : [{ role: "assistant" as const, status: "completed" as const, content: [{ type: "output_text" as const, text: stripped(t.content) }] }]),
+        ],
+  );
+};
+
 // Guard the SDK's final serialized payload, including tools and subsequent run steps.
 export function boundedClient(apiKey: string, baseURL: string | undefined, check: (chars: number) => void) {
   return new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}), maxRetries: 0,
@@ -596,6 +643,10 @@ export const runOpenAi = async (
   //  - Model 인스턴스를 Agent.model 에 주입하므로 전역 run() 그대로 사용(현행 흐름 보존).
   // baseURL 미지정(정품 openai) → 현행 string model 유지(Responses 경로·회귀 0).
   const policy = turnCompaction("openai", input.provider ?? "openai", model, input.threadKey, input.cwd);
+  const gauge = createGaugeReporter({
+    threadKey: input.threadKey, channel: idChannel, internal: input.internal, turnBoundary: input.turnBoundary,
+    requestedModel: model, effectiveWindowTokens: () => policy.contextPolicy().effectiveWindowTokens,
+  });
   const modelArg = injectedModel ?? await openAiModelForTurn(model, conn.apiKey, conn.baseURL, policy);
 
   // 2b (2026-06-15) — 도구 능력 parity (층 1). codex 어댑터가 depth 0 turn 에 등록하는
@@ -1405,14 +1456,6 @@ export const runOpenAi = async (
     }
     throw input.abortSignal.reason ?? new Error("openai: the turn was aborted");
   }
-  // ★스캐폴딩 스트립 (2026-07-28) — transcripts 의 user 턴에는 SYSTEM.md·system-reminder 등
-  //  런타임 주입물이 함께 박혀 있다(실측: 최근 14일 282행 평균 41,132자·최대 1,324,574자).
-  //  그대로 재주입하면 **캡의 대부분을 헌법 재전송이 먹어** 정작 대화 히스토리가 밀려난다
-  //  (charCap 200,000 기준 스캐폴딩 5턴이면 대화 0). codex 는 같은 자리에서 이미 스트립한다
-  //  (openai-codex-oauth-history.ts) — 어댑터 간 동작이 갈리던 것을 맞춘다(원칙 2).
-  //  스트립 결과가 비면 원문 유지(정보 손실 방지) — codex 와 같은 폴백.
-  const stripped = (c: string): string =>
-    stripInternalRuntimeScaffolding(c).trim() || c;
   // ★요약본은 **맨 앞 한 덩어리**로 — codex 의 `buildCodexInputArray` 와 같은 자리·같은 역할.
   //  없으면(첫 턴·압축 전) 아무것도 안 얹는다.
   const summaryItems = (summary: string): AgentInputItem[] =>
@@ -1429,19 +1472,6 @@ export const runOpenAi = async (
             ],
           },
         ];
-  // 본문이 빈 비서 행(선택지만 띄운 턴의 도구 항목 그릇, `appendApiTurn`)은 이 어댑터가 글로만 되살리므로 낼 것이 없다.
-  const historyItems = (turns: ReturnType<typeof historyForRequest>["turns"]): AgentInputItem[] => turns.filter((t) => !(t.role === "assistant" && t.content === "")).map((t) =>
-    t.role === "assistant"
-      ? {
-          role: "assistant",
-          status: "completed",
-          content: [{ type: "output_text", text: stripped(t.content) }],
-        }
-      : {
-          role: "user",
-          content: [{ type: "input_text", text: stripped(t.content) }],
-        },
-  );
   const firstRoom = policy.historyRoom(JSON.stringify([instructions, promptWithMemory]).length, toolChars);
   const priorItems = (historyRoom: number | undefined): AgentInputItem[] => {
     const { turns, summary } = historyForRequest(compacted, {
@@ -1452,7 +1482,7 @@ export const runOpenAi = async (
       historyRoom,
       waiter: input.userWaiting,
     });
-    return [...summaryItems(summary), ...historyItems(turns)];
+    return [...summaryItems(summary), ...openAiHistoryItems(turns)];
   };
   let firstPrior: AgentInputItem[];
   try {
@@ -1601,6 +1631,8 @@ export const runOpenAi = async (
   //  - runOpenAi 스코프(runOnce 밖) → 도구 미지원 no-tools 재시도(2번째 runOnce)에서도
   //    이미 drain 된 steer 가 accumulator 에 남아 유지(재시도 중 손실 0).
   const accumulatedSteering: AgentInputItem[] = [];
+  /** 이 턴이 받은 추가 지시의 저장용 항목 — 도구 없이 다시 물어도 사용자의 말이라 남는다(`turnToolItems` 만 비운다). */
+  const turnSteering: { item: ResponseInputItem; outputs: number }[] = [];
   const steeringChannel = input.steering;
   const buildSteeringItem = async (s: SteeringInput): Promise<AgentInputItem> => {
     // 초기 유저 턴(currentTurn)과 동형 — 순수 사용자 발화(text + vision 모델이면 image).
@@ -1624,6 +1656,8 @@ export const runOpenAi = async (
     steering: steeringChannel === undefined ? undefined : { drain: () => steeringLedger.drain() },
     buildSteeringItem,
     accumulatedSteering,
+    // 저장은 세 어댑터가 같은 항목으로 — 첨부는 글만 남으므로 파일을 다시 읽지 않는다.
+    onSteering: async (s, outputs) => { turnSteering.push({ item: await buildSteeringInputItem({ ...s, attachments: undefined }), outputs }); },
     mediaWindow: toolMediaWindow,
     threadKey: input.threadKey,
     fitHistory,
@@ -1641,6 +1675,8 @@ export const runOpenAi = async (
     const requestTimeline = createRequestTimeline(turnStartAt);
     requestTimeline.setupDone(Date.now());
     lastTimeline = requestTimeline;
+    /** 보낸 순서대로의 점유율 표 — 스트림을 늦게 읽어 다음 요청이 먼저 떠나도 제 요청의 표로 끝낸다. */
+    const sentGauges: number[] = [];
     try {
       const streamed = await run(agentToRun, runInput, {
         // 스트림·취소·모델 호출 상한 — 조립은 `openAiTurnRunOptions` 한 곳(회귀가 실제 SDK 에 그대로 넣어 돌린다).
@@ -1653,7 +1689,11 @@ export const runOpenAi = async (
         // ★filter 가 받는 `modelData` 는 매 호출 clone(run.js items.js:232)이라 push 한 것이
         // 다음 호출엔 없다. 그래서 steering 도 미디어도 **어댑터 로컬 누적기**를 두고 매번
         // 전량을 재-append 한다(codex 의 inputArray 영속과 같은 결과).
-        callModelInputFilter: turnInputFilter,
+        callModelInputFilter: async (args) => {
+          const filtered = await turnInputFilter(args);
+          sentGauges.push(gauge.begin()); // 발송 직전 — 필터 안의 기다림보다 뒤
+          return filtered;
+        },
       });
       lastRun = streamed;
       // 스트림 이벤트 소비 — heartbeat + llm.delta fan-out. raw text delta 면 증분 push,
@@ -1669,9 +1709,15 @@ export const runOpenAi = async (
         // 안전 narrowing — SDK union 형상이 바뀌어도 turn 안 깨지게 방어적 접근.
         if (ev.type === "raw_model_stream_event") {
           const data = (ev as { data?: unknown }).data as
-            | { type?: unknown; delta?: unknown }
+            | { type?: unknown; delta?: unknown; response?: { usage?: { inputTokens?: unknown }; providerData?: { model?: unknown } } }
             | undefined;
           requestTimeline.mark(openAiStreamMark(data), Date.now());
+          if (data?.type === "response_done") {
+            // 모델은 Responses API 만 준다(응답 원본의 나머지 필드) — Chat Completions 는 SDK 가 싣지 않아 «요청한 모델» 로 남는다.
+            const n = data.response?.usage?.inputTokens;
+            const m = data.response?.providerData?.model;
+            gauge.finish({ inputTokens: typeof n === "number" ? n : undefined, model: typeof m === "string" ? m : undefined }, sentGauges.shift());
+          }
           if (
             data?.type === "output_text_delta" &&
             typeof data.delta === "string"
@@ -1746,6 +1792,13 @@ export const runOpenAi = async (
                       ? buildActivityFileFromJson(raw.name || "tool", raw.arguments, discoveryCwd)
                       : undefined;
                   return file !== undefined ? { file } : {};
+                })(),
+                ...(() => {
+                  const shown =
+                    typeof raw.arguments === "string"
+                      ? buildActivityInputFromJson(raw.name || "tool", raw.arguments)
+                      : undefined;
+                  return shown !== undefined ? { input: shown } : {};
                 })(),
               } satisfies RegionAActivityPayload,
             });
@@ -2028,7 +2081,7 @@ export const runOpenAi = async (
     ...(input.reportOmittable === true && !reportMarked && fallbackQuestions.size === 0 && !toolsNone && !toolsDropped && truncated === null ? { reportOmitted: true as const } : {}),
     usage,
     contextPolicy: policy.contextPolicy(),
-    ...openAiTurnItemsField(turnToolItems, text),
+    ...openAiTurnItemsField(withSteering(turnToolItems, turnSteering), text),
     ...(lastTimeline !== undefined ? { timing: lastTimeline.summary() } : {}),
     ...(picked.choiceEnd === true ? { choiceEnd: true as const } : {}),
     ...(picked.emptyAnswer === true ? { emptyAnswer: true as const } : {}),

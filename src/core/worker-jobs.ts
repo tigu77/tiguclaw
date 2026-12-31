@@ -55,6 +55,7 @@ import {
   type PersistedJobStatus,
   type PersistedWorkerJob,
 } from "../store/worker-jobs.js";
+import { closeGauge, readGauge } from "./context-gauge.js";
 import { getEventBus } from "./eventbus.js";
 import type { TurnSpend } from "./llm-runtime/turn-spend.js";
 import type { RequestUsageEntry } from "./llm-runtime/types.js";
@@ -86,6 +87,10 @@ import { runSubagentStopHooks } from "./entry/hook-runner.js";
  *  `GET /api/worker-jobs` 가 컷 없이 준다(메모리에 사는 동안).
  */
 export const TASK_EVENT_CAP = 500;
+
+/** 이 잡의 모델 요청이 기록되는 좌표 — 게이지를 읽는 키. */
+export const jobGaugeKey = (jobId: string, kind: WorkerJobKind | undefined): string =>
+  `${kind === "agent" ? "agent" : "worker"}:${jobId}`;
 
 const publishWorkerLifecycle = (
   type:
@@ -121,6 +126,9 @@ const publishWorkerLifecycle = (
     //  ★발행하는 **이 자리에서 정확히 한 번** 올린다 — 두 곳에서 올리면 화면이 헛되이
     //   스냅샷을 받고, 안 올리면 조용히 안 따라온다(후자가 훨씬 나쁘다).
     const stamp = { ...stampFor(RUNNING_WORK), revision: bumpRevision(RUNNING_WORK) };
+    // 컨텍스트 게이지 — 끝 이벤트에 실린 값이 확정값이다(뒤에 끝난 요청은 받지 않는다).
+    const gaugeKey = jobGaugeKey(job.jobId, job.kind);
+    if (type !== "worker.started") closeGauge(gaugeKey);
     getEventBus().publish({
       type,
       ts: Date.now(),
@@ -145,6 +153,7 @@ const publishWorkerLifecycle = (
         ...(job.cwd !== undefined && job.cwd !== "" ? { cwd: job.cwd } : {}),
         // 토큰 합계 — 끝난 카드가 replay 로만 서도 비용이 보이게 종료 이벤트에 싣는다.
         ...(job.usage !== undefined ? { usage: { ...job.usage } } : {}),
+        gauge: readGauge(gaugeKey),
         ...(job.effort !== undefined ? { effort: { ...job.effort } } : {}),
         // task(무슨 작업이었나) + result(결과)도 실어 카드가 도구 스텝 없어도 내용을
         // 보여주게 한다. 길이 컷(이벤트/버퍼 바운드 — 전체 result 는 채널 재주입이 보유).
@@ -917,6 +926,7 @@ export interface ReadableJob {
   run?: { modelTier?: string; usage?: JobUsage; trace?: RunTrace };
   jobId: string;
   label: string;
+  kind: WorkerJobKind;
   status: PersistedJobStatus;
   threadKey: string;
   startedAt: number;
@@ -961,6 +971,7 @@ export const getJobForRead = (jobId: string): ReadableJob | undefined => {
       ...(notice !== undefined ? { notice } : {}),
       jobId: m.jobId,
       label: m.label,
+      kind: m.kind ?? "worker",
       status: m.status,
       threadKey: m.threadKey,
       startedAt: m.startedAt,
@@ -996,6 +1007,7 @@ export const getJobForRead = (jobId: string): ReadableJob | undefined => {
   return {
     jobId: row.jobId,
     label: row.label,
+    kind: row.kind,
     status: row.status,
     threadKey: row.threadKey,
     startedAt: row.startedAt,

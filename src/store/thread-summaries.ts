@@ -10,7 +10,9 @@
  * compactedThrough(워터마크) = 이 id 이하의 원문은 요약이 대신한다 → 다시 보내지 않는다.
  */
 import type { ChannelName } from "../channels/types.js";
-import { getDb } from "./sessions.js";
+import { getContextBoundary, getDb } from "./sessions.js";
+import { announceCompactions, countCompactionInTx } from "./thread-compactions.js";
+import { memberClause, threadScope } from "./thread-members.js";
 import { bumpThreadRevision } from "./thread-revision.js";
 
 export interface ThreadSummary {
@@ -97,6 +99,8 @@ export const upsertThreadSummary = (input: {
   threadKey: string;
   summary: string;
   compactedThrough: number;
+  /** 이 저장이 «압축 한 번» 인가 — 요약과 **같은 트랜잭션**에서 센다(요약만 남고 횟수가 빠진 채 정확한 수로 읽히지 않게). */
+  countCompaction?: boolean;
 }): boolean => {
   const db = requireDb("upsertThreadSummary");
   const cur = getThreadSummary(input.threadKey);
@@ -114,8 +118,19 @@ export const upsertThreadSummary = (input: {
          merged_until = excluded.merged_until`,
     ).run(input.threadKey, input.summary, input.compactedThrough, Date.now(), mergedUntil === 0 ? null : mergedUntil);
     db.prepare(`DELETE FROM thread_sdk_summaries WHERE thread_key = ?`).run(input.threadKey);
+    if (input.countCompaction === true) countCompactionInTx(input.threadKey);
   })();
+  announceCompactions(input.threadKey, "folded"); // 횟수가 안 올라도 맥락은 접혔다
   return true;
+};
+
+/** 지금 경계 뒤에 이미 기록이나 요약이 있나 — 있으면 압축 횟수를 처음부터 본 것이 아니다. */
+export const hasThreadHistory = (channel: ChannelName, threadKey: string): boolean => {
+  if (getThreadSummary(threadKey) !== undefined) return true;
+  const scope = memberClause(threadScope(channel, threadKey));
+  return requireDb("hasThreadHistory")
+    .prepare(`SELECT 1 FROM transcripts WHERE ${scope.sql} AND ts > ? LIMIT 1`)
+    .get(...scope.params, getContextBoundary(channel, threadKey)) !== undefined;
 };
 
 /** 이 Claude 세션의 줄을 뺀 나머지 요약의 워터마크 — 새 줄의 `through` 를 여기서부터 잰다. */

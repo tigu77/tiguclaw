@@ -282,7 +282,7 @@ const count = (texts: string[] | undefined, s: string): number => (texts ?? []).
   const e = await say(tk, "다섯");
   const f = await say(tk, "여섯");
   h = {};
-  check("4 요약이 실패해도 최근 이력으로 답하고, 정리되지 않은 동안엔 매번 다시 열지 않고 그대로 잇는다", a.text.includes("길이 때문에 이번 입력에서 빠졌습니다") && a.text.includes("묵은답23") && !a.resumed && b.resumed && c.resumed && c.conv === a.conv, [a, b, c].map((t) => [t.conv, t.resumed]));
+  check("4 요약이 실패해도 최근 이력으로 답하고, 정리되지 않은 동안엔 매번 다시 열지 않고 그대로 잇는다", a.text.includes("길이 때문에 이번 입력에서") && a.text.includes("묵은말0 ") && a.text.includes("묵은답23") && !a.resumed && b.resumed && c.resumed && c.conv === a.conv, [a, b, c].map((t) => [t.conv, t.resumed]));
   check("4 정리가 끝나 빠졌던 이력이 들어가면 한 번만 새로 열고(요약·그 사이의 말 포함), 그 뒤로는 계속 잇는다", !d.resumed && why.includes("빠졌던 이력이 정리돼 이제 들어감") && d.text.includes("정리표식") && ["하나", "둘", "셋"].every((m) => d.text.includes(m)) && !d.text.includes("길이 때문에") && e.resumed && f.resumed && f.conv === d.conv, { why, seen: [d, e, f].map((t) => [t.conv, t.resumed]) });
 }
 {
@@ -320,8 +320,8 @@ const count = (texts: string[] | undefined, s: string): number => (texts ?? []).
   const shown = built.text.split("[도구] ").length - 1;
   // 작업 중 추가 지시는 사용자의 말이다 — 도구 기록에 밀려나지 않고, 끝내 못 실으면 «줄었다» 로 알려 그 대화를 잇지 않게 한다.
   const told = (text: string) => assembleExecutorPrompt({ current: "q", summary: "", promptBytes: 180_000, turns: [{ id: 2, role: "assistant", content: "a", foldItems: [{ seq: 900, item: { role: "user" as const, text } }, ...items] as never }] })!;
-  const [kept, lost] = [told(`표식-지시${"하".repeat(2_500)}`), told("하".repeat(70_000))];
-  check("4 추가 지시는 도구 기록보다 먼저 싣고, 못 실으면 글이 빠진 것으로 센다", kept.text.includes("추가 지시] 표식-지시") && kept.text.indexOf("표식-지시") < kept.text.indexOf("[도구]") && kept.clippedTurns === 0 && lost.clippedTurns === 1 && lost.text.includes("(앞선 추가 지시 1개가 길이 때문에 빠졌습니다)") && !kept.text.includes("추가 지시 1개") && Buffer.byteLength(lost.text) <= 180_000, [kept.clippedTurns, lost.clippedTurns]);
+  const [kept, lost] = [told(`표식-지시${"하".repeat(2_500)}`), told(`긴지시-머리${"하".repeat(70_000)}긴지시-꼬리`)];
+  check("4 추가 지시는 도구 기록보다 먼저 싣고, 다 못 실으면 앞·뒤를 남기고 줄인 것으로 센다", kept.text.includes("추가 지시] 표식-지시") && kept.text.indexOf("표식-지시") < kept.text.indexOf("[도구]") && kept.clippedTurns === 0 && lost.clippedTurns === 1 && lost.text.includes("긴지시-머리") && lost.text.includes("긴지시-꼬리") && lost.text.includes("(앞선 대화 1개는 길이 때문에") && !kept.text.includes("길이 때문에 이번 입력에서") && Buffer.byteLength(lost.text) <= 180_000, [kept.clippedTurns, lost.clippedTurns]);
   const small = assembleExecutorPrompt({ current: "q", summary: "", promptBytes: 180_000, turns: [{ id: 2, role: "assistant", content: "a", foldItems: items.slice(0, 4) }] })!;
   check("4 자리가 모자라 빠진 도구 기록은 개수를 적고, 다 실렸으면 적지 않는다", shown > 10 && built.text.includes(`(앞선 도구 기록 ${200 - shown}개가 길이 때문에 빠졌습니다)`) && Buffer.byteLength(built.text) <= 180_000 && !small.text.includes("도구 기록"), { shown, bytes: Buffer.byteLength(built.text) });
 }

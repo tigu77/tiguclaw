@@ -17,6 +17,8 @@
   "widget-panel.js",
   "chat-core.js",
   "step-detail.js",
+  "detail-tip.js",
+  "context-gauge.js",
   "background-drawer.js",
   "bg-timers.js",
   "file-kinds.js",

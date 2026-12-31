@@ -1171,6 +1171,10 @@ export interface CodexTurn {
    *  발화 원문이다(요약 입력·다른 어댑터·검색이 쓴다). 없으면 종전대로 `content`.
    */
   sent?: string;
+  /** 비서 턴 도중 사용자가 보낸 추가 지시 중 `items` 로 안 나가는 것(원문) — 답 앞에 사용자 메시지로 따로 싣는다(2026-12-30). */
+  said?: string[];
+  /** 자리가 모자라 가운데를 줄인 행 — 모델에게 알리는 수를 센다. */
+  clipped?: true;
 }
 
 interface TranscriptHistoryRow {

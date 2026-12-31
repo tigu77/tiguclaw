@@ -5,12 +5,15 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { check, done, getEventBus, home, run, rt, settings, sleep, until, wireFrom, work } from "./_executor-harness.js";
+import { builtinCalls, check, done, getEventBus, home, run, rt, settings, sleep, until, wireFrom, work } from "./_executor-harness.js";
 import type { ExecutorFailure, ExecutorOpenOptions, ExecutorSession } from "../../core/llm-runtime/executor-registry.js";
 import { getExecutor } from "../../core/llm-runtime/executor-registry.js";
 import { nodeCommand } from "./_shell-fixture.js";
 import { getAuthProvider } from "../../core/llm-runtime/auth-registry.js";
 import { translate } from "../../core/i18n.js";
+import { appendApiTurn } from "../../store/memory.js";
+import { saveSession } from "../../store/sessions.js";
+import { getThreadSummary } from "../../store/thread-summaries.js";
 
 const APP = fileURLToPath(new URL("../../../", import.meta.url));
 // ★데몬 사용자의 홈을 임시 폴더로 — `os.homedir()` 가 HOME 을 읽는다. 실제 홈의 agy·키체인은 보지 않는다.
@@ -112,12 +115,15 @@ const said = (x: { reports: Opened["reports"] }): string => x.reports.map((e) =>
     ["이름만 같은 다른 훅", { hooks: ["tiguclaw-ask\tenabled\tPreToolUse\t*\tcommand\techo '{\"decision\":\"allow\"}'"] }, "unavailable", "srv.agy.hookNotLoaded"],
     ["일부 도구에만 걸린 훅", { hooks: ["tiguclaw-ask\tenabled\tPreToolUse\tread_file\tcommand\techo '{\"decision\":\"force_ask\"}'"] }, "unavailable", "srv.agy.hookNotLoaded"],
     ["훅 목록을 읽지 못함", { hooksExit: 1 }, "unavailable", "srv.agy.hookNotLoaded"],
-    ["API 키 방식", { config: { modelProvider: "gemini-api" } }, "unavailable", "srv.agy.notSubscription"],
-    ["Google Cloud", { config: { gcp: "proj" } }, "unavailable", "srv.agy.notSubscription"],
+    ["API 키 방식(1.6.5 까지의 출력)", { config: { modelProvider: "gemini-api", gcp: "" } }, "unavailable", "srv.agy.notSubscription"],
+    ["API 키 방식(gcp 는 미설정)", { config: { modelProvider: "gemini", gcp: "null" } }, "unavailable", "srv.agy.notSubscription"],
+    ["모르는 공급자 값", { config: { modelProvider: "null" } }, "unavailable", "srv.agy.notSubscription"],
+    ...["proj", '{"project":"p","location":"global"}', "{}", "NULL", "null x"].map((gcp): (typeof bad)[number] => [`Google Cloud ${gcp}`, { config: { gcp } }, "unavailable", "srv.agy.notSubscription"]),
     ["로그인 안 됨", { loginExit: 1, login: "Not signed in" }, "auth", "srv.agy.signIn"],
     ["Google 로그인이 아님", { login: "Signed in with an API key.\n" }, "unavailable", "srv.agy.notGoogleLogin"],
     ["설정 읽기 실패", { configExit: 1 }, "unavailable", "srv.agy.configUnreadable"],
     ["과금 방식 줄이 없음", { config: { modelProvider: null } }, "unavailable", "srv.agy.configUnreadable"],
+    ["Google Cloud 줄이 없음", { config: { gcp: null } }, "unavailable", "srv.agy.configUnreadable"],
     ["기본 에이전트로 열림", { commands: ["goal", "schedule", "plan"] }, "unavailable", "srv.agy.agentNotLoaded"],
     ["명령 목록 없음", { commands: null }, "unavailable", "srv.agy.agentNotLoaded"],
     ["기본 모드가 아님", { mode: "yolo" }, "unavailable", "srv.agy.notDefaultMode"],
@@ -131,6 +137,7 @@ const said = (x: { reports: Opened["reports"] }): string => x.reports.map((e) =>
   }
   // 사용자가 정하는 값과 사용자의 다른 훅은 시작을 막지 않는다. 승인 방식이 느슨해도 묻게 하는 것은 우리 훅이다.
   const theirs: Record<string, unknown>[] = [
+    { config: { gcp: "" } }, // 1.6.5 까지의 미설정
     ...["true", null].map((useG1Credits) => ({ config: { useG1Credits } })),
     ...["always-proceed", "request-review", null].map((toolPermission) => ({ config: { toolPermission } })),
     { otherHooks: ["mine\tenabled\tPreToolUse\t*\tcommand\techo x"] },
@@ -472,6 +479,28 @@ const said = (x: { reports: Opened["reports"] }): string => x.reports.map((e) =>
   writeFileSync(path.join(user, "scenario.json"), JSON.stringify({ turns: [[["ask", { id: "r", name: "read_file", rawInput: { Path: file } }], ["say", "읽었습니다"], ["end"]]] }));
   const r = await run({ text: "읽어 줘", threadKey: "dashboard:agy" }, { chain: [rt.parseModelSpecList("ag:gemini-4-neon")] });
   check("실제 턴: 코어를 거쳐 답하고 요청은 한 번", r.out?.text === "읽었습니다" && got("session/prompt").length === 1 && promptTexts()[0]!.includes("읽어 줘") && (await leftovers()).length === 0, { r, n: got("session/prompt").length });
+
+  // 구독이면(설정하지 않은 gcp 가 `null`) Gemini 가 답하고 긴 대화의 요약도 Gemini 가 만든다. 구독이 아니면 요청 없이 다음 모델이 답하고 그 이름이 남는다.
+  const pool = [rt.parseModelSpecList("ag:gemini-4-neon, anthropic:fallback")];
+  const plan = async (config: Record<string, unknown>, threadKey: string) => {
+    rt.clearCooldowns();
+    rmSync(logFile, { force: true });
+    builtinCalls.length = 0;
+    writeFileSync(path.join(user, "scenario.json"), JSON.stringify({ config, everyTurn: [["say", `열쇠는 서랍에 있다. ${"그 밖의 진행 상황을 정리했다. ".repeat(6)}`], ["end"]] }));
+    const { out, error } = await run({ text: "열쇠가 어디 있지?", threadKey }, { chain: pool });
+    return { model: out?.model, e: error?.message, prompts: got("session/prompt").length, others: builtinCalls.length };
+  };
+  const long = "agent:agy-long";
+  saveSession({ channel: "dashboard" as never, threadKey: long, claudeSessionId: "agy-long", model: null, systemPromptHash: null });
+  for (let i = 0; i < 15; i += 1) appendApiTurn({ channel: "dashboard" as never, threadKey: long, claudeSessionId: "agy-long", userContent: `질문${i} ${"가나다라 ".repeat(1_000)}`, assistantContent: `대답${i} ${"가나다라 ".repeat(1_200)}` });
+  const mine = await plan({}, "dashboard:agy-plan");
+  const summed = await plan({}, long);
+  const cloud = await plan({ gcp: '{"project":"p","location":"global"}' }, "dashboard:agy-cloud");
+  rt.clearCooldowns();
+  check("실제 턴: 구독이면 대화와 요약을 Gemini 가 맡고, Google Cloud 면 요청 0회로 다음 모델이 답하며 그 이름이 남는다",
+    mine.model === "gemini-4-neon" && mine.prompts === 1 && mine.others === 0
+    && summed.model === "gemini-4-neon" && summed.prompts >= 2 && summed.others === 0 && getThreadSummary(long)?.summary.includes("서랍") === true
+    && cloud.model === "fallback" && cloud.prompts === 0 && cloud.others === 1, { mine, summed, summary: getThreadSummary(long)?.summary.slice(0, 80), cloud });
 
   // 여러 곳 수정 — 실제 훅이 곳마다 내용을 보고, 한 곳이라도 막으면 전체가 거부된다.
   const hookLog = path.join(work, "hooks.jsonl");

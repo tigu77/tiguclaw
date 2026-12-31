@@ -89,7 +89,7 @@ export const check: RegressionCheck = {
       ),
       assert(
         "새 턴은 같은 인용 함수를, 재주입은 조립 함수를 쓴다 · 채널은 인용 원문을 상한 아래로 자르지 않는다(배선)",
-        /effectiveText = withReplyQuote\(effectiveText, msg\.replyToText, replyQuoteRefOf\(msg\)\)/.test(idx) &&
+        /effectiveText = withPromptAnswer\(withReplyQuote\(effectiveText, msg\.replyToText, replyQuoteRefOf\(msg\)\), msg\.promptAnswer\)/.test(idx) &&
           (/const again = reinjectUnlessStopped\(t\.signal, t\.msg, leftover\)/.test(life) && /signal: turnAc\.signal,/.test(idx) && /reinject: \(m\) => serializedHandler\(m\)/.test(idx)) &&
           tgStmt !== "" && !/slice/.test(tgStmt) && brStmt !== "" && brCaps.every((n) => n >= 4096) && dashStmt !== "" && !/slice|substr/.test(dashStmt),
         `텔레그램=${tgStmt.slice(0, 60)} · 대시보드 상한=${JSON.stringify(brCaps)} · 대시보드 칩=${dashStmt.slice(0, 60)}`,

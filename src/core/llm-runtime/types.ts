@@ -69,23 +69,25 @@ export const claudeSpeedSettings = (
   speed === "fast" ? { settings: { fastMode: true } } : {};
 
 /**
- * Claude SDK `options.settings`(flag settings 층) **한 곳 조립** — «빠름» 과 자동 압축 창(2026-11-28).
+ * Claude SDK `options.settings`(flag settings 층) **한 곳 조립** — 늘 끄는 것 · «빠름» · 자동 압축 창(2026-11-28).
  *
- * ★둘 다 같은 `settings` 객체에 산다. 따로 펼치면 뒤 것이 앞 것을 통째로 덮는다(빠름 + 압축 창을 같이
+ * ★모두 같은 `settings` 객체에 산다. 따로 펼치면 뒤 것이 앞 것을 통째로 덮는다(빠름 + 압축 창을 같이
  *  적으면 한쪽이 조용히 죽는다). 그래서 `options` 리터럴은 이 함수 하나만 펼친다.
- * ★아무것도 없으면 `settings` 키 자체가 없다 — 현행과 같은 옵션(`claudeSpeedSettings` 의 같은 규칙).
+ * ★**늘 끄는 것 둘**(2026-12-30) — Claude 의 자동 기억(`MEMORY.md` 주입)과 claude.ai 계정에 연결한 MCP. 둘 다 티구클로에 등록하지 않은
+ *  것이 Claude 로 답할 때만 끼어들었다. 기억 파일과 계정 설정은 건드리지 않는다. 근거·남은 범위: `docs/decisions/2026-12-30-claude-settings-isolation.md`.
  * ★`autoCompactWindow` 검증은 로더(`loadModelAutoCompactWindows`)가 한다 — 여기는 받은 값을 싣기만 한다.
  */
 export const claudeFlagSettings = (
   speed: string | undefined,
   autoCompactWindow: number | undefined,
-): { settings?: { fastMode?: true; autoCompactWindow?: number } } => {
-  const settings = {
+): { settings: { autoMemoryEnabled: false; disableClaudeAiConnectors: true; fastMode?: true; autoCompactWindow?: number } } => ({
+  settings: {
+    autoMemoryEnabled: false,
+    disableClaudeAiConnectors: true,
     ...claudeSpeedSettings(speed).settings,
     ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
-  };
-  return Object.keys(settings).length === 0 ? {} : { settings };
-};
+  },
+});
 
 /** 이 턴을 연 트리거 실행 — `RegionASdkInput.triggerRun`. `path` 는 감지한 경로(여럿이면 줄바꿈으로, 실행기가 개수를 바운드한다). */
 export type TriggerRun =
@@ -98,6 +100,12 @@ export type TriggerRun =
   | { kind: "watch"; id: number; event: string; path: string; inOrigin?: true }
   /** 사용자가 다른 대화(`from` = 그 이름)에서 보낸 메시지를 받은 대화가 처리하는 턴(2026-12-26). */
   | { kind: "session"; id: number; from: string; inOrigin?: true };
+
+/** 한 요청 몫으로 꺼낸 한 번짜리 안내 — 직전 선택지 질문 · 작업 보고 재전달 중. 없으면 빈 글. */
+export interface OnceNotices {
+  asked: string;
+  recovering: string;
+}
 
 export interface RegionASdkInput {
   text: string;
@@ -296,6 +304,17 @@ export interface RegionASdkInput {
    * ★결과 객체가 아니라 **여기**에 싣는 이유: 예외로 끝나는 턴엔 결과가 없다.
    */
   replay?: ReplayGuard;
+  /** **논리 턴이 시작할 때의 초기화 경계** — `replay` 와 같은 자리에서 정한다. 폴백한 어댑터가 시작한 때를 기준으로 삼으면 도중의 `/clear` 를 못 본다. */
+  turnBoundary?: number;
+  /**
+   * **이 요청이 꺼낸 한 번짜리 안내** (2026-12-30) — `runRegionA` 가 시작할 때 한 번 채우고 모든 후보가 같은 값을 쓴다. 이 입력과 함께
+   *  사라지므로 다음 요청·다른 대화로 새지 않는다. 어댑터는 `formatConversationContext(input)` 로 넘기기만 한다.
+   */
+  onceNotices?: OnceNotices;
+  /** 이 요청의 글에 답한 질문 카드가 이미 있다(`IncomingMessage.promptAnswer`) — 대화의 «직전 질문» 을 싣지도 꺼내지도 않는다. */
+  answersPrompt?: true;
+  /** 이 요청을 연 메시지가 들고 온 회수 안내(`IncomingMessage.recoveryNotice`) — `takeOnceNotices` 만 본다. */
+  recoveryNotice?: import("../job-report-delivery.js").RecoveryNotice;
   /**
    * 신규(additive, 2026-06-22) — *내부 단발* 호출 플래그. 코어의 내부 호출(웹 본문 추출·매니저 진행
    * 요약 등)이 작은 일을 현재 활성 어댑터로 돌릴 때 세팅한다.
@@ -579,6 +598,21 @@ export interface RegionASdk {
 }
 
 /**
+ * 도구 **입력** 전문(가린 뒤 상한까지) — `detail`(160자 한 줄)과 달리 펼쳐 읽고 복사하는 글(2026-12-30).
+ *  시작 이벤트에만 실린다. 만드는 곳은 `adapters/_activity-input.ts` 하나, 가림은 `redactSecrets`(자르기 전).
+ */
+export interface ActivityInput {
+  /** 그대로 복사되는 글 — 명령·파일 내용은 원문, 그 밖은 `이름: 값`. */
+  text: string;
+  /** `text` 가 본문 인자 하나일 때의 나머지 인자 한 줄(길면 «…»로 끝난다). */
+  args?: string;
+  /** 자르기·가림 전 글자 수. */
+  fullChars: number;
+  /** `text` 가 상한에서 잘렸다. */
+  truncated?: true;
+}
+
+/**
  * llm.activity — LLM-agnostic per-step 활동 관측 이벤트 (Round 1).
  *
  * 세 어댑터(claude/codex/openai) 공통. 대시보드가 "지금 무슨 도구를 쓰는 중"을
@@ -643,6 +677,8 @@ export interface RegionAActivityPayload {
    * 길면 어댑터에서 적당히 컷(현재 ~160자 상한).
    */
   detail?: string;
+  /** 도구 입력 전문(가림·상한 적용) — `phase` 없는 시작 이벤트에만. 인자가 없으면 생략. */
+  input?: ActivityInput;
   /**
    * 도구 실행 단계 (2026-07-08, additive·하위호환). 미지정 = "start"(도구 시작, 기존 동작).
    *  - "start": 도구 호출 시작 — 대시보드가 새 스텝 렌더(기존과 동일).

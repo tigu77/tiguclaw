@@ -140,7 +140,8 @@ import { initFileLogging, logFatal, logToFileOnly } from "./core/logging.js";
 import { acquireHomeLock } from "./store/home-lock.js";
 import { channelRefsField, startEventPersistence } from "./core/event-persist.js";
 import { startSessionMessages } from "./core/session-message.js";
-import { reconcileNoticeStatesAtBoot, recoverUndeliveredNotices } from "./core/job-report-delivery.js";
+import { attachRecoveryNotice, reconcileNoticeStatesAtBoot, recoverUndeliveredNotices, returnRecoveryNotice } from "./core/job-report-delivery.js";
+import { takeOnceNotices } from "./core/prompt-assembly.js";
 import { replyPreviewOf } from "./core/reply-preview.js";
 import { chatRowCoords } from "./store/chat-log.js";
 import {
@@ -167,6 +168,7 @@ import {
 } from "./core/self-update.js";
 import { deliverOutbound } from "./core/outbound.js";
 const { consumeUpdateMarker } = await import(new URL("../bin/update-marker.mjs", import.meta.url).href);
+import { attachPromptAnswer, withPromptAnswer } from "./core/prompt-answer-context.js";
 import { replyQuoteRefOf, withReplyQuote } from "./core/reply-quote.js";
 import {
   stopReplyIdleWithJobs,
@@ -1128,14 +1130,19 @@ const handler: MessageHandler = withTurnSettle(async (msg, mark) => {
   //  egress 에 «멈춤» · 실패 표식 없음 · 모델 호출 0(`/stop` 답은 `/stop` 이 이미 냈다).
   if (stoppedWhileStarting) {
     mark.kind = "stopped";
+    // 멈춘 요청 몫의 직전 질문·회수 안내도 여기서 끝난다 — 안 꺼내면 다음 요청이 받는다(모델까지 간 요청의 취소와 같은 결과).
+    takeOnceNotices({ threadKey: turnSessionOf(msg), ...(msg.promptAnswer !== undefined ? { answersPrompt: true as const } : {}), ...(msg.recoveryNotice !== undefined ? { recoveryNotice: msg.recoveryNotice } : {}), ...(msg.reportDefault === "omit" ? { reportOmittable: true as const } : {}) });
     await fanOutEgress(await resolveTurnEgress(msg), STOPPED_NOTICE(), bus, msg.threadKey);
     return;
   }
   if (hookOut.block) {
+    releaseUnstarted(msg);
     // 실패 표식 — 완료 턴이 차단되면 결과가 전해지지 않았다(raw 안전망이 대신 보낸다).
     await replyCommand(msg, translate("srv.turn.hookBlocked", { reason: hookOut.blockReason ?? "" }), { turnFailed: true });
     return;
   }
+  // 끼워넣기 재주입의 질문 카드는 훅이 본 뒤에 붙인다 — 훅은 새 턴과 같이 사용자 글만 받는다.
+  if (msg.textWithCards !== undefined) effectiveText = msg.textWithCards;
   if (hookOut.additionalContext.length > 0) {
     effectiveText = `${hookOut.additionalContext}\n\n${effectiveText}`;
   }
@@ -1143,7 +1150,7 @@ const handler: MessageHandler = withTurnSettle(async (msg, mark) => {
   // reply_to 원문을 실으면(telegram) "어느 메시지에 이어가는지"를 LLM 에 명시 —
   // 지시어("이거 이어서") 의 대상 모호성 해소. 미설정 채널(cli·http-bridge)은 무영향.
   // 슬래시 확장·훅 처리 후라 덮어쓰임 0. input.text 에 들어가 user turn 으로 persist.
-  effectiveText = withReplyQuote(effectiveText, msg.replyToText, replyQuoteRefOf(msg));
+  effectiveText = withPromptAnswer(withReplyQuote(effectiveText, msg.replyToText, replyQuoteRefOf(msg)), msg.promptAnswer);
   // 턴 AbortController — idle(1층, region 어댑터 createIdleTimer)·외부 cancel 경로용.
   // signal 을 route→runRegionA→어댑터로 운반(어댑터가 자기 1층 idle AC 와 OR 결합).
   //
@@ -1222,8 +1229,8 @@ const handler: MessageHandler = withTurnSettle(async (msg, mark) => {
             labelSession: msg.threadKey,
           });
         },
-        // 답이 돌아와야 할 자리 = 물어본 세션. 채널이 보기와 함께 들고 있다가 실어준다.
-        originThreadKey: msg.threadKey,
+        // 답이 돌아와야 할 자리 = 물어본 세션(지금 도는 대화 — 발급 좌표 `promptObservationSeat` 와 같은 값). 채널이 보기와 함께 들고 있다가 실어준다.
+        originThreadKey: turnSessionOf(msg),
       },
     ),
     // 대화 밖(스케줄) 작업 턴은 목적지 대화에 보이고 답은 실행 스레드로(2026-10-28 B4) — 판정은 `promptObservationSeat` 한 곳.
@@ -1546,7 +1553,14 @@ let shuttingDown = false;
 /** 종료 단계·경과 — force-exit 백스톱이 «어디서 멈췄나» 를 적는다(정상 종료엔 쓰지 않는다). */
 const shutdownProgress = createShutdownProgress();
 
+/** 모델에 닿지 못하고 끝난 메시지(줄에서 취소 · 훅 차단)가 쥔 것을 놓는다 — 답한 질문은 다시 열고, 회수 안내는 다음 턴이 받는다. */
+const releaseUnstarted = (msg: IncomingMessage): void => {
+  returnRecoveryNotice(msg);
+  if (msg.promptAnswerId !== undefined) reopenPromptAnswer(msg.promptAnswerId);
+};
+
 const queueHandler: MessageHandler = (msg) => {
+  attachPromptAnswer(msg);
   // 사람의 일반 메시지 — 그 대화의 미전달 완료 보고를 **이 메시지가 온 곳으로** 다시 보낸다(2026-10-31 §5-4). 선점은 동기, 발송은 기다리지 않는다.
   if (steerable(msg)) void recoverUndeliveredNotices(msg);
   // 아웃오브밴드 /restart — enqueueThreadTurn 직렬 큐를 건너뛰고 즉시 재시작.
@@ -1746,6 +1760,7 @@ const queueHandler: MessageHandler = (msg) => {
     },
     onQueued: (m, behind) => {
       console.log(inboundLine(m, behind ? "queued" : "new"));
+      if (steerable(m)) attachRecoveryNotice(m);
       // 도착 알림 — 진행 중 도구가 «그 대화에 사람이 말을 걸었다» 를 줄 선 말의 턴 시작 전에 알게(§17 R1-1 · `queuedMessageNotice`).
       bus.publish(queuedMessageNotice(m));
     },
@@ -1764,10 +1779,10 @@ const queueHandler: MessageHandler = (msg) => {
       }
       return handler(m);
     },
-    // ★선택지 답이 시작 전에 취소되면 그 질문을 다시 연다(2026-10-28) — 이 항목은 이후 절대 시작되지 않는다(`gatedTask` 의 sentinel).
+    // ★시작 전에 취소되면 그 메시지가 쥔 것(선택지 질문 · 회수 안내)을 놓는다(2026-10-28) — 이 항목은 이후 절대 시작되지 않는다(`gatedTask` 의 sentinel).
     queueOpts: {
       id: msg.correlationId,
-      ...(msg.promptAnswerId !== undefined ? { onCancel: () => { reopenPromptAnswer(msg.promptAnswerId!); } } : {}),
+      onCancel: () => releaseUnstarted(msg),
     },
   });
 };

@@ -233,6 +233,7 @@
       const renderContextTags = () => {
         const bar = document.getElementById("chat-context");
         if (!bar) return;
+        const refocusToggle = document.activeElement?.classList?.contains("ctx-toggle") === true && bar.contains(document.activeElement); // 다시 그리면 버튼이 새것이 된다
         bar.innerHTML = "";
         // ★프로젝트는 태그 후보에 두지 않는다(2026-10-08) — 대화에 «연결»하는 줄(session-projects.js)이 맡는다.
         //  예전에 배운 프로젝트 이름도 빼고, 손으로 `#이름` 을 치는 것은 그대로 된다.
@@ -244,10 +245,12 @@
         // ★후보가 없어도 줄은 그린다 — «＋ 새 태그» 가 첫 태그를 만드는 입구다(예전엔 프로젝트가 늘 후보라 빈 적이 없었다).
         const expanded = ctxBarExpanded();
         bar.classList.toggle("expanded", expanded);
-        // 토글 — 접힘 1줄 / 펼침 다줄+스크롤. caret + "컨텍스트" + 개수.
+        // 토글 — 접힘 1줄 / 펼침 다줄+스크롤. caret + "#" + 개수. 뜻은 title·aria-label 이 말한다.
         const toggle = document.createElement("button");
         toggle.type = "button"; toggle.className = "ctx-toggle";
         toggle.title = expanded ? i18n("proj.ctx.collapse") : i18n("proj.ctx.expand", { n: names.length });
+        toggle.setAttribute("aria-label", toggle.title);
+        toggle.setAttribute("aria-expanded", String(expanded));
         const caret = document.createElement("span");
         caret.className = "ctx-tcaret"; caret.textContent = expanded ? "▾" : "▸";
         toggle.appendChild(caret); toggle.appendChild(document.createTextNode(i18n("proj.ctx.toggle")));
@@ -256,6 +259,7 @@
         if (names.length > 0) toggle.appendChild(cnt);
         toggle.addEventListener("click", () => setCtxBarExpanded(!expanded));
         bar.appendChild(toggle);
+        if (refocusToggle) toggle.focus({ preventScroll: true });
         // 칩 컨테이너
         const chipWrap = document.createElement("div");
         chipWrap.className = "ctx-chips";

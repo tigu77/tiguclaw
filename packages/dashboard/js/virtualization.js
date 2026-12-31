@@ -1068,6 +1068,97 @@
         return wrap;
       };
 
+      /**
+       * 스텝의 접이식 블록(diff·입력·출력) — 블록마다 따로 여닫는다(2026-12-30).
+       *  열림은 블록의 `is-open` 하나가 정하고, 스텝의 `expanded` 는 «하나라도 열림» 이다.
+       */
+      const stepBlocks = (step) => [...step.querySelectorAll(":scope > .act-diff, :scope > .act-input, :scope > .act-output")];
+      const setBlockOpen = (block, on) => {
+        block.classList.toggle("is-open", on);
+        const head = block.querySelector(":scope > .act-fold");
+        if (head) head.setAttribute("aria-expanded", String(on));
+      };
+      const syncStepExpanded = (step) => {
+        const any = stepBlocks(step).some((b) => b.classList.contains("is-open"));
+        step.classList.toggle("expanded", any);
+        if (!any) delete step.dataset.openAll;
+        if (step.dataset.readToggle) step.setAttribute("aria-expanded", String(step.classList.contains("expanded")));
+      };
+      /** 요약 줄로 스텝 전체를 연다/닫는다. diff 가 있으면 입력은 접어 둔다 — 같은 내용이 두 번 펼쳐진다(머리를 누르면 열린다). */
+      const setStepOpen = (step, on) => {
+        const blocks = stepBlocks(step);
+        const hasDiff = blocks.some((b) => b.classList.contains("act-diff"));
+        for (const b of blocks) setBlockOpen(b, on && !(hasDiff && b.classList.contains("act-input")));
+        step.classList.toggle("expanded", on);
+        if (on) step.dataset.openAll = "1"; else delete step.dataset.openAll; // 늦게 온 출력도 열지 — `addOutputBlock` 이 읽는다.
+      };
+      /** 늦게 온 출력을 스텝에 붙인다. 요약 줄로 연 스텝이면 열린 채로, 아니면 접힌 채로. 있던 것(«기록 없음» 안내)은 열림을 이어받아 바꾼다. */
+      const addOutputBlock = (step, block) => {
+        const prior = step.querySelector(":scope > .act-output");
+        const open = prior ? prior.classList.contains("is-open") : step.dataset.openAll === "1";
+        if (prior) prior.remove();
+        step.appendChild(block);
+        setBlockOpen(block, open);
+        syncStepExpanded(step);
+      };
+      /** 블록 자체의 토글 — 머리는 키보드로도 연다. 스텝 토글로는 올려보내지 않는다. */
+      const wireBlockToggle = (block, head) => {
+        head.classList.add("act-fold");
+        head.tabIndex = 0;
+        head.setAttribute("role", "button");
+        head.setAttribute("aria-expanded", "false");
+        const toggle = () => {
+          setBlockOpen(block, !block.classList.contains("is-open"));
+          if (block.parentElement) syncStepExpanded(block.parentElement);
+        };
+        onToggleClick(block, (e) => { e.stopPropagation(); toggle(); });
+        head.addEventListener("keydown", (e) => {
+          if (e.target !== head || (e.key !== "Enter" && e.key !== " ")) return;
+          e.preventDefault(); e.stopPropagation(); toggle();
+        });
+      };
+
+      /** 도구 입력 블록 — 글은 서버가 이미 가리고 자른 것이다. 복사는 코드 블록과 같은 버튼·같은 처리기(markdown.js). */
+      const buildInputBlock = (input) => {
+        const wrap = document.createElement("div");
+        wrap.className = "act-input";
+        const head = document.createElement("div");
+        head.className = "act-output-head";
+        const caret = document.createElement("span");
+        caret.className = "act-diff-caret"; caret.textContent = "▸";
+        const lbl = document.createElement("span");
+        lbl.className = "act-output-lbl"; lbl.textContent = i18n("stream.input");
+        head.appendChild(caret); head.appendChild(lbl);
+        const body = document.createElement("div");
+        body.className = "act-diff-body";
+        if (input.args) {
+          const cap = document.createElement("div");
+          cap.className = "act-read-caption"; cap.textContent = input.args;
+          body.appendChild(cap);
+        }
+        const pre = document.createElement("pre");
+        pre.className = "act-output-pre has-copy";
+        const code = document.createElement("code");
+        // 생략 안내는 복사되는 글 안에 둔다 — 잘린 명령을 전문으로 알고 붙여 넣지 않게.
+        code.textContent = input.text + (input.truncated ? i18n("stream.truncated.nl") : "");
+        const btn = document.createElement("button");
+        btn.type = "button"; btn.className = "code-copy"; btn.textContent = i18n("common.copy");
+        pre.appendChild(code); pre.appendChild(btn);
+        installCodeCopy();
+        body.appendChild(pre);
+        wrap.appendChild(head); wrap.appendChild(body);
+        wireBlockToggle(wrap, head);
+        return wrap;
+      };
+      const hasInput = (p) => !!(p && p.input && typeof p.input.text === "string");
+      /** 입력을 스텝에 — 접힌 «▸ 입력 ▸ 출력» 이 한 줄에 나란히 서도록 앞에서 줄을 바꾼다. */
+      const appendInputBlock = (step, input) => {
+        const br = document.createElement("span");
+        br.className = "act-io-break";
+        step.classList.add("has-io");
+        step.appendChild(br); step.appendChild(buildInputBlock(input));
+      };
+
       const buildDiffBlock = (diff, opts) => {
         const inFileView = !!(opts && opts.inFileView);
         const wrap = document.createElement("div");
@@ -1135,8 +1226,8 @@
           pre.appendChild(t);
         }
         body.appendChild(pre);
-        // 토글은 스텝(부모) 단위 — 헤더는 접힘 시 요약(경로 + N/-M)만 보여준다(클릭 핸들러 없음).
         wrap.appendChild(head); wrap.appendChild(body);
+        if (!inFileView) wireBlockToggle(wrap, head); // 창 안의 조각은 늘 펼쳐 있다.
         return wrap;
       };
 
@@ -1161,8 +1252,8 @@
         if (html !== null) pre.innerHTML = html; else pre.textContent = text;
         if (output.truncated) pre.appendChild(document.createTextNode(i18n("stream.truncated.nl")));
         body.appendChild(pre);
-        // 토글은 스텝(부모) 단위 — 헤더는 접힘 시 요약("출력")만. (클릭 핸들러 없음.)
         wrap.appendChild(head); wrap.appendChild(body);
+        wireBlockToggle(wrap, head);
         return wrap;
       };
 
@@ -1220,6 +1311,7 @@
           body.appendChild(note);
         }
         wrap.appendChild(head); wrap.appendChild(body);
+        wireBlockToggle(wrap, head);
         return wrap;
       };
       // Bind to the persistent step, not the lazy body (worker collapse removes that body).
@@ -1286,6 +1378,7 @@
         pre.textContent = (meta ? meta + "\n\n" : "") + (detail || i18n("stream.detail.none"));
         body.appendChild(pre);
         wrap.appendChild(head); wrap.appendChild(body);
+        wireBlockToggle(wrap, head);
         return wrap;
       };
 
@@ -1366,6 +1459,7 @@
         line.className = "act-line act-step";
         line.dataset.threadkey = p.threadKey || "?";
         if (p.seq != null) line.dataset.seq = String(p.seq);
+        if (p.ts != null) line.dataset.stepTs = String(p.ts); // 끝 이벤트가 제 시작을 찾는 좌표(`stepLineAt`). `data-ts` 는 가상화의 순서 좌표라 쓰지 않는다.
         const skill = skillStepInfo(p);
         const icon = document.createElement("span");
         icon.className = "act-icon";
@@ -1426,9 +1520,12 @@
         }
         // 리치 diff(Edit/Write) — 있으면 스텝 줄 아래 접이식 블록(flex-wrap 로 다음 줄).
         if (hasDiff) line.appendChild(buildDiffBlock(p.diff));
+        if (hasInput(p)) appendInputBlock(line, p.input);
         if (p.label === "Read") {
           wireReadToggle(line);
           if (p.output || p._readComplete || p.durationMs != null) line.appendChild(buildReadBlock(p.output, p.file));
+        } else if (p.output && typeof p.output.text === "string") {
+          line.appendChild(buildOutputBlock(p.output)); // 이력을 받는 동안 끝까지 온 스텝(시작에 병합돼 있다) · 진행 중 턴 재개.
         }
         // ExitPlanMode 계획 — 항상 보이는 계획 카드(즉시 append).
         if (p.plan) line.appendChild(buildPlanBlock(p.plan));
@@ -1436,7 +1533,7 @@
         // 그 블록을, 없으면 인라인 상세 블록(buildDetailBlock)을 lazy 생성해 그 자리에서 펼친다.
         // (2026-07-15 — 옛 사이드바 상세 분기 제거, 모든 도구 클릭을 인라인 펼침으로 통일.)
         onToggleClick(line, () => {
-          let block = line.querySelector(":scope > .act-diff, :scope > .act-output, :scope > .act-plan");
+          let block = stepBlocks(line)[0] || line.querySelector(":scope > .act-plan");
           if (!block) {
             const stored = activityByStep.get(stepKey(line.dataset.threadkey, line.dataset.seq)) || p;
             block = stored.label === "Read"
@@ -1444,7 +1541,7 @@
               : buildDetailBlock(stored);
             if (block) line.appendChild(block);
           }
-          if (block) line.classList.toggle("expanded");
+          if (block) setStepOpen(line, !line.classList.contains("expanded"));
         });
         return line;
       };

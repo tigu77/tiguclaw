@@ -171,12 +171,13 @@ export const check: RegressionCheck = {
       let a: Audit, b: Audit;
       try { a = await run(s); b = await run(s); } finally { console.warn = warn; }
       const h = H.storedThreadHistory({ channel: CH, threadKey: s.tk, provider: "covers", adapter: "codex", budget: { instructionsChars: 0, promptChars: 0 }, summarize: async () => "" });
-      const sent = H.historyForRequest(h, { threadKey: s.tk, fixedChars: 0, capChars: 200_000 }) as { turns: { content: string }[]; summary: string };
+      const sent = H.historyForRequest(h, { threadKey: s.tk, fixedChars: 0, capChars: 200_000 }) as { turns: { content: string; clipped?: true }[]; summary: string };
+      const cut = sent.turns.filter((t) => t.clipped === true).length;
       const keys = sent.turns.flatMap((t) => keysIn(t.content));
       out.push(
         assert(`★끊을 자리가 없으면(${total}행) 요약 호출 0회 — 다시 돌려도 0회이고 기록은 그대로 남는다`, a.passes.length === 0 && b.passes.length === 0 && clean(a) && clean(b) && left(s.tk).length === total, { a: show(a), left: left(s.tk).length }),
         assert(`${total}행: 멈춘 이유를 수치와 함께 한 번씩 남긴다`, warned.filter((w) => w.includes("접을 자리가 없다") && w.includes(`미요약 ${total}턴`)).length === 2, warned),
-        assert(`${total}행: 그때도 답은 최근 대화로 바로 나가고 빠진 것을 알린다`, keys.at(-1) === 1 && keys.length < total && inOrder(keys, timeline) && sent.summary.includes(H.droppedTurnsNote(total - keys.length)), { sent: keys.length, summary: sent.summary }),
+        assert(`${total}행: 그때도 답은 모든 행의 앞·뒤로 바로 나가고 줄인 것을 알린다`, keys.at(-1) === 1 && keys.length === total && inOrder(keys, timeline) && cut > 0 && cut < total && sent.summary.includes(H.droppedTurnsNote(0, cut)), { sent: keys.length, cut, summary: sent.summary }),
       );
       s.add({ key: 1001, role: "user", chars: TEN }, T0 + 60_000 * 200);
       s.add({ key: 1002, role: "assistant", chars: TEN }, T0 + 60_000 * 201);

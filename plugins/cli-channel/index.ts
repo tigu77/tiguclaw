@@ -69,6 +69,7 @@ export default class CliChannel implements Channel {
       // pending 선택지가 있고 입력이 유효 번호면 그 value 로 치환(1회용 — 즉시 소진).
       let text = raw;
       let answerSession: string | undefined;
+      let promptAnswerId: string | undefined;
       if (pendingOptions !== null) {
         const { options: opts, promptId } = pendingOptions;
         pendingOptions = null;
@@ -84,7 +85,10 @@ export default class CliChannel implements Channel {
               return;
             }
           }
-          if (promptId !== undefined) answerSession = promptReplySession(promptId);
+          if (promptId !== undefined) {
+            answerSession = promptReplySession(promptId);
+            promptAnswerId = promptId;
+          }
           text = opts[n - 1]!.value;
         }
       }
@@ -106,6 +110,7 @@ export default class CliChannel implements Channel {
         // 발급 대장에서 꺼낸 답 좌표 — 선택기 채널이라는 뜻이 아니다(2026-10-28 B3).
         session: { channelAddress: CLI_ADDRESS, ...(answerSession !== undefined ? { explicitSessionId: answerSession, fromPromptAnswer: true as const } : {}) },
         text,
+        ...(promptAnswerId !== undefined ? { promptAnswerId, promptAnswerBy: "option" as const } : {}),
         receivedAt: Date.now(),
         reply,
         presentOptions,

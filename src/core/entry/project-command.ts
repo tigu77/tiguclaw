@@ -9,7 +9,8 @@
  *  `/project show <이름>`            PROJECT.md 앞부분
  *  `/project folder <이름>`          데몬 기계에서 그 프로젝트 폴더를 연다(연결 기록의 등록 경로만)
  *  `/project unlink <이름> [confirm]` 해제 확인 / 해제
- *  `/project run [--yes] <이름> <커맨드> [인자]` → 아래 `dispatchCommandSlash` — 프롬프트형은 비서 턴, 실행형은 셸
+ *  `/project cancel [이름 커맨드]`    확인·보기 카드의 «취소» — 한 줄로 끝(카드·실행 없음). 커맨드가 정한 안내가 있으면 그 글
+ *  `/project run [--pick=…] [--yes=…] <이름> <커맨드> [인자]` → 아래 `dispatchCommandSlash` — 프롬프트형은 비서 턴, 실행형은 셸
  */
 import { randomUUID } from "node:crypto";
 import { listProjects } from "../../store/projects.js";
@@ -18,6 +19,7 @@ import { getAssistantName } from "../identity.js";
 import { redactSecrets } from "../outbound-sanitize.js";
 import { killShellById, startBackgroundShell, type BgShellResult } from "../llm-runtime/capabilities/file-ops-mcp.js";
 import {
+  cancelText,
   expandSessionCommand,
   findLinkedProject,
   linkedProjects,
@@ -178,6 +180,11 @@ export const handleProject = async (ctx: SlashCtx): Promise<void> => {
     return;
   }
 
+  if (sub === "cancel") {
+    await say(await cancelText(tk, rest));
+    return;
+  }
+
   await say(translate("srv.project.usage"));
 };
 
@@ -228,20 +235,47 @@ export const dispatchCommandSlash = async (ctx: SlashCtx, cmd: string): Promise<
     case "handler":
       await startHandler(msg, e);
       return HANDLED;
-    case "confirm":
+    case "invalid":
+      await replyCommand(msg, translate("srv.project.invalidCommand", { command: e.command, why: e.why }));
+      return HANDLED;
+    case "stale":
+      await replyCommand(msg, translate("srv.project.staleCommand", { command: e.command }));
+      return HANDLED;
+    case "menu":
+      await offerOptions(
+        msg,
+        [
+          ...(e.changed ? [translate("srv.project.menuChanged")] : []),
+          `📁 ${e.project.name} · /${e.command}${e.source === undefined ? "" : ` · ${e.source}`}`,
+          e.message ?? translate("srv.project.menuAsk"),
+        ].join("\n"),
+        e.options,
+        { ephemeral: false },
+      );
+      return HANDLED;
+    case "confirm": {
+      const custom = { yes: e.acceptLabel ?? translate("srv.project.runYes"), no: e.cancelLabel ?? translate("srv.project.cancel") };
+      // 두 버튼 이름이 같아지면 어느 쪽이 실행인지 알 수 없다 — 기본 이름으로.
+      const label = custom.yes === custom.no ? { yes: translate("srv.project.runYes"), no: translate("srv.project.cancel") } : custom;
+      const vars = { command: e.command, project: e.project.name, script: e.script };
+      const worded = e.message !== undefined || e.acceptLabel !== undefined || e.cancelLabel !== undefined;
+      const source = e.source === undefined ? "" : `\n${translate("srv.project.commandSource", { source: e.source })}`;
       await offerOptions(
         msg,
         e.approval === true
-          ? translate("srv.project.pluginApprovalConfirm", { command: e.command, project: e.project.name, script: e.script, source: e.source ?? "" })
-          : translate("srv.project.runConfirm", { command: e.command, project: e.project.name, script: e.script }) +
-              (e.source === undefined ? "" : `\n${translate("srv.project.commandSource", { source: e.source })}`),
+          ? translate("srv.project.pluginApprovalConfirm", { ...vars, source: e.source ?? "" })
+          : worded
+            ? // ★작성자 문구 아래에 «어느 버튼이 무엇을 돌리나» 를 코어가 늘 적는다.
+              `${e.message === undefined ? "" : `${e.message}\n\n`}${translate("srv.project.runDetail", { ...vars, accept: label.yes })}${source}`
+            : translate("srv.project.runConfirm", vars) + source,
         [
-          { label: translate("srv.project.runYes"), value: e.value },
-          { label: translate("srv.project.cancel"), value: "/project" },
+          { label: label.yes, value: e.value },
+          { label: label.no, value: e.cancel },
         ],
         { ephemeral: false },
       );
       return HANDLED;
+    }
     case "run":
       await startRun(msg, e.project, e.command, e.script);
       return HANDLED;

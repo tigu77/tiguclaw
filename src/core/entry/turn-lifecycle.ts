@@ -9,6 +9,7 @@
 import type { IncomingMessage, MessageHandler } from "../../channels/types.js";
 import { translate } from "../i18n.js";
 import { closeWhenStopped, createSteeringChannel, reinjectUnlessStopped, stoppedByUser, toSteeringInput, type SteeringChannel } from "../steering.js";
+import { turnSessionOf } from "../limit-resume.js";
 import { replyCommand } from "./reply-command.js";
 
 /**
@@ -44,13 +45,14 @@ export const placeUnsteerable = (inner: MessageHandler): MessageHandler => (msg)
  *  연 채널은 대화 키로 지도에 걸리고, `/stop` 뒤엔 닫힌다(`closeWhenStopped`). 진입점 클로저에서 뽑았다(2026-11-01 — 실행으로 잰다).
  */
 export const openTurnSteering = (
-  msg: Pick<IncomingMessage, "turnOrigin" | "reportDefault" | "threadKey" | "onPlaced">,
+  msg: Pick<IncomingMessage, "turnOrigin" | "reportDefault" | "threadKey" | "onPlaced"> & Partial<Pick<IncomingMessage, "channel" | "channelAddress" | "session">>,
   channels: Map<string, SteeringChannel>,
   signal: AbortSignal,
   enabled: boolean,
 ): SteeringChannel | undefined => {
   const ch = enabled && turnTakesSteering(msg) ? createSteeringChannel() : undefined;
   if (ch !== undefined) {
+    ch.session = turnSessionOf({ channel: "", ...msg });
     channels.set(msg.threadKey, ch);
     closeWhenStopped(ch, signal);
   }
@@ -62,9 +64,13 @@ export const openTurnSteering = (
 /**
  * 들어온 사람 메시지를 **지금 그 대화에서 도는 턴**에 끼워 넣는다 — 받았으면 `true`(새 턴을 만들지 않는다), 아니면 `false`(새 턴으로 줄 선다).
  *  채널이 없거나(받지 않는 턴·진행 턴 없음) 닫혔으면(결과 뒤 꼬리 창) `false` 다. 진입점 인입 분기에서 뽑았다.
+ * ★질문 카드의 답은 **물어본 대화에서 도는 턴**에만 끼운다(2026-12-30) — 그 턴이 다른 대화로 옮겨 갔으면 새 턴으로 줄 선다(카드가 남의 대화에 실리지 않게).
  */
-export const steerIntoTurn = (channels: Map<string, SteeringChannel>, msg: IncomingMessage): boolean =>
-  channels.get(msg.threadKey)?.push(toSteeringInput(msg)) === true;
+export const steerIntoTurn = (channels: Map<string, SteeringChannel>, msg: IncomingMessage): boolean => {
+  const ch = channels.get(msg.threadKey);
+  if (ch === undefined || (msg.promptAnswer !== undefined && ch.session !== undefined && ch.session !== msg.threadKey)) return false;
+  return ch.push(toSteeringInput(msg));
+};
 
 /**
  * **줄에 선 메시지의 도착 알림** — 이벤트 `channel.message.queued` (2026-11-30, 설계 `docs/decisions/2026-11-30-computer-use-yield-to-human.md` §17 R1-1).

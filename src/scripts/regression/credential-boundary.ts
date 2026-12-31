@@ -16,8 +16,8 @@
  *  DB 발급본이라 env 에 없다. 07-28 에 "저권한이 admin 토큰을 관측" 을 막았는데
  *  **env 토큰만 닫고 role 계층이 스스로 찍어낸 자격증명은 열어둔 채**였다.
  */
+import { expandTemplate } from "./_endpoint-template.js";
 import { assert, within, type Assertion, type RegressionCheck } from "./_framework.js";
-import { sourceHas } from "./_wiring.js";
 
 const SECRETY = /KEY|TOKEN|SECRET|REFRESH|PASSWORD|OAUTH|CREDENTIAL/i;
 
@@ -65,15 +65,13 @@ export const check: RegressionCheck = {
       ),
     );
 
-    // ★그 소독이 실제로 치환 지점에 배선돼 있다(규칙만 있고 안 부르면 무의미).
-    const wired = await sourceHas("../../core/entry/endpoint-registry.ts", [
-      /\.replaceAll\("\$QUERY", stripAuthParams\(params\.query\)\)/,
-    ]);
+    // ★그 소독이 실제로 치환 지점에 배선돼 있다(규칙만 있고 안 부르면 무의미) — 실제로 펼친 글로 본다.
+    const expanded = await expandTemplate("[$QUERY]", { body: "", query: "token=probeSECRET&b=1" });
     out.push(
       assert(
         "★expandEndpoint 가 소독된 query 를 쓴다",
-        wired.ok,
-        wired.ok ? "배선 확인" : `누락 ${wired.missing.join(" ")}`,
+        expanded === "[?b=1&__auth_removed=1]",
+        String(expanded),
       ),
     );
 

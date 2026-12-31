@@ -18,6 +18,7 @@ import { getEventBus } from "./eventbus.js";
 import { issuePromptId } from "./prompt-answer-claims.js";
 import { publishPromptOptions } from "./prompt-options-publish.js";
 import { sessionOfDestination } from "./outbound.js";
+import { turnSessionOf } from "./limit-resume.js";
 import { isUserConversationThread } from "../store/sessions.js";
 
 /**
@@ -27,13 +28,15 @@ import { isUserConversationThread } from "../store/sessions.js";
  *  그 선택지가 대시보드 어느 탭에도 안 떴다(탭 후보에서 `scheduler:` 는 빠진다).
  * ★규칙은 스케줄 자기 턴(`plugins/scheduler` `scheduleChannels`)과 같다 — 표시 = 목적지 대화(`sessionOfDestination`), 답 = 실행 스레드.
  *  사람의 대화 스레드 턴과 `replyTarget` 없는 내부 턴(엔드포인트·게이트웨이)은 종전 그대로 `msg.threadKey`.
+ * ★답은 **실제로 도는 대화**(`turnSessionOf`)로 — 줄에서 기다리는 사이 `/sessions` 로 옮겨 갔으면 받을 때의 대화(`msg.threadKey`)는 그 질문을 한 적이 없다(2026-12-30).
  */
 export const promptObservationSeat = (
-  msg: Pick<IncomingMessage, "threadKey" | "replyTarget">,
-): { threadKey: string; replyToSession?: string } =>
-  msg.replyTarget !== undefined && !isUserConversationThread(msg.threadKey)
-    ? { threadKey: sessionOfDestination(msg.replyTarget.channel, msg.replyTarget.target), replyToSession: msg.threadKey }
-    : { threadKey: msg.threadKey };
+  msg: Pick<IncomingMessage, "threadKey" | "replyTarget"> & Partial<Pick<IncomingMessage, "channel" | "channelAddress" | "session">>,
+): { threadKey: string; replyToSession?: string } => {
+  const running = turnSessionOf({ channel: "", ...msg });
+  if (msg.replyTarget !== undefined && !isUserConversationThread(msg.threadKey)) return { threadKey: sessionOfDestination(msg.replyTarget.channel, msg.replyTarget.target), replyToSession: running };
+  return { threadKey: msg.threadKey, ...(running !== msg.threadKey ? { replyToSession: running } : {}) };
+};
 
 export const withPromptOptionsObservation = (
   present: IncomingMessage["presentOptions"],
@@ -42,7 +45,7 @@ export const withPromptOptionsObservation = (
     channel: string;
     /** 관측 세션 — 그 턴의 답이 보이는 세션. */
     threadKey: string;
-    /** 답 처리 세션이 표시 세션과 다를 때(대화 밖 스케줄)만 명시한다. */
+    /** 답 처리 세션이 표시 세션과 다를 때(대화 밖 스케줄 · 기다리는 사이 다른 대화로 옮겨 도는 턴)만 명시한다. */
     replyToSession?: string;
     /** 생략하면 전역 버스. */
     bus?: EventBus;
@@ -51,7 +54,7 @@ export const withPromptOptionsObservation = (
   // 렌더할 곳이 없으면 도구를 안 붙인다(종전 그대로) — 관측만 있는 «선택지» 는 답이 돌아올 통로가 없다.
   if (present === undefined) return undefined;
   return async (question, options, opts) => {
-    const promptId = issuePromptId(at.replyToSession ?? at.threadKey);
+    const promptId = issuePromptId(at.replyToSession ?? at.threadKey, { question, options, ...(opts?.note !== undefined ? { note: opts.note } : {}) });
     const r = await present(question, options, {
       ...(opts?.note !== undefined ? { note: opts.note } : {}),
       promptId,
@@ -74,6 +77,6 @@ export const withPromptOptionsObservation = (
       // 관측 실패가 렌더를 무르지 않는다 — 사용자는 다른 채널에서 이미 받았다. 조용히 넘기지는 않는다.
       console.error(`선택지 관측 발행 실패(렌더는 성공) — thread=${at.threadKey}: ${p.error}`);
     }
-    return r;
+    return { ...r, promptId };
   };
 };

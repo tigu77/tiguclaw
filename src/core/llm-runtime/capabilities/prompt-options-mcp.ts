@@ -138,6 +138,8 @@ export const createPromptOptionsMcpServer = (
               threadKey,
               args.question,
               normalized.map((o) => o.label ?? String(o.value ?? "")),
+              Date.now(),
+              r.promptId,
             );
           } else {
             // 아래 두 실패 안내는 모두 «텍스트로 제시하라» 로 끝난다 — 재시도로 전달되면 위에서 빠진다.

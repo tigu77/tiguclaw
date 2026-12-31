@@ -526,7 +526,7 @@ export const check: RegressionCheck = {
     );
     // 사용자 «답글 라인도 채팅입력 필드 바로 위로» — 답글 줄은 폼 바로 앞 형제(DOM = 화면·읽기·Tab 순서), 작업 알약 둘은 한 줄 묶음 안.
     const rows = chat.children.map((c) => c.id).filter((id) => id !== "" && id !== "chat-jump" && id !== "chat-slash");
-    const order = ["chat-context", "chat-projects", "chat-work", "chat-histind", "chat-attach", "chat-reply", "chat-form", "chat-summary"];
+    const order = ["chat-gauge", "chat-context", "chat-projects", "chat-work", "chat-histind", "chat-attach", "chat-reply", "chat-form", "chat-summary"];
     out.push(
       assert(
         "★⑥ 줄 순서: 태그 → 프로젝트 → 작업 알약(백그라운드·셸 한 묶음) → 입력기록 → 첨부 → 답글 → 입력폼 → 요약 상자 · 답글은 폼 바로 앞",
@@ -565,14 +565,14 @@ export const check: RegressionCheck = {
       알약한줄: hasIn(top, /^\.chat-work$/, /display:\s*flex;\s*flex-wrap:\s*wrap/),
       진행표시칸: hasIn(top, /^#chat-status$/, /grid-column:\s*span 2/),
       패널기준: hasIn(top, /^#chat$/, /position:\s*relative/),
-      태그버튼여백: hasIn(top, new RegExp(`^${ex} > #chat-context$`), /grid-column:\s*span 2;\s*order:\s*-2;\s*margin-right:\s*40px/),
+      태그버튼여백: hasIn(top, new RegExp(`^${ex} > #chat-context$`), /grid-column:\s*span 2;\s*order:\s*-2;\s*margin-right:\s*96px/),
       펼침우상단: hasIn(top, new RegExp(`^${ex} #chat-info-toggle$`), /position:\s*absolute;\s*top:\s*12px;\s*right:\s*12px/),
       접힘흐름유지: !hasIn(top + mob + deskOnly, /^\.chat-info-toggle$|^#chat\.info-collapsed #chat-info-toggle$/, /position:\s*absolute/),
       짧은태그행겹침방지: hasIn(top, new RegExp(`^${ex} #chat-info-toggle$`), /min-height:\s*0;/),
       빈태그숨김: hasIn(top, new RegExp(`^${ex} > #chat-context:empty ~ #chat-summary > #chat-info-toggle$`), /display:\s*none/),
       데스크톱접힘줄: hasIn(deskOnly, /^#chat\.info-collapsed #chat-info-toggle$/, /grid-column:\s*span 2;\s*order:\s*-1/),
       모바일상자풀기: hasIn(mob, new RegExp(`^${ex} > #chat-summary$`), /display:\s*contents/),
-      모바일진행전폭: hasIn(mob, new RegExp(`^${ex} #chat-status$`), /grid-column:\s*span 2;\s*order:\s*-3;\s*margin:\s*0 40px 4px 0/),
+      모바일진행전폭: hasIn(mob, new RegExp(`^${ex} #chat-status$`), /grid-column:\s*span 2;\s*order:\s*-3;\s*margin:\s*0 96px 4px 0/),
       모바일대기숨김: hasIn(mob, new RegExp(`^${ex} #chat-status:not\\(\\.working\\)$`), /display:\s*none/),
       // 진행 표시 맨 위·대기 숨김은 모바일만(밖에 새면 데스크톱 진행 표시가 폼 아래에서 사라지거나 위로 간다)
       진행규칙모바일만: !flat(top).includes(`#chat:not(.info-collapsed) #chat-status`) && !flat(deskOnly).includes("#chat-status"),

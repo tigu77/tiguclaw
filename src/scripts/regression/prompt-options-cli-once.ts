@@ -43,7 +43,7 @@ export const check: RegressionCheck = {
       // ★거절된 번호 답은 보기를 남긴다(2026-10-28 A1) — 대시보드 답이 시작 전에 큐에서 취소돼 질문이 다시 열리면 **같은 번호**가 동작한다.
       const reopened = typeof claims.reopenPromptAnswer === "function" ? claims.reopenPromptAnswer(id) : false;
       await line("1");
-      out.push(assert("★거절 뒤 질문이 다시 열리면 같은 번호 답이 그 값으로 처리된다(보기 유지)", reopened && seen.length === before + 1 && seen.at(-1)?.text === "answer-a" && claims.claimPromptAnswer(id) === "answered", { reopened, after: seen.length, text: seen.at(-1)?.text }));
+      out.push(assert("★거절 뒤 질문이 다시 열리면 같은 번호 답이 그 값으로 처리된다(보기 유지 · 질문 id 도 함께)", reopened && (seen.at(-1) as { promptAnswerId?: string; promptAnswerBy?: string } | undefined)?.promptAnswerId === id && (seen.at(-1) as { promptAnswerBy?: string }).promptAnswerBy === "option" && seen.length === before + 1 && seen.at(-1)?.text === "answer-a" && claims.claimPromptAnswer(id) === "answered", { reopened, after: seen.length, text: seen.at(-1)?.text }));
       await present?.("질문2", options);
       await line("2");
       const last = seen.at(-1);

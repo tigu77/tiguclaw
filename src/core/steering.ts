@@ -18,6 +18,7 @@
  * (무한대기 0). 부품 1개(작은 async 큐)로 최소 표면 유지(단순성 게이트 §Q6).
  */
 import type { Attachment, IncomingMessage } from "../channels/types.js";
+import { withPromptAnswer } from "./prompt-answer-context.js";
 import { replyQuoteRefOf, withReplyQuote, type ReplyQuoteRef } from "./reply-quote.js";
 import { translate } from "./i18n.js";
 
@@ -55,6 +56,8 @@ export interface SteeringInput {
   replyToText?: string;
   /** 그 답글 대상의 좌표(2026-10-19) — 재주입 때도 **자기** 좌표를 붙인다(`replyToText` 와 같은 이유). */
   replyToRef?: ReplyQuoteRef;
+  /** 이 메시지가 답한 질문 카드(`IncomingMessage.promptAnswer`) — `text` 에는 이미 붙어 있고, 재주입 때 **자기** 카드를 다시 붙인다. */
+  promptAnswer?: string;
   /**
    * **누가 넣었나** (2026-08-19, ADR background-subagents 위험 목록).
    *
@@ -173,6 +176,8 @@ export const shouldKeepReaping = (o: {
 };
 
 export interface SteeringChannel {
+  /** 이 턴이 실제로 도는 대화(`openTurnSteering` 이 적는다) — 줄에서 기다리는 사이 `/sessions` 로 바뀌면 지도의 키(받을 때의 대화)와 다르다. */
+  session?: string;
   /**
    * producer(핸들러 개입점) — 대기 steering 1건 적재 + pending stream 대기자 unblock.
    * 반환값(ADR §"완료 데드락 + 수정" Part B) — `true`=적재 성공(진행 턴에 반영),
@@ -319,7 +324,8 @@ export const isUserTurnMessage = (msg: Pick<IncomingMessage, "turnOrigin">): boo
 export const toSteeringInput = (msg: IncomingMessage): SteeringInput => {
   const ref = replyQuoteRefOf(msg);
   return {
-  text: `${STEERING_NOTE_PREFIX}\n${withReplyQuote(msg.text, msg.replyToText, ref)}`,
+  text: `${STEERING_NOTE_PREFIX}\n${withPromptAnswer(withReplyQuote(msg.text, msg.replyToText, ref), msg.promptAnswer)}`,
+  ...(msg.promptAnswer !== undefined ? { promptAnswer: msg.promptAnswer } : {}),
   raw: msg.text, // 사용자 원문 — 재주입·표시는 반드시 이걸 쓴다(framing 노출 사고 방지).
   ...(msg.replyToText !== undefined && msg.replyToText.trim() !== "" ? { replyToText: msg.replyToText, ...(ref !== undefined ? { replyToRef: ref } : {}) } : {}),
   ...(msg.attachments !== undefined ? { attachments: msg.attachments } : {}),
@@ -333,11 +339,11 @@ export const toSteeringInput = (msg: IncomingMessage): SteeringInput => {
  * ★재주입 메시지는 그 턴을 연 메시지(`...msg`)를 바탕으로 만들므로, 그 답글 원문이 남아 있으면 다른 메시지에 엉뚱한
  *  원문이 붙는다 — 호출부가 그 필드를 비우고 이 본문을 쓴다.
  */
-export const reinjectTextFor = (leftover: readonly SteeringInput[]): string =>
+export const reinjectTextFor = (leftover: readonly SteeringInput[], withCards = false): string =>
   leftover
     // 본문이 비어도 답글이면 남긴다 — 첨부만 담은 답글의 인용이 재주입에서 사라지지 않게(재검토 P1, 새 턴 경로와 같게).
     .filter((s) => (typeof s.raw === "string" && s.raw.trim() !== "") || (s.replyToText ?? "").trim() !== "")
-    .map((s) => withReplyQuote(s.raw ?? "", s.replyToText, s.replyToRef))
+    .map((s) => withPromptAnswer(withReplyQuote(s.raw ?? "", s.replyToText, s.replyToRef), withCards ? s.promptAnswer : undefined))
     .join("\n\n");
 
 /**
@@ -358,12 +364,19 @@ export const buildReinjectMessage = <M extends IncomingMessage>(
   // 자동 실행의 표식(`triggerRun`)과 «아직 유효한가»(`beforeTurn`)도 뗀다(2026-12-26) — 둘은 그 실행의 것이지 이미 받은 사용자 말의 것이 아니다. 두면 그사이 예약·감시가
   //  꺼지거나 지워지거나 미뤄졌을 때 사용자 말이 버려지고, 한도 재개는 이 턴이 다음 묶음을 대신 맡아 그 일을 잃는다. 자동 실행의 다음 차례는 자기 행이 건다.
   //  답 목적지·출처는 그대로 물려받는다(보고 생략 턴은 끼워넣기를 받지 않아 여기 오지 않는다 — `turnTakesSteering`).
-  const { replyToText: _thisTurnsQuote, replyToRef: _thisTurnsRef, waiterReach: _thisTurnsWaiter, beforeTurn: _thisRunsCheck, triggerRun: _thisRun, ...turnMsg } = msg;
+  const { replyToText: _thisTurnsQuote, replyToRef: _thisTurnsRef, waiterReach: _thisTurnsWaiter, beforeTurn: _thisRunsCheck, triggerRun: _thisRun, recoveryNotice: _thisTurnsNotice, promptAnswerId: _thisTurnsPrompt, promptAnswerBy: _thisTurnsPick, promptAnswer: _thisTurnsCard, textWithCards: _thisTurnsCards, session: thisTurnsSession, ...turnMsg } = msg;
   // 기다리는 사람 = 남은 사람 입력을 보낸 사용자(마지막 것) — 그 턴을 연 메시지의 좌표·출처가 아니다(2026-11-19 GPT delta R3).
   const reach = [...leftover].reverse().find((s) => s.reach !== undefined)?.reach;
+  const cards = leftover.some((s) => s.promptAnswer !== undefined);
+  // 앞 재주입이 카드 때문에 고정한 세션은 그 카드의 것이다 — 풀고 이번 잔여로 다시 정한다. 채널이 처음부터 명시한 세션은 그대로 둔다.
+  const session = thisTurnsSession?.pinnedForCard === true ? { ...(thisTurnsSession.channelAddress !== undefined ? { channelAddress: thisTurnsSession.channelAddress } : {}) } : thisTurnsSession;
   return {
     ...turnMsg,
     text,
+    // 카드는 모델용 본문에만 붙인다(훅은 `text` 를 본다). 다른 «직전 질문» 을 함께 싣지 않게 표시도 남긴다.
+    ...(cards ? { promptAnswer: "", textWithCards: reinjectTextFor(leftover, true) } : {}),
+    // 카드 답은 물어본 대화(이 턴의 것)에서 끝난다 — 줄에서 기다리는 사이 `/sessions` 로 방 연결이 바뀌어도 새 대화로 따라가지 않는다.
+    ...(session === undefined ? {} : { session: cards && (session.explicitSessionId ?? "") === "" ? { ...session, explicitSessionId: msg.threadKey, fromPromptAnswer: true as const, pinnedForCard: true as const } : session }),
     ...(reach !== undefined ? { waiterReach: reach } : {}),
     ...(atts.length > 0 ? { attachments: atts } : {}),
     receivedAt: now,

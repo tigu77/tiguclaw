@@ -86,6 +86,7 @@ import {
   formatModelProfiles,
   splitSystemContext,
 } from "../../prompt-assembly.js";
+import { withoutPromptAnswer } from "../../prompt-answer-context.js";
 import { claimToolNames, keepClaimed, probeBridgeTools } from "../tool-name-claim.js";
 import { formatEnvContext, localTimeZone } from "../../runtime-env.js";
 import { createMemoryMcpServer } from "../../memory-mcp.js";
@@ -136,6 +137,7 @@ import { createPromptOptionsMcpServer } from "../capabilities/prompt-options-mcp
 import { createProjectRegistryMcpServer } from "../capabilities/project-registry.js";
 import { createFindCapabilitiesMcpServer } from "../capabilities/find-capabilities-mcp.js";
 import { getPaths } from "../../paths.js";
+import { createGaugeReporter } from "../../context-gauge.js";
 import { getEventBus } from "../../eventbus.js";
 import { loadModelInputLimits } from "../../settings.js";
 import { resolveReasoningEffort,
@@ -163,6 +165,7 @@ import { formatRequestSpans, formatTurnTiming, requestSpans, summarizeTurnTiming
 import { codexSpeedBody } from "./_openai-speed.js";
 import { buildActivityDetail, buildActivityDetailFromJson } from "./_activity-detail.js";
 import { buildActivityDiffFromJson, buildActivityFileFromJson } from "./_activity-diff.js";
+import { buildActivityInput, buildActivityInputFromJson } from "./_activity-input.js";
 import { buildActivityOutput } from "./_activity-output.js";
 import { createDeltaStream } from "./_delta-stream.js";
 import { createIdleTimer, IdleTimeoutError } from "../idle-timeout.js";
@@ -1230,6 +1233,10 @@ export const runOpenAiCodex = async (
   let inputBoundary = { summaryCount: 0, historyCount: 0 };
   let shrinkHistory: ((loaded: readonly ResponseInputItem[], over: number) => ResponseInputItem[] | undefined) | undefined;
   const policy = turnCompaction("codex", input.provider ?? "codex", model, input.threadKey, input.cwd);
+  const gauge = createGaugeReporter({
+    threadKey: input.threadKey, channel: idChannel, internal: input.internal, turnBoundary: input.turnBoundary,
+    requestedModel: model, effectiveWindowTokens: () => policy.contextPolicy().effectiveWindowTokens,
+  });
   const inputArray: ResponseInputItem[] = await buildTurnHistory(
     input,
     promptWithMemory,
@@ -1680,7 +1687,7 @@ export const runOpenAiCodex = async (
           role: "user",
           content: [{ type: "input_text", text: capFlushPrompt({
             willContinue: false,
-            userTextEcho: `사용자가 이렇게 물었습니다: "${input.text.slice(0, 200)}".`,
+            userTextEcho: `사용자가 이렇게 물었습니다: "${withoutPromptAnswer(input.text).slice(0, 200)}".`,
             ranListMsg: executedToolNames.size > 0 ? ` 이번 턴에 이미 실행한 도구: ${[...executedToolNames].join(", ")}.` : "",
           }).text }],
         });
@@ -2065,7 +2072,8 @@ export const runOpenAiCodex = async (
         const iterEvents = new Map<string, number>();
         const iterItems = newCodexItemObservation();
         // 이 시도의 요청이 완료 이벤트로 보고한 사용량 — 그 뒤 끊기거나 실패로 던지면 아래 catch 가 한 번 센다.
-        const iterReceived: { usage?: CodexSseResult["usage"] } = {};
+        const iterReceived: { usage?: CodexSseResult["usage"]; completed?: boolean; model?: string } = {};
+        const reportGauge = (): void => gauge.finish({ model: iterReceived.model, inputTokens: iterReceived.usage?.inputTokens });
         let lastProgressKind: CodexProgressKind | undefined;
         let lastProgressAt = 0;
         const iterStart = Date.now();
@@ -2093,6 +2101,7 @@ export const runOpenAiCodex = async (
             attemptedRequests += 1;
             replySnapshot = pressureSnapshot(bodyJson, pressureInvocation, attemptedRequests);
             replyReasoningIncluded = null;
+            gauge.begin();
             res = await fetch(`${CODEX_BASE_URL}/responses`, {
               method: "POST",
               headers,
@@ -2259,6 +2268,10 @@ export const runOpenAiCodex = async (
                 ...base,
                 phase: "start",
                 detail: (queries !== undefined ? buildActivityDetail({ query: queries.join(" · ") }) : undefined) ?? "Provider web search completed",
+                ...(() => {
+                  const shown = queries !== undefined ? buildActivityInput("web_search", { query: queries.join("\n") }) : undefined;
+                  return shown !== undefined ? { input: shown } : {};
+                })(),
               } satisfies RegionAActivityPayload,
             });
             bus.publish({
@@ -2364,6 +2377,7 @@ export const runOpenAiCodex = async (
             }
           }
         }
+        if (iterReceived.completed === true) reportGauge(); // 완료 신호 없이 닫힌 스트림은 끝난 요청이 아니다
         break; // 스트림 소비 완료 → 전송 재시도 루프 탈출.
       } catch (e) {
         // abort 가 유휴(1층)·턴(2층) 타임아웃이면 해당 에러로 승격 (facade 일관 신호,
@@ -2371,6 +2385,7 @@ export const runOpenAiCodex = async (
         // sideEffectExecuted 시 throw 대신 fallback 텍스트는 함수 바깥 catch (§4.4)에서.
         // 완료 이벤트까지 받은 요청이 그 뒤 끊김·보고 실패로 던져졌다 — 반환이 없어 아래 iteration 확정에 못 닿으므로 여기서 한 번 센다
         //  (재전송·이어 쓰기·실패 rethrow 어느 쪽이든). 재시도 판정·오류 객체는 그대로다.
+        if (iterReceived.completed === true) reportGauge();
         if (iterReceived.usage !== undefined) {
           recordRequestUsage(iterReceived.usage);
           iterReceived.usage = undefined;
@@ -2770,7 +2785,7 @@ export const runOpenAiCodex = async (
       // 2026-06-11 (Fix 2 — 가설 B) — nudge 에 사용자 원 입력 재주입. 큰 컨텍스트
       //  (216k+) 안에서 짧은 입력("어 진행해") 이 묻혀 모델이 "결국 뭘 답해야" 하는지
       //  잃는 케이스 관측. nudge 마다 input.text 다시 보여줘 의도 고정.
-      const userTextEcho = `사용자가 이렇게 물었습니다: "${input.text.slice(0, 200)}".`;
+      const userTextEcho = `사용자가 이렇게 물었습니다: "${withoutPromptAnswer(input.text).slice(0, 200)}".`;
       const ranListMsg =
         executedToolNames.size > 0
           ? ` 이번 턴에 이미 실행한 도구: ${[...executedToolNames].join(", ")}.`
@@ -3162,6 +3177,7 @@ export const runOpenAiCodex = async (
             // hook 거절·인자 파싱 실패도 실행 시도다 — 기존 end 와 같은 seq 로 짝짓는다.
             const seq = activitySeq++;
             if (tc.callId) callIdToSeq.set(tc.callId, seq);
+            const toolT0 = Date.now(); // 실행시간(#3) — 시작을 알리기 **전에** 잰다(다른 어댑터와 같다). 화면이 «끝 − 실행시간» 으로 제 시작을 가려낸다.
             bus.publish({
               type: "llm.activity",
               ts: Date.now(),
@@ -3187,6 +3203,10 @@ export const runOpenAiCodex = async (
                   const file = buildActivityFileFromJson(tc.name || "tool", tc.partialJson, discoveryCwd);
                   return file !== undefined ? { file } : {};
                 })(),
+                ...(() => {
+                  const shown = buildActivityInputFromJson(tc.name || "tool", tc.partialJson);
+                  return shown !== undefined ? { input: shown } : {};
+                })(),
               } satisfies RegionAActivityPayload,
             });
             let output: string;
@@ -3197,7 +3217,6 @@ export const runOpenAiCodex = async (
             let toolErr = false; // 리치 출력 프리뷰 isError 표기용.
             let blocked = false; // 실행 없이 막힘(PreToolUse 차단·브리지 호출 전 취소) — Post 스킵(계약 §3.1).
             let args: Record<string, unknown> = {}; // try 밖(catch 이후 Post) 에서도 참조.
-            const toolT0 = Date.now(); // 실행시간(#3) — callTool 벽시계 시작.
             try {
               args =
                 tc.partialJson === ""

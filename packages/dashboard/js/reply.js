@@ -621,7 +621,7 @@
               text,
               threadKey: sentTo, seenNextStarts,
               correlationId,
-              ...(typeof promptId === "string" && promptId !== "" ? { promptId } : {}),
+              ...(typeof promptId === "string" && promptId !== "" ? { promptId, ...(sendOpts?.promptAnswerBy ? { promptAnswerBy: sendOpts.promptAnswerBy } : {}) } : {}),
               ...(orderAfter.length > 0 ? { orderAfter } : {}),
               ...(Object.keys(orderAfterBoots).length > 0 ? { orderAfterBoots } : {}),
               ...(orderAfterArrived.length > 0 ? { orderAfterArrived } : {}),

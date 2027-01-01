@@ -132,7 +132,7 @@ const builders = (out: Assertion[]): void => {
     const pr = buildActivityDiff("Write", { path: "src/a", content: "b" }, `/x/${ENV}`); // 비밀이 작업 폴더에만 — 화면이 상대 경로로 물러서면 데몬 폴더의 다른 파일이 열린다
     const sd = buildActivityDiff("Edit", { file_path: "/x/a", old_string: `k\npassword=${ENV}`, new_string: `k\npassword=sk-${S}` });
     out.push(assert("가릴 것이 든 경로는 가린 절대 경로로 싣는다(다른 파일로 열리지 않는다) · 비밀만 바뀐 편집도 변경으로 남는다",
-      pd?.absPath === `/x/[REDACTED:${KEY}]/a` && pd.path === pd.absPath && pf?.absPath === pd.absPath && pf.path === pd.path && pr?.path === "src/a" && pr.absPath === `/x/[REDACTED:${KEY}]/src/a` && sd?.lines.filter((l) => l.op !== " ").length === 2 && leaks(sd, S) === null && leaks(sd, ENV) === null,
+      pd?.absPath === `/x/[REDACTED:${KEY}]/a` && pd.path === pd.absPath && pf?.absPath === pd.absPath && pf.path === pd.path && pr?.path === "src/a" && pr.absPath === path.resolve(`/x/[REDACTED:${KEY}]`, "src/a") && sd?.lines.filter((l) => l.op !== " ").length === 2 && leaks(sd, S) === null && leaks(sd, ENV) === null,
       { pd, pf, pr, sd }));
   } finally {
     if (saved === undefined) delete process.env[KEY]; else process.env[KEY] = saved;
@@ -366,10 +366,13 @@ export const check: RegressionCheck = {
     for (const adapter of ["claude", "codex", "openai"]) {
       const r = await spawnWithin(120_000, `tool-input-${adapter}`, ["--import", "tsx", path.join(HERE, "_tool-input-adapters-child.ts"), adapter]);
       const line = r.out.trim().split("\n").reverse().find((l) => l.startsWith("[{"));
-      const got = line ? (JSON.parse(line) as Array<{ plan?: number; want: string; live?: { text?: string; args?: string }; history?: unknown; output?: string; leaked: boolean; err?: string }>)[0] : undefined;
-      out.push(assert(`★${adapter}: 시작 이벤트에 가린 입력을 싣고 실시간·이력이 같으며, 도구에는 원문을 넘긴다`,
-        got !== undefined && got.live?.text === got.want && got.live.args === "timeout=30" && J(got.live) === J(got.history) && got.leaked === false && got.err === undefined && (adapter === "claude" ? (got.plan ?? 0) > 16000 : got.output?.includes("11") === true),
+      const got = line ? (JSON.parse(line) as Array<{ plan?: number; mark: string; want: string; live?: { text?: string; args?: string }; history?: unknown; output?: string; leaked: boolean; err?: string }>)[0] : undefined;
+      out.push(assert(`★${adapter}: 시작 이벤트에 가린 입력을 싣고 실시간·이력이 같다`,
+        got !== undefined && got.live?.text === got.want && got.live.args === "timeout=30" && J(got.live) === J(got.history) && got.leaked === false && got.err === undefined && (adapter !== "claude" || (got.plan ?? 0) > 16000),
         got ?? r.err.slice(-400)));
+      // claude 의 도구는 SDK 가 실행한다(이 검사에서는 돌지 않는다).
+      if (adapter !== "claude") out.push(assert(`★${adapter}: 도구에는 가리지 않은 원문을 넘긴다(셸이 받은 값의 길이·해시)`,
+        got !== undefined && got.output?.includes(got.mark) === true, { mark: got?.mark, output: got?.output, err: got?.err ?? r.err.slice(-400) }));
     }
     return out;
   },

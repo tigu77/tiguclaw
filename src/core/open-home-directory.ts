@@ -23,6 +23,15 @@ const requireDisplay = (platform: NodeJS.Platform, env: NodeJS.ProcessEnv): void
 };
 
 /**
+ * 파일·폴더 하나를 `systemOpener` 로 여는 인자. Windows 의 explorer 는 쉼표를 인자 구분으로 읽는데 Node 는 공백이 있을 때만 따옴표를 붙인다
+ *  — 직접 감싸고 Node 의 따옴표 처리를 끈다(Windows 경로엔 `"` 가 들어갈 수 없다). `C:\` 처럼 `\` 로 끝나면 따옴표를 먹으므로 Node 에 그대로 맡긴다.
+ */
+export const openTarget = (target: string, platform: NodeJS.Platform): { args: string[]; windowsVerbatimArguments: boolean } => {
+  const quoted = platform === "win32" && !target.endsWith("\\");
+  return { args: [quoted ? `"${target}"` : target], windowsVerbatimArguments: quoted };
+};
+
+/**
  * Opens a server-chosen directory in the OS file browser on the daemon machine (2026-11-03: also the project menu's folder action).
  * Callers pass only paths they resolved themselves (fixed home, a linked project's registered path) — never text from a message.
  */
@@ -34,9 +43,10 @@ export const openDirectory = async (
 ): Promise<void> => {
   if (!(await stat(dir)).isDirectory()) throw new Error("Not a directory");
   requireDisplay(platform, env);
-  const args = platform === "darwin" ? ["-a", "Finder", dir] : [dir];
+  const target = openTarget(dir, platform);
+  const args = platform === "darwin" ? ["-a", "Finder", dir] : target.args;
   await new Promise<void>((resolve, reject) => {
-    const child = run(systemOpener(platform), args, { timeout: 5000, windowsHide: true }, (err) => {
+    const child = run(systemOpener(platform), args, { timeout: 5000, windowsHide: true, windowsVerbatimArguments: target.windowsVerbatimArguments }, (err) => {
       // Explorer may exit nonzero after forwarding to an existing instance. Only claim process start on Windows.
       if (platform !== "win32") err ? reject(err) : resolve();
     });
@@ -63,14 +73,13 @@ export const launchFile = async (
   run: typeof execFile = execFile,
 ): Promise<void> => {
   requireDisplay(platform, env);
-  // explorer 는 쉼표를 인자 구분으로 읽는다 — 폴더 이름을 따옴표로 감싼다(`C:\` 는 따옴표를 먹어 그대로).
-  const inFolder = platform === "darwin" ? ["-a", "Finder", file] : platform === "win32" && !file.endsWith("\\") ? [`"${file}"`] : [file];
+  const target = openTarget(file, platform);
   const args =
-    how === "open" ? [file] : how === "folder" ? inFolder : platform === "darwin" ? ["-R", file] : platform === "win32" ? [`/select,"${file}"`] : [path.dirname(file)];
+    how === "open" ? target.args : how === "folder" ? (platform === "darwin" ? ["-a", "Finder", file] : target.args) : platform === "darwin" ? ["-R", file] : platform === "win32" ? [`/select,"${file}"`] : [path.dirname(file)];
   await new Promise<void>((resolve, reject) => {
     const settle = setTimeout(resolve, LAUNCH_SETTLE_MS);
-    // `/select,"…"` 는 explorer 가 직접 읽는 모양이라 Node 의 따옴표 처리를 끈다(Windows 경로엔 `"` 가 들어갈 수 없다). 셸은 거치지 않는다.
-    const child = run(systemOpener(platform), args, { windowsVerbatimArguments: platform === "win32" && how !== "open" }, (err) => {
+    // `/select,"…"` 는 explorer 가 직접 읽는 모양이라 Node 의 따옴표 처리를 끈다. 셸은 거치지 않는다.
+    const child = run(systemOpener(platform), args, { windowsVerbatimArguments: how === "reveal" ? platform === "win32" : target.windowsVerbatimArguments }, (err) => {
       if (platform === "win32") return; // explorer 는 성공해도 1 로 끝난다 — 시작했는지만 본다
       clearTimeout(settle);
       err ? reject(err) : resolve();

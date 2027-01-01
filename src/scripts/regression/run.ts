@@ -11,6 +11,7 @@
  *
  * ── 부분 실행 (2026-09-11) ────────────────────────────────────────────────────────
  *
+ *   npm run test:regression -- --help            # 사용법만 출력
  *   npm run test:regression -- fast-mode          # 이름에 그 조각이 든 검사만
  *   npm run test:regression -- fast-mode speed-   # 여럿 (OR)
  *
@@ -43,6 +44,22 @@ import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { RegressionCheck } from "./_framework.js";
+
+// 전체 실행은 인자가 없을 때만 허용한다. 임시 홈 정리·저장소 초기화·검사 탐색보다 먼저 판정한다.
+const only = process.argv.slice(2);
+const usage = [
+  "npm run test:regression                    전체 검사",
+  "npm run test:regression -- <이름> [이름…]  이름에 지정한 문자열 중 하나가 포함된 검사만 실행",
+  "npm run test:regression -- --help          사용법만 출력 (-h도 가능)",
+].join("\n");
+if (only.length === 1 && (only[0] === "--help" || only[0] === "-h")) {
+  console.log(usage);
+  process.exit(0);
+}
+if (only.some((arg) => arg.trim() === "" || arg.trimStart().startsWith("-"))) {
+  console.error(`잘못된 옵션 또는 빈 검사 이름입니다. 검사를 실행하지 않았습니다.\n${usage}`);
+  process.exit(1);
+}
 
 /**
  * **지난 실행이 남긴 임시 홈을 쓸어낸다** — 하루보다 오래된 것만.
@@ -247,12 +264,7 @@ const main = async (): Promise<void> => {
     process.exitCode = 1;
     return;
   }
-
-
-
   // ── 부분 실행 필터 — 자세한 규칙과 «왜 위험한가» 는 파일 헤더 ──────────────────────
-  //  `--` 로 시작하는 인자는 플래그 자리로 비워 둔다(지금은 쓰는 게 없다 — 미리 만들지 않음).
-  const only = process.argv.slice(2).filter((a) => a !== "" && !a.startsWith("-"));
   const selected =
     only.length === 0 ? checks : checks.filter((c) => only.some((p) => c.name.includes(p)));
   if (only.length > 0 && selected.length === 0) {

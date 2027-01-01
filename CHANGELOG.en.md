@@ -8,9 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.96.0] - 2027-01-01
+
 ### Added
 
 - Expand inputs for new tool runs in the dashboard and copy the displayed text. Secrets missed by existing redaction rules may appear in input details and history.
+- The chat view and task cards show how much of the context is in use and how many times it has been compacted. You'll see `—` when the model doesn't report its usage.
+- A single command can now offer a list of choices and run only the one you pick. You can also set the confirmation question, button names, and cancel message in the command file. [How to write one](docs/plugins.en.md)
+- Clicking a folder link in the dashboard opens it in Finder or File Explorer. This works only on the computer running tiguclaw; other devices tell you it's a folder.
+- Text files over 2 MB can be read to the end in parts in the dashboard. Long Markdown files are formatted too, with a table of contents for jumping to a heading.
 
 ### Changed
 
@@ -19,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Chrome tabs now show the filename and extension instead of `file-open` for images and untitled PDFs opened from the dashboard.
 
 - New conversations on Claude no longer read Claude's own automatic memory or use MCP servers connected to your claude.ai account. Conversations already under way may still contain memory that was read earlier. Move anything you need into tiguclaw's memory or `AGENT.md`, and register the MCP servers you want to keep in tiguclaw. Your existing memory files aren't deleted.
+
+- Commands with an invalid definition no longer appear in the menu. If you call one directly, it doesn't run and you're told why. The exception: if you call it as `/name` and a project linked to the conversation has a valid command with the same name, that one is used, or you're asked to choose.
+
+- On Windows, paths containing commas are now passed to File Explorer as a single path when you open a file or folder.
 
 ### Security notes
 
@@ -30,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed an issue that blocked Gemini subscribers from using Gemini with `agy` 1.6.6.
 - When you clicked an option on an earlier question, or typed an answer into its card, the assistant could lose track of which question you meant or take it as an answer to the latest one. Text you type yourself is no longer treated as picking an option.
 - When a model failed and another one took over, the new model didn't get the question the assistant had just asked, or the note that a task report was being sent again.
+- In long conversations on GPT, OpenAI-compatible models, or Gemini, earlier instructions or corrections that hadn't been summarized yet could be left out when summarizing fell behind. If space runs short, long messages keep only their beginning and end. The dashboard and Telegram tell you when earlier conversation is shortened or left out.
+- Sub-agents running on models other than Claude didn't know which projects were linked to the conversation that gave them the work.
+- Canceling a command's confirmation brought the project card back up.
+- Text passed to a command or HTTP endpoint was altered if it contained `$&` or `$$`.
 - The hooks guide read as if hooks in `.claude/settings.json` ran on every model. They run only when Claude is answering. [Hooks guide](docs/hooks.en.md)
 
 ## [0.95.0] - 2026-12-29
@@ -1582,7 +1596,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries before 0.40.0 are available in Korean only — see [CHANGELOG.ko.md](CHANGELOG.ko.md).
 
-[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.95.0...HEAD
+[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.96.0...HEAD
+[0.96.0]: https://github.com/tigu77/tiguclaw/compare/v0.95.0...v0.96.0
 [0.95.0]: https://github.com/tigu77/tiguclaw/compare/v0.94.0...v0.95.0
 [0.94.0]: https://github.com/tigu77/tiguclaw/compare/v0.93.0...v0.94.0
 [0.93.0]: https://github.com/tigu77/tiguclaw/compare/v0.92.0...v0.93.0

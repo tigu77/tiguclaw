@@ -102,7 +102,7 @@ export const check: RegressionCheck = {
     out.push(
       assert(
         "execFile 배열 인자 유지(no shell)",
-        /execFile\(opener, \[match\.path\]/.test(bridge) && !/shell:\s*true/.test(bridge),
+        /\{ args, windowsVerbatimArguments \} = openTarget\(match\.path, process\.platform\);\s*execFile\(opener, args, \{ windowsVerbatimArguments \},/.test(bridge) && !/shell:\s*true/.test(bridge),
         "no shell 확인",
       ),
     );

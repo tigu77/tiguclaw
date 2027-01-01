@@ -422,7 +422,7 @@ cancel-message: OK, no build.
 - `confirm: true` covers every `run` choice in the file. `prompt` choices are sent without asking, and `command` choices follow that command's own settings. Using it with no `run` choice is a wrong definition.
 - Arguments typed after the command are passed on to the chosen command; in `run` and `prompt` they arrive as `$ARGUMENTS`.
 - If a command file changes after the card appears, the old buttons run nothing and you're asked again.
-- **If the definition is wrong** (an unreadable `confirm`, broken `options`, confirmation wording without `confirm`, and so on) the command is left out of menus, and calling it just tells you why. A different command with the same name never runs in its place.
+- **If the definition is wrong** (an unreadable `confirm`, broken `options`, confirmation wording without `confirm`, and so on) the command is left out of menus, and calling it just tells you why. A different command with the same name doesn't run in its place. The one exception: if you call it as `/name` and a project linked to the conversation has a valid command with the same name, that one is used, or you're asked to choose.
 
 ### Handlers
 

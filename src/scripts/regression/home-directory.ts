@@ -35,7 +35,7 @@ export const check: RegressionCheck = {
     await openHomeDirectory("win32", {}, fake("late-error"));
     await openHomeDirectory("linux", { DISPLAY: ":synthetic" }, fake());
     await openHomeDirectory("linux", { WAYLAND_DISPLAY: "synthetic" }, fake());
-    out.push(assert("OS별 고정 홈과 인자·실행 시한·셸 미사용", calls[0]?.cmd === "open" && JSON.stringify(calls[0]?.args) === JSON.stringify(["-a", "Finder", home]) && calls[1]?.cmd === "explorer" && calls[3]?.cmd === "xdg-open" && calls.every((c) => c.args.at(-1) === home && c.opts.timeout === 5000 && !c.opts.shell), calls));
+    out.push(assert("OS별 고정 홈과 인자·실행 시한·셸 미사용", calls[0]?.cmd === "open" && JSON.stringify(calls[0]?.args) === JSON.stringify(["-a", "Finder", home]) && calls[1]?.cmd === "explorer" && calls[3]?.cmd === "xdg-open" && calls.every((c) => c.args.at(-1) === (c.cmd === "explorer" ? `"${home}"` : home) && c.opts.windowsVerbatimArguments === (c.cmd === "explorer") && c.opts.timeout === 5000 && !c.opts.shell), calls));
     const before = calls.length;
     const headless = await rejected(() => openHomeDirectory("linux", {}, fake()));
     out.push(assert("headless는 실행 전 실패", headless && calls.length === before, { headless, count: calls.length }));
@@ -64,7 +64,15 @@ export const check: RegressionCheck = {
     const select = (dir: string) => ["selected", ["open", ["-R", dir], false]];
     out.push(assert("★★폴더 열기 — macOS 는 «한 덩어리가 아니다» 라는 답일 때만 Finder 로 안을 열고, 앱 번들·빈 답·시간 초과·명령 없음은 선택만 · Windows 는 쉼표가 든 이름도 인자 하나 · 명령 실패는 실패",
       JSON.stringify(got) === JSON.stringify([["opened", finder("/a/b, c")], select("/a/b.app"), select("/a/b"), select("/a/b"), select("/a/b"),
-        ["opened", ["explorer", ['"C:\\a, b"'], true]], ["opened", ["explorer", ["C:\\"], true]], ["opened", ["xdg-open", ["/a/b.app"], false]], ["실패", finder("/a/b")]]), got));
+        ["opened", ["explorer", ['"C:\\a, b"'], true]], ["opened", ["explorer", ["C:\\"], false]], ["opened", ["xdg-open", ["/a/b.app"], false]], ["실패", finder("/a/b")]]), got));
+    // Node 는 공백이 없으면 따옴표를 안 붙인다 — 쉼표만 든 경로는 우리가 감싸야 explorer 가 하나로 읽는다. 파일 «열기» 와 폴더 열기가 같은 규칙이다.
+    const { launchFile, openTarget } = await import("../../core/open-home-directory.js");
+    const from = calls.length;
+    for (const how of ["open", "folder", "reveal"] as const) await launchFile("C:\\a,1.md", how, "win32", {}, fake());
+    const forms = [...calls.slice(from).map((c) => [c.args, c.opts.windowsVerbatimArguments]), ...(["win32", "darwin", "linux"] as const).map((p) => openTarget("/a,1", p)), openTarget("\\\\s\\a b\\", "win32")];
+    out.push(assert("★★Windows 는 공백 없이 쉼표만 든 경로도 따옴표로 감싼 하나로 넘긴다(파일·폴더·선택) · 다른 OS 와 `\\` 로 끝나는 뿌리는 원래 글자 그대로",
+      JSON.stringify(forms) === JSON.stringify([[['"C:\\a,1.md"'], true], [['"C:\\a,1.md"'], true], [['/select,"C:\\a,1.md"'], true],
+        { args: ['"/a,1"'], windowsVerbatimArguments: true }, { args: ["/a,1"], windowsVerbatimArguments: false }, { args: ["/a,1"], windowsVerbatimArguments: false }, { args: ["\\\\s\\a b\\"], windowsVerbatimArguments: false }]), forms));
     const REAL = "★★진짜 macOS 에 물어도 보통 폴더(`v1.2`·`next.js`·한글·쉼표)는 열고, 앱 번들·설정 패널·번들 표시만 붙은 폴더는 선택만 한다(여는 명령은 가짜)";
     if (process.platform !== "darwin") out.push(skip(REAL, "macOS 의 판정이다"));
     else {
@@ -101,7 +109,7 @@ export const check: RegressionCheck = {
     let data: any = {};
     try { data = JSON.parse(r.stdout.trim().split("\n").at(-1) ?? "{}"); } catch { /* assertion includes exit/error */ }
     out.push(assert("API 합성 표시 환경은 호스트 데스크톱과 독립", data.syntheticDisplay === ":synthetic-home-test", data.syntheticDisplay));
-    out.push(assert("실제 API 고정 홈·인증·read/write와 실패 전달", r.status === 0 && [401, 403].includes(data.noAuth?.status) && data.get?.body.path === data.home && data.denied?.status === 403 && data.deniedCalls === 0 && data.opened?.status === 200 && data.failed?.status === 500 && data.calls?.every((c: any) => c.args.at(-1) === data.home), { exit: r.status, data, err: r.stderr.slice(-500) }));
+    out.push(assert("실제 API 고정 홈·인증·read/write와 실패 전달", r.status === 0 && [401, 403].includes(data.noAuth?.status) && data.get?.body.path === data.home && data.denied?.status === 403 && data.deniedCalls === 0 && data.opened?.status === 200 && data.failed?.status === 500 && data.calls?.every((c: any) => c.args.at(-1) === (process.platform === "win32" ? `"${data.home}"` : data.home)), { exit: r.status, data, err: r.stderr.slice(-500) }));
     out.push(assert("실제 대시보드 프록시·Host/CSRF 차단은 opener에 도달하지 않음", data.proxyGet?.status === 200 && data.proxyGet?.body.path === data.home && data.csrf?.status === 403 && data.host?.status === 403 && data.csrfCalls === 0 && data.proxyOpen?.status === 200, data));
 
     // Actual settings script and mini DOM. No clipboard/desktop side effects.

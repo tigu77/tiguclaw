@@ -33,7 +33,11 @@ const record = async (path: string, sys: string, users: string[]): Promise<void>
 const { runClaude, withFakeClaudeQuery } = await import("../../core/llm-runtime/adapters/claude-agent-sdk.js");
 const readPrompt = async (p: unknown): Promise<string> => {
   if (typeof p === "string") return p;
-  for await (const m of p as AsyncIterable<{ message?: { content?: unknown } }>) return JSON.stringify(m.message?.content ?? "").replaceAll("\\n", "\n").replaceAll('\\"', '"');
+  // 글은 받은 그대로 읽는다 — JSON 으로 바꿔 되돌리면 Windows 경로의 `\\` 가 두 배로 남는다. 글이 아닌 블록만 JSON 으로 남긴다.
+  for await (const m of p as AsyncIterable<{ message?: { content?: unknown } }>) {
+    const c = m.message?.content ?? "";
+    return typeof c === "string" ? c : (c as { text?: unknown }[]).map((b) => (typeof b.text === "string" ? b.text : JSON.stringify(b))).join("\n");
+  }
   return "";
 };
 const fakeQuery = ((a: { prompt: unknown; options: { systemPrompt?: unknown } }) => (async function* () {

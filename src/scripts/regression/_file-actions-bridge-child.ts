@@ -377,9 +377,9 @@ const windowsCases = async (): Promise<Record<string, unknown>> => {
   rmSync(ws);
   mkdirSync(ws);
   const runs = ["run.bat", "SETUP.EXE", "a.lnk", "a.vbs", "a.js", "a.py", "a.sh", "a.ps1", "a.msp", "a.CHM", "a.application", "a.settingcontent-ms", "a.iso", "보고서.pdf.exe", "a.bat.", "a.bat. .", ".bat", ".lnk.", "a.vsto", "a.wsb", "a.txt:b.bat", "a.bat::$DATA"];
-  const opens = ["note.md", "main.ts", "표 (1).xlsx", "이름.bat.txt", "bat", "v1.2 메모.", ".gitignore"];
+  const opens = ["note.md", "main.ts", "표 (1).xlsx", "이름.bat.txt", "bat", "v1.2 메모.", ".gitignore", "a,1.md"];
   const dirs = [proj, ws].map((d) => path.join(d, "win"));
-  for (const d of dirs) { mkdirSync(d); mkdirSync(path.join(d, "example.com")); for (const n of [...runs, ...opens]) put(path.join(d, n), "x"); }
+  for (const d of dirs) { mkdirSync(d); mkdirSync(path.join(d, "example.com")); mkdirSync(path.join(d, "proj,1")); for (const n of [...runs, ...opens]) put(path.join(d, n), "x"); }
   const viaLink = dirs.map((d) => path.join(d, "메모.txt")).filter((l, i) => links.linkFile(path.join(dirs[i]!, "run.bat"), l) === true);
   // 짧은 이름(8.3) — 디스크가 아는 이름은 .native 만 준다.
   const short = dirs.map((d) => put(path.join(d, "SETUP~1.SET"), "x"));
@@ -406,13 +406,14 @@ const windowsCases = async (): Promise<Record<string, unknown>> => {
       if (a.status !== 403 || a.error !== why || b.status !== 403) opened.push(`${path.relative(home, p)}:${a.status}/${b.status}`);
     }
     for (const p of short) { const a = await openPath(p); if (a.status !== 403 || a.error !== why) opened.push(`${path.relative(home, p)}:${a.status}`); }
-    const allowed = [...dirs.flatMap((d) => [...opens, "example.com"].map((n) => path.join(d, n))), put(path.join(dirs[0]!, ".env.local"), "x")];
+    const allowed = [...dirs.flatMap((d) => [...opens, "example.com", "proj,1"].map((n) => path.join(d, n))), put(path.join(dirs[0]!, ".env.local"), "x")];
     const refusedOk: string[] = [];
     for (const p of allowed) { const a = await openPath(p); if (a.status !== 200) refusedOk.push(`${path.relative(home, p)}:${a.status}`); }
     const allowedRan = await settle(allowed.length);
     rmSync(launchLog, { force: true });
     const folder = { ...(await launch({ path: path.join(dirs[0]!, "example.com") })), ran: await settle(1) }; // Windows 는 시작하면 바로 답한다
-    return { folder, folderWant: `"${realpathSync(path.join(dirs[0]!, "example.com"))}"`, kept, keptRan, keptWant: real(here), links: viaLink.length, opened, refusedOk, ran: allowedRan, want: real(allowed) };
+    const file = { ...(await launch({ path: path.join(dirs[0]!, "a,1.md") })), ran: await settle(1) };
+    return { file, folder, folderWant: `"${realpathSync(path.join(dirs[0]!, "example.com"))}"`, kept, keptRan, keptWant: real(here), links: viaLink.length, opened, refusedOk, ran: allowedRan, want: real(allowed).map((p) => `"${p}"`).sort(), fileWant: `"${realpathSync(path.join(dirs[0]!, "a,1.md"))}"` };
   } finally {
     nodeFs.default.realpathSync.native = native;
     Object.defineProperty(process, "platform", was);

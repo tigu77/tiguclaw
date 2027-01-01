@@ -1,13 +1,14 @@
 /**
  * `tool-input-expand` 의 자식 — 세 어댑터가 **시작 이벤트에 가린 입력**을 싣고, 도구에는 원래 인자를 넘기나(2026-12-30).
- *  모델 경계만 가짜다(`_read-file-ref-adapters-child.ts` 관용구). codex·openai 는 file-ops 의 Bash 가 실제로 돌아,
- *  출력의 «11» 로 «가린 글이 아니라 원문이 실행됐다» 를 본다. claude 는 SDK 네이티브라 실행되지 않는다.
+ *  모델 경계만 가짜다(`_read-file-ref-adapters-child.ts` 관용구). codex·openai 는 file-ops 의 Bash 가 이 OS 의 셸로 실제로 돌아,
+ *  셸이 받은 값의 길이와 해시로 «가린 글이 아니라 원문이 실행됐다» 를 본다(값 자체를 찍으면 출력이 가려진다). claude 는 SDK 네이티브라 실행되지 않는다.
  */
 process.env.OPENAI_API_KEY = "sk-regression-not-a-key";
 const SECRET = "rawvalue123";
 process.env.REGR_TOOL_INPUT_TOKEN = SECRET; // 저장·전송이 가리는 값 — 이 데몬의 비밀 env
 process.env.ANTHROPIC_API_KEY = "sk-ant-regression-not-a-key"; // 인증 판정 통과용(가짜 SDK 라 쓰이지 않는다)
 
+import { createHash } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import path from "node:path";
 import { assertIsolated, fakeNetwork, loadPluginModule } from "./_framework.js";
@@ -24,8 +25,12 @@ startEventPersistence(getEventBus());
 const T0 = Date.now();
 
 const TK = "dashboard:regr-tool-input";
-// 값은 접힌 요약(160자) 밖에 있다.
-const commandWith = (v: string): string => `${": x  \n".repeat(40)}DB_PASSWORD=${v} sh -c 'printf %s "\${#DB_PASSWORD}"'\n`;
+/** 값의 지문 — 셸 안의 한 줄(`PRINT`)과 같은 계산. */
+const markOf = (v: string): string => `len=${v.length} sha=${createHash("sha256").update(v).digest("hex").slice(0, 16)}`;
+const PRINT = `"${process.execPath}" -e "const v=process.env.DB_PASSWORD;process.stdout.write('len='+v.length+' sha='+require('crypto').createHash('sha256').update(v).digest('hex').slice(0,16))"`;
+// 값은 접힌 요약(160자) 밖에 있다. Windows 의 도구 셸은 cmd 라 첫 줄만 실행한다 — 채움과 값을 한 줄에 둔다.
+const commandWith = (v: string): string =>
+  process.platform === "win32" ? `${"cd .  & ".repeat(40)}set "DB_PASSWORD=${v}"& ${PRINT}\n` : `${": x  \n".repeat(40)}DB_PASSWORD=${v} ${PRINT}\n`;
 const ARGS = { command: commandWith(SECRET), timeout: 30 };
 const PLAN = `${"a ".repeat(8188)}${SECRET} 끝`; // 계획 상한(16,384자)에 비밀값이 걸친다 — claude 만 계획을 싣는다.
 const events: Array<Record<string, unknown>> = [];
@@ -110,5 +115,5 @@ const live = (JSON.parse(redactSecrets(JSON.stringify(start ?? {}))) as { input?
 const { historyActivities } = await loadPluginModule<{ historyActivities: (e: { ts: number }[], tk?: string, ub?: boolean, withInput?: boolean) => Array<{ input?: unknown }> }>("../../../plugins/http-bridge/history-activities.js");
 const history = historyActivities([{ ts: T0 }], TK, false, true)[0]?.input;
 const plan = events.find((p) => typeof p.plan === "string")?.plan as string | undefined;
-console.log(JSON.stringify([{ plan: plan?.length, want: commandWith("[REDACTED:REGR_TOOL_INPUT_TOKEN]"), live, history, output: (end?.output as { text?: string } | undefined)?.text, leaked: JSON.stringify(events).includes(SECRET.slice(0, 6)), ...(err !== undefined ? { err } : {}) }]));
+console.log(JSON.stringify([{ plan: plan?.length, mark: markOf(SECRET), want: commandWith("[REDACTED:REGR_TOOL_INPUT_TOKEN]"), live, history, output: (end?.output as { text?: string } | undefined)?.text, leaked: JSON.stringify(events).includes(SECRET.slice(0, 6)), ...(err !== undefined ? { err } : {}) }]));
 process.exit(0);

@@ -31,7 +31,7 @@ export const check: RegressionCheck = {
         mkdirSync(path.join(root, "src/core"), { recursive: true });
         mkdirSync(path.join(root, "src/store"), { recursive: true });
         writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
-        writeFileSync(path.join(root, "src/store/sessions.ts"), "export const initStore = () => {};\n");
+        writeFileSync(path.join(root, "src/store/sessions.ts"), 'export const initStore = () => console.log("STORE_OPENED");\n');
         writeFileSync(path.join(dir, "run.ts"), runner);
         writeFileSync(path.join(dir, "_runtime-preflight.ts"), readFileSync(new URL("./_runtime-preflight.ts", import.meta.url), "utf8"));
         const broken = ["missing", "missing-partial", "all-missing"].includes(scenario);
@@ -57,9 +57,21 @@ export const check: RegressionCheck = {
         else if (scenario !== "all-missing") writeFileSync(path.join(dir, "valid.ts"),
           `export const check = { name: "fixture", guards: "fixture", run: async () => { console.log("FIXTURE_EXECUTED"); return [{ name: "fixture", ok: ${scenario !== "assertion-failed"}, got: "fixture" }]; } };`);
         const args = scenario === "filter-miss" ? ["absent"] : scenario.includes("partial") ? ["fixture"] : [];
-        const result = spawnSync(process.execPath,
+        const run = (args: string[]) => spawnSync(process.execPath,
           ["--import", pathToFileURL(path.join(repo, "node_modules/tsx/dist/loader.mjs")).href, path.join(dir, "run.ts"), ...args],
           { cwd: root, env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root, TMPDIR: root, TEMP: root, TMP: root }, encoding: "utf8", timeout: 20_000 });
+        // 실제 스위트에서 잘못된 옵션을 시험하면 회귀가 재발했을 때 전체 검사가 다시 시작된다.
+        if (scenario === "valid") {
+          for (const flags of [["--help"], ["-h"], ["--typo"], ["fixture", "--typo"], [""], ["  "]]) {
+            const r = run(flags);
+            const help = flags[0] === "--help" || flags[0] === "-h";
+            const log = r.stdout + r.stderr;
+            assertions.push(assert(`${JSON.stringify(flags)}: 저장소 초기화·검사 실행 없이 사용법 또는 오류 반환`,
+              !r.error && r.status === (help ? 0 : 1) && (help ? r.stdout : r.stderr).includes("npm run test:regression") &&
+              !/STORE_OPENED|FIXTURE_EXECUTED/.test(log), { code: r.status, log }));
+          }
+        }
+        const result = run(args);
         const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
         const success = scenario === "valid" || scenario === "partial";
         assertions.push(assert(`${scenario}: 실제 종료 코드`, !result.error && result.status === (success ? 0 : 1), { code: result.status, error: result.error?.message, output }));

@@ -29,7 +29,7 @@ type Out = {
   launched: { skipped: string } | (Record<string, Launch> & { runs: unknown[]; deck: string; hostPpt: string });
   workspace: { skipped: string } | { absent: Launch; doc: string; open: Launch; reveal: Launch; runs: unknown; outside: unknown[]; outsideWhy: unknown; arrowRefused: unknown; arrow: unknown; arrowRan: unknown; arrowWant: unknown; linked: unknown };
   folders: { skipped: string } | (Record<"open" | "reveal" | "slash" | "link" | "dotted" | "app" | "appReveal" | "broken" | "odd" | "fail" | "readToken", Launch> & { at: Record<string, string>; secret: unknown[]; target: Got; view: unknown; check: unknown; tab: unknown; secretTarget: Record<string, unknown>; relTarget: Record<string, unknown>; notice: string });
-  windows: { skipped: string } | { folder: Launch; folderWant: string; kept: number[]; keptRan: string[]; keptWant: string[]; links: number; opened: string[]; refusedOk: string[]; ran: string[]; want: string[] };
+  windows: { skipped: string } | { file: Launch; fileWant: string; folder: Launch; folderWant: string; kept: number[]; keptRan: string[]; keptWant: string[]; links: number; opened: string[]; refusedOk: string[]; ran: string[]; want: string[] };
   download: Record<string, Record<string, unknown>> & { check: Got; aborted: Slow; shrunk: Slow; grown: { expected: number; got: number; ended: string }; checkOpen: number | null; noToken: number };
   refused: Record<string, Both>; envLink: Both | { skipped: string }; secretNameLink: Both | { skipped: string }; alias: Record<string, unknown>; aliasReal: string; pptx: Got; pptxReal: string; hostPpt: Got; hostPptReal: string; pptxView: number; md: Got;
   bigTarget: number; bigView: number; noToken: { target: number; view: number };
@@ -199,14 +199,14 @@ export const check: RegressionCheck = {
     // ── Windows 의 «열기»(2026-12-25) — 가짜 explorer. 진짜 Windows 의 이름 해석(끝 점·8.3·스트림)은 여기서 못 본다. ──
     const v = g.windows;
     const WIN_RUN = "★★Windows 에서는 프로젝트 안에서도 실행·설치·스크립트·바로 가기를 열지 않는다(↗·«열기» 둘 다) — 대소문자·이중 확장자·이름이 확장자뿐인 것·끝 점/공백·`:`·링크·짧은 이름 · 이유를 말한다";
-    const WIN_OPEN = "★★Windows 에서 글·문서·이름만 비슷한 파일·`example.com` 폴더는 종전대로 열리고, 거절한 것은 하나도 실행되지 않았다";
-    const WIN_DIR = "Windows 에서 폴더 링크는 따옴표로 감싼 그 폴더 하나를 연다";
+    const WIN_OPEN = "★★Windows 에서 글·문서·이름만 비슷한 파일·`example.com` 폴더는 종전대로 열리고(공백 없이 쉼표만 든 이름도 따옴표로 감싼 하나), 거절한 것은 하나도 실행되지 않았다";
+    const WIN_DIR = "Windows 에서 폴더 링크와 파일 «열기»(쉼표가 든 이름)는 따옴표로 감싼 그 하나를 연다";
     const KEPT = "★macOS·Linux 에서는 프로젝트 안의 `.bat`·`.js`·`.py` 가 종전대로 열린다";
     if ("skipped" in v) for (const n of [WIN_RUN, WIN_OPEN, WIN_DIR, KEPT]) out.push(skip(n, v.skipped));
     else {
       out.push(assert(WIN_RUN, v.opened.length === 0 && v.links === 2, JSON.stringify([v.links, v.opened])));
-      out.push(assert(WIN_OPEN, v.refusedOk.length === 0 && v.want.length === 17 && JSON.stringify(v.ran) === JSON.stringify(v.want), JSON.stringify([v.refusedOk, v.ran, v.want])));
-      out.push(assert(WIN_DIR, v.folder.status === 200 && v.folder.folder === "opened" && JSON.stringify(v.folder.ran) === JSON.stringify([v.folderWant]), JSON.stringify([v.folder, v.folderWant])));
+      out.push(assert(WIN_OPEN, v.refusedOk.length === 0 && v.want.length === 21 && JSON.stringify(v.ran) === JSON.stringify(v.want), JSON.stringify([v.refusedOk, v.ran, v.want])));
+      out.push(assert(WIN_DIR, v.folder.status === 200 && v.folder.folder === "opened" && JSON.stringify(v.folder.ran) === JSON.stringify([v.folderWant]) && v.file.status === 200 && JSON.stringify(v.file.ran) === JSON.stringify([v.fileWant]), JSON.stringify([v.folder, v.folderWant, v.file, v.fileWant])));
       out.push(assert(KEPT, v.kept.join() === "200,200,200" && JSON.stringify(v.keptRan) === JSON.stringify(v.keptWant), JSON.stringify([v.kept, v.keptRan])));
     }
 

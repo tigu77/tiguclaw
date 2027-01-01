@@ -7,7 +7,7 @@
  */
 import * as nodeFs from "node:fs";
 import { systemOpener } from "../../src/core/onboard-ready.js";
-import { NoDisplayError, defaultBrowserApp, launchFile, openFolder, openHomeDirectory, openInBrowser } from "../../src/core/open-home-directory.js";
+import { NoDisplayError, defaultBrowserApp, launchFile, openFolder, openHomeDirectory, openInBrowser, openTarget } from "../../src/core/open-home-directory.js";
 
 import crypto from "node:crypto";
 import { resolveTranscriptionProvider } from "../../src/core/llm-runtime/transcription/index.js";
@@ -853,7 +853,8 @@ export const handleOpenPath = async (ctx: RouteCtx): Promise<void> => {
   // OS 기본 앱으로 연다(판정은 코어 한 곳 — 온보딩의 브라우저 열기와 같다). 폴더 열기는 fire-and-forget(즉시 200).
   // Windows explorer 는 성공해도 exit 1 을 내는 알려진 quirk → win32 는 에러를 무시한다.
   const opener = systemOpener(process.platform);
-  execFile(opener, [match.path], (err) => {
+  const { args, windowsVerbatimArguments } = openTarget(match.path, process.platform);
+  execFile(opener, args, { windowsVerbatimArguments }, (err) => {
     if (err !== null && process.platform !== "win32") {
       console.warn(
         `http-bridge: open-path 실패(${opener} ${match.path}) — ${err.message}`,

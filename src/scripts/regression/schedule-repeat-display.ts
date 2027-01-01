@@ -58,6 +58,8 @@ const FALLBACK = [
   "not a cron", "",
 ];
 const LOCALES = ["ko", "en"] as const;
+/** UTC 오프셋 표기 — ICU 판에 따라 `GMT` 또는 `GMT+0` 이다. 다른 오프셋(`GMT+9`·`GMT -5`·`GMT+5:30`)은 아니다. */
+const UTC_OFFSET = /GMT(?:\+0)?(?!\s*[+\-−:\d])/;
 
 export const check: RegressionCheck = {
   name: "schedule-repeat-display",
@@ -183,11 +185,11 @@ export const check: RegressionCheck = {
       need("DST중복", "text", t("bg.schedules.waiting", { when: at(dstNext, "America/New_York") }));
       need("DST중복", "text", t("bg.schedules.until", { when: at(dstEnd, "America/New_York") }));
       { const d = g("DST중복").text; const a = d.indexOf("GMT-4"); const b = d.indexOf("GMT-5"); if (a < 0 || b < 0 || a > b) miss.push(`${loc}:DST중복 오프셋(−4 다음 −5) 없음: ${d}`); }
-      // 잘못된 시간대: 다음 실행 미정 · 끝 시각은 실제 쓴 기준(UTC, GMT+0 표기)·선택 언어 · 저장된 시간대 원문은 보존.
+      // 잘못된 시간대: 다음 실행 미정 · 끝 시각은 실제 쓴 기준(UTC 오프셋 표기)·선택 언어 · 저장된 시간대 원문은 보존.
       const unknownWait = t("bg.schedules.waiting", { when: cat["bg.schedules.unknown"]! });
       need("잘못된tz", "text", `${unknownWait} · ${plain("30 9 * * *")} · ${t("bg.schedules.tz", { tz: "Bad/Zone" })}`);
       need("잘못된tz", "text", t("bg.schedules.until", { when: at(endsAt, "UTC") }));
-      need("잘못된tz", "text", "GMT+0");
+      if (!UTC_OFFSET.test(g("잘못된tz").text)) miss.push(`${loc}:잘못된tz:UTC 오프셋 없음: ${g("잘못된tz").text}`);
       // 활성 cron 인데 다음 실행이 없으면 «미정» — 주기·시간대는 그대로.
       need("미정", "text", `${unknownWait} · ${plain("30 9 * * *")} · ${t("bg.schedules.tz", { tz: "Asia/Seoul" })}`);
       if (g("부팅").text !== cat["bg.schedules.reboot"]) miss.push(`${loc}:부팅=${g("부팅").text}`);
@@ -358,7 +360,7 @@ export const check: RegressionCheck = {
           [invNy.label, cronLine(`${plain("30 9 * * *")} · ${t("bg.schedules.tz", { tz: "America/New_York" })} · ${t("bg.schedules.until", { when: at(rowOf(invNy.id).metadata.ends_at, "America/New_York") })}`, at(rowOf(invNy.id).metadata.next_run, "America/New_York"), on)],
           [invEnded.label, cronLine(`${plain("0 8 * * *")} · ${t("bg.schedules.tz", { tz: "Asia/Seoul" })} · ${t("bg.schedules.until", { when: at(rowOf(invEnded.id).metadata.ends_at, "Asia/Seoul") })}`, "-", ended)],
           [invOff.label, cronLine(`${plain("5 18 * * 6")} · ${t("bg.schedules.tz", { tz: "Asia/Seoul" })}`, "-", off)],
-          // 잘못된 시간대 — 서버 다음 실행 미정(`-`), 끝 시각은 실제 쓴 기준 UTC(GMT+0)·선택 언어, 저장된 시간대 원문은 «… 기준» 에 보존.
+          // 잘못된 시간대 — 서버 다음 실행 미정(`-`), 끝 시각은 실제 쓴 기준 UTC·선택 언어, 저장된 시간대 원문은 «… 기준» 에 보존.
           [invBad.label, cronLine(`${plain("30 9 * * *")} · ${t("bg.schedules.tz", { tz: "Bad/Zone" })} · ${t("bg.schedules.until", { when: at(rowOf(invBad.id).metadata.ends_at, "UTC") })}`, "-", on)],
         ];
         const m = invByLoc[loc]!;
@@ -369,7 +371,7 @@ export const check: RegressionCheck = {
           if (g.summary !== s) miss.push(`${loc}:${label}: «${g.summary}» ≠ «${s}»`);
           if (g.detail !== g.summary) miss.push(`${loc}:${label}: 상세 머리 «${g.detail}» ≠ 목록`);
         }
-        if (!(m.get(invBad.label)?.summary ?? "").includes("GMT+0")) miss.push(`${loc}:잘못된tz GMT+0 없음`);
+        if (!UTC_OFFSET.test(m.get(invBad.label)?.summary ?? "")) miss.push(`${loc}:잘못된tz UTC 오프셋 없음`);
         if ((m.get(daily.label)?.summary ?? "").includes("30 9 * * *")) miss.push(`${loc}:쉬운 말 행에 원문이 남음`);
         // 원문 검색 — 쉬운 말 행도 Cron 원문으로 찾힌다. 상세 kv 는 원문(cron_expr)·시간대를 그대로, 객체(`repeat`)는 찍지 않는다.
         for (const [id, expr] of [[daily.id, "30 9 * * *"], [odd.id, "0 9 * * 1,3,5"], [invNy.id, "30 9 * * *"]] as const) {

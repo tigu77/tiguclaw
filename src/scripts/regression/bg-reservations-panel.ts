@@ -51,7 +51,7 @@ export const check: RegressionCheck = {
     const timerRow = timers()[0];
     const timerLabel = label(timerRow);
     // 날짜/주기·내용·세션·⋮ 는 같은 copy 열 안에 있다. DOM 순서(날짜→내용→세션→⋮)가 Tab 순서(내용→세션→⋮)를 정하고,
-    // 세션·⋮ 의 «첫 줄 오른쪽» 위치는 아래 CSS grid 배치가 정한다(2026-11-12 정태님 «정확히 두 줄 · 우상단 끝 ⋮ · 그 왼쪽 세션»).
+    // 세션·⋮ 의 «첫 줄 오른쪽» 위치는 아래 CSS grid 배치가 정한다(2026-11-12 사용자 «정확히 두 줄 · 우상단 끝 ⋮ · 그 왼쪽 세션»).
     for (const row of [timerRow, rows('[data-schedule-id="21"]')[0]]) {
       const info = row.querySelector(".bg-timer-info")!;
       const when = row.querySelector(".bg-timer-when, .bg-schedule-when")!;

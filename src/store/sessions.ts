@@ -686,7 +686,7 @@ export const initStore = (): void => {
 
   // ─── watches.keep_runs + watch_runs (2026-10-19) — 감시 이력 정책 ───────────────
   //  스케줄 `keep_runs`·`schedule_runs` 와 같은 뜻·같은 판정(`applyRunHistory`·`trigger-runs.ts`). NULL = 계속(기본 — 기존 감시 동작 불변).
-  //  회사 PC 10-19: 감시 스레드가 자기 옛 답(«5발 유지»)을 이력으로 이어받아 사용자 정정 뒤에도 같은 답을 냈다(추정 기제).
+  //  외부 설치본 10-19: 감시 스레드가 자기 옛 답을 이력으로 이어받아 사용자 정정 뒤에도 같은 답을 냈다(추정 기제).
   {
     const watchCols = handle.prepare(`PRAGMA table_info(watches)`).all() as Array<{ name: string }>;
     if (!watchCols.some((c) => c.name === "keep_runs")) handle.exec(`ALTER TABLE watches ADD COLUMN keep_runs INTEGER`);
@@ -1811,7 +1811,7 @@ export const isConversationLive = (threadKey: string): boolean => {
     .get(threadKey) as { n: number; live: number | null };
   if (rows.n > 0) return (rows.live ?? 0) > 0;
   // ★행이 **아직 없는** 대화도 산다 — 행은 모델 호출이 끝난 뒤에 생긴다(`saveSession`). 그래서 새 탭의 첫 턴 안에서 울린 감시·타이머가
-  //  «만든 대화가 없다» 로 실패했다(2026-10-22 회사돌쇠 검증 — 같은 턴에서 만든 파일에 감시가 울림). 첫 턴이 실패·중단되면 행이 끝내 안 생긴다.
+  //  «만든 대화가 없다» 로 실패했다(2026-10-22 외부 설치본 검증 — 같은 턴에서 만든 파일에 감시가 울림). 첫 턴이 실패·중단되면 행이 끝내 안 생긴다.
   //  ★그래서 행이 없는 탭의 보관은 `setThreadArchived` 가 자리 행으로 남긴다 — 안 그러면 지운 탭이 여기서 «산다» 가 된다.
   //  존재의 증거는 대화 기록이다 — 사용자 메시지는 받는 순간 남고, 기록은 지우지 않는다(보존).
   const log = handle.prepare(`SELECT 1 FROM chat_log WHERE thread_key = ? LIMIT 1`).get(threadKey);
@@ -2119,7 +2119,7 @@ export const getSessionChannelMeta = (
  * (→ deliverOutbound 가 채널 기본 좌표 = 소유자 chat).
  * ★종전엔 세 곳(매니저 통지·자가 업데이트 통지·메시지 통지)이 각자 `?? threadKey` 로 **세션 id 를
  *  chatId 로** 썼다. 세션 id 가 `dashboard:*` 가 된 뒤(v0.7 채널/세션 분리)로 그 값은 언제나 틀린
- *  주소였고, 전송이 실패해 통지가 조용히 사라졌다(회사돌쇠 09-26: 서브에이전트 결과 보고).
+ *  주소였고, 전송이 실패해 통지가 조용히 사라졌다(외부 설치본 09-26: 서브에이전트 결과 보고).
  */
 export const telegramTargetFor = (threadKey: string): string | null => {
   const parsed = extractTelegramChatId(threadKey);

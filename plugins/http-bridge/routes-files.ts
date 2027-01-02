@@ -272,7 +272,7 @@ export const handleTranscribe = async (ctx: RouteCtx): Promise<void> => {
 };
 
 /**
- * 홈의 `workspace/` — 비서가 만든 문서도 기본 앱으로 연다(2026-12-24 정태님 «어 넓히는게 맞지 그건», 설계 §14.2). 홈의 다른 폴더는 아니다.
+ * 홈의 `workspace/` — 비서가 만든 문서도 기본 앱으로 연다(2026-12-24 사용자 «어 넓히는게 맞지 그건», 설계 §14.2). 홈의 다른 폴더는 아니다.
  *  ★`workspace` 자신은 **풀지 않는다** — 링크로 바뀌어 있으면 그 너머가 통째로 열리므로, 실제 경로가 이 자리 밑인 것만 맞게 둔다.
  */
 const workspaceRoot = (): string => {
@@ -363,9 +363,9 @@ const resolveTarget = (query: URLSearchParams): FileTargetError | FileTarget => 
   if (pathIn !== "" && rel !== "") return { status: 400, error: "path and rel are mutually exclusive" };
   if (rel === "" && !nodePath.isAbsolute(pathIn)) return { status: 400, error: translate("srv.fileView.needAbsolute") };
   if (isSecretPath(rel !== "" ? rel : pathIn)) return { status: 403, error: translate("srv.fileView.secret") };
-  // ★`path` 의 범위는 **어떤 경로든**(2026-10-21 정태님 «유저가 풀권한이라 큰 문제가 아니다» — 대시보드에 닿는 사람은 이미 비서에게 아무 파일이나
+  // ★`path` 의 범위는 **어떤 경로든**(2026-10-21 사용자 «유저가 풀권한이라 큰 문제가 아니다» — 대시보드에 닿는 사람은 이미 비서에게 아무 파일이나
   //  읽게 할 수 있다). 자리 제한(등록 프로젝트·작업 폴더)은 OS 앱으로 여는 길(`resolveInOpenRoots`)에만 남긴다. 비밀 파일 거절은 유지 — 토큰이 화면에 뜨지 않게.
-  //  ★전제: 대시보드에 닿는 사람 = 비서를 마음대로 쓰는 주인. **사용자별 권한이 생기면 이 범위를 그 권한에 묶는다**(정태님 같은 날).
+  //  ★전제: 대시보드에 닿는 사람 = 비서를 마음대로 쓰는 주인. **사용자별 권한이 생기면 이 범위를 그 권한에 묶는다**(사용자 같은 날).
   let found: FileTarget;
   try {
     // ★`.native` — 디스크가 아는 **진짜 이름**을 돌려준다. JS 판은 입력한 대소문자를 그대로 둬(`.ENV` → `.ENV`) 판정이 별칭을 봤다.
@@ -466,7 +466,7 @@ const openFileTarget = async (
  *  `?rel=<첨부 주소>` 면 대화에 주고받은 첨부 사본을 읽는다(2026-12-22).
  *  `?offset=<바이트>` 면 그 자리부터 한 부분만 준다(2026-12-29) — `{ content, size, version, next }`, 뒤가 없으면 `next` 가 없다. **없으면 언제나 전체**이고
  *  2MB 를 넘으면 거절한다 — 나눠 읽을 줄 모르는 호출자가 앞부분을 전체로 오해하지 않게.
- *  판정 = 대상 규칙(`resolveFileTarget`) + 2MB(한 번에 읽는 양) · NUL 이면 바이너리. 범위는 어떤 경로든(10-21 정태님 — 처음엔 「↗ 열기」와 같은 «등록 프로젝트 하위» 였다).
+ *  판정 = 대상 규칙(`resolveFileTarget`) + 2MB(한 번에 읽는 양) · NUL 이면 바이너리. 범위는 어떤 경로든(10-21 사용자 — 처음엔 「↗ 열기」와 같은 «등록 프로젝트 하위» 였다).
  *  ★판정은 **열기 전과 연 뒤 두 번**(`openFileTarget`). 아무것도 저장하지 않는다.
  */
 export const handleFileView = async (ctx: RouteCtx): Promise<void> => {
@@ -533,7 +533,7 @@ export const handleFileView = async (ctx: RouteCtx): Promise<void> => {
 };
 
 /**
- * `GET /file-download?path=` — 파일 메뉴의 «다운로드»(2026-12-23 정태님 «응, 그 방식으로 넣어줘»). 지금 디스크의 파일을 **저장용으로만** 내려보낸다.
+ * `GET /file-download?path=` — 파일 메뉴의 «다운로드»(2026-12-23 사용자 «응, 그 방식으로 넣어줘»). 지금 디스크의 파일을 **저장용으로만** 내려보낸다.
  *  대상 규칙과 연 뒤 재판정은 `/file-view` 와 같다(크기·바이너리 제한만 없다). 형식을 고르지 않고 언제나 `attachment` — 브라우저 안에서 열리지 않는다.
  *  `check=1` 이면 **열어 보기까지** 하고 내용 없이 답한다 — 화면이 거절 이유를 먼저 보여 주고, 오류 응답이 파일로 저장되지 않게.
  */

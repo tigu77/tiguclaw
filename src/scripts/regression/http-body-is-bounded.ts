@@ -103,7 +103,7 @@ export const check: RegressionCheck = {
           mod.BODY_LIMIT_DEFAULT === MiB,
         `합계 ${(att.ATTACH_MAX_TOTAL_BYTES / MiB).toFixed(0)}MiB → 첨부 ${(mod.BODY_LIMIT_ATTACHMENTS / MiB).toFixed(2)}MiB · 파일당 ${(att.ATTACH_MAX_FILE_BYTES / MiB).toFixed(0)}MiB → 오디오 ${(mod.BODY_LIMIT_AUDIO / MiB).toFixed(2)}MiB`,
       ),
-      // ★★**채널이 능력을 가르면 안 된다** (2026-09-15 정태님). 텔레그램은 Bot API 한도까지
+      // ★★**채널이 능력을 가르면 안 된다** (2026-09-15 사용자). 텔레그램은 Bot API 한도까지
       //  받아 `fs.writeFile` 로 바로 저장하므로 `ingestAttachments` 캡을 **안 지난다**. 그래서
       //  두 상수가 갈리면 같은 파일이 한 채널에선 되고 다른 채널에선 거절된다 — 실제로
       //  10MiB vs 20MB 로 갈려 있었다. 숫자를 여기 적지 않고 **양쪽 소스에서 읽어** 비교한다.

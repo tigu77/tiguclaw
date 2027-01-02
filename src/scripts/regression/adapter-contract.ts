@@ -1,5 +1,5 @@
 /**
- * 회귀: **어댑터 행동 계약 — 같은 상황에 세 어댑터가 같게 동작한다** (2026-10-18, 정태님 «능력 비대칭 검토도 자동으로 · 뒤늦게 알게 되니»).
+ * 회귀: **어댑터 행동 계약 — 같은 상황에 세 어댑터가 같게 동작한다** (2026-10-18, 사용자 «능력 비대칭 검토도 자동으로 · 뒤늦게 알게 되니»).
  *
  * ★왜: OpenAI 어댑터가 취소를 «빈 성공» 으로 돌려주던 결함이 오래 살아 있었다 — 어댑터마다 자기 검사만 있었고 `*-parity` 검사는
  *  «배선이 있다» 는 글자만 봤다. 여기선 시나리오를 추상 대본으로 **한 번** 적고(`_adapter-contract-child.ts`), Codex(가짜 네트워크)·
@@ -42,7 +42,7 @@ const CONTRACTS: Array<{ scenario: string; title: string; ok: (j: J, via: "adapt
     ok: (j) => j.outcome === "threw" && j.name === "TurnTimeoutError" && !(j.events ?? []).includes("llm.turn_done") },
   { scenario: "pre-aborted", title: "★이미 취소된 턴 — 사용자 취소로 올라온다",
     ok: (j) => j.outcome === "threw" && j.name === "UserCancelledError" && !(j.events ?? []).includes("llm.turn_done") },
-  // ★원격 MCP(2026-10-18 정태님 «어댑터 공통으로 다 적용된 거야? · 제대로 검증을»). 실제 HTTP 서버 — Codex·OpenAI 는 우리 브리지가,
+  // ★원격 MCP(2026-10-18 사용자 «어댑터 공통으로 다 적용된 거야? · 제대로 검증을»). 실제 HTTP 서버 — Codex·OpenAI 는 우리 브리지가,
   //  Claude 는 CLI 가 붙는다(가짜 CLI 가 어댑터가 넘긴 설정만으로 붙는다). 설정은 `${VAR}` 로 적고 헤더까지 서버에 닿아야 한다.
   { scenario: "remote-tool", title: "★원격(HTTP) MCP 도구 — 서버가 헤더와 함께 정확히 한 번 받고, 그 결과가 모델에 돌아와 답이 된다",
     ok: (j) => j.outcome === "returned" && j.text === "결과 echo:ping-1:hdr-ok" &&

@@ -24,7 +24,7 @@
  *  ①`textCharsAfterToolCall` 이 순서를 실제로 가르는가(도구 앞 텍스트는 안 세고 뒤만 센다)
  *  ②`eventCounts` 가 **정상 종료에도** 채워지는가(여기가 죽어 있던 자리다)
  *  ③턴 종료 로그가 그 둘을 **싣는가**(재고도 안 실으면 원격 기계에선 없는 것과 같다 —
- *   회사돌쇠는 원격 접속이 안 된다, [[feedback_logs_must_stand_alone]])
+ *   외부 설치본은 원격 접속이 안 된다, [[feedback_logs_must_stand_alone]])
  *
  * 등급: **동작 검사** — 합성 SSE 를 진짜 파서에 흘린다. 네트워크·LLM 0.
  */
@@ -136,7 +136,7 @@ export const check: RegressionCheck = {
     );
     out.push(
       assert(
-        "★턴 종료 줄이 그 둘을 **싣는다** — 회사돌쇠는 원격 접속이 안 되고 로그가 유일한 진단면이다",
+        "★턴 종료 줄이 그 둘을 **싣는다** — 외부 설치본은 원격 접속이 안 되고 로그가 유일한 진단면이다",
         /sseEv=\$\{/.test(adapter) && /도구뒤텍스트=\$\{sseObs\.textAfterToolChars\}/.test(adapter),
         `이벤트 히스토그램 ${/sseEv=\$\{/.test(adapter)} · 순서 계수 ${/도구뒤텍스트=\$\{sseObs\.textAfterToolChars\}/.test(adapter)}`,
       ),

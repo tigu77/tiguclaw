@@ -62,7 +62,7 @@ export const handleHealth = async (ctx: RouteCtx): Promise<void> => {
     // ★이 부팅이 직전 업데이트 결과(실패 선점·성공 대기·옆 보존 쓸기)를 아직 처리 중인가 — 단조(한 번 false 면 이 부팅에선 다시 true 가 안 된다).
     //  터미널 `tiguclaw update` 가 데몬을 멈추기 직전에 보고, 처리 중이면 기다린다(2026-11-27 §15 — 배달 중 정지로 결과를 끊지 않게).
     updateResultsPending: bootUpdateResultsPending(),
-    // ★**첨부 상한을 화면에 알려준다** (2026-09-15 정태님 신고: 대시보드에서 10MB 넘는
+    // ★**첨부 상한을 화면에 알려준다** (2026-09-15 사용자 신고: 대시보드에서 10MB 넘는
     //  파일이 안 올라갔다). 바로 위 `version` 과 같은 이유다 — 주석이 "하드코딩 stale
     //  방지" 라고 적어놓은 그 기제인데, 첨부 상한엔 안 적용돼 있었다.
     //  같은 계약이 **네 곳**에 살고 있었다: 여기(서버)·텔레그램 채널·브라우저 JS·문구의
@@ -177,7 +177,7 @@ export const handleRestart = async (ctx: RouteCtx): Promise<void> => {
   }
   // ★재기동 수단이 없으면 **접수하지 않는다** (2026-10-03). 종전엔 이벤트를 던지자마자 202 를 돌려줬고, 정작 판단은
   //  그 뒤 코어(`restartDaemon`)가 해서 감독자가 없으면 로그에만 «중단» 을 남겼다 — 호출한 쪽(비서·대시보드)은 성공으로
-  //  읽었다(회사 PC 점검용 인스턴스: 202 를 받았는데 PID·가동 시간이 그대로). 판정은 코어의 같은 함수다.
+  //  읽었다(외부 설치본 점검용 인스턴스: 202 를 받았는데 PID·가동 시간이 그대로). 판정은 코어의 같은 함수다.
   const { hasSupervisorRespawn, shouldExitForRestart } = await import("../../src/core/restart.js");
   if (!shouldExitForRestart({ platform: process.platform, respawnArranged: hasSupervisorRespawn() })) {
     // ★거절도 로그에 남긴다 — 원격 접속이 안 되는 기계에선 로그가 유일한 흔적이다(토스트는 몇 초 뒤 사라진다).

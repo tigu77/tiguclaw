@@ -129,7 +129,7 @@ import { isSameComputer } from "./same-computer.js";
 import { fromLocalBrowser } from "./local-browser.js";
 
 const BRIDGE_PORT = parseInt(process.env.HTTP_BRIDGE_PORT?.trim() || "17011", 10);
-// ★**브리지와 같은 기본값이어야 한다** (2026-09-18, 회사돌쇠 조사). 종전엔 여기만
+// ★**브리지와 같은 기본값이어야 한다** (2026-09-18, 외부 설치본 조사). 종전엔 여기만
 // `localhost` 였고 브리지는 `127.0.0.1` 을 듣는다 — 같은 환경변수 이름인데 **기본값이 달랐다.**
 // Windows 에서 `localhost` 는 `::1`(IPv6) 을 먼저 가리키는데 브리지는 거기 안 듣는다.
 // 평소엔 Node 가 IPv4 로 넘어가 연결되지만, 그 경로가 실패 모드를 하나 더 만든다
@@ -575,7 +575,7 @@ const server = http.createServer((req, res) => {
 
         // ★제품 저장소 주소 — 루트 package.json 의 `repository` 에서(손으로 박지 않는다). github 주소만 · 실패하면 비운다(링크 없음).
         //  ★작업 폴더가 아니라 `sourceRoot()` 다 — built 런타임의 대시보드는 cwd 가 `dist/` 라(거기엔 package.json 이 없다) 링크가
-        //   조용히 안 떴다(2026-10-01 정태님 «별 관련해서 안 뜬다»). 회귀는 레포 루트에서 띄워 못 봤다.
+        //   조용히 안 떴다(2026-10-01 사용자 «별 관련해서 안 뜬다»). 회귀는 레포 루트에서 띄워 못 봤다.
         try {
           const pkg = JSON.parse(await fs.readFile(path.join(sourceRoot(), "package.json"), "utf8")) as { repository?: { url?: unknown } | string };
           const raw = typeof pkg.repository === "string" ? pkg.repository : String(pkg.repository?.url ?? "");

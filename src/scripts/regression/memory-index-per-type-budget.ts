@@ -4,7 +4,7 @@
  *
  * ★실측이 문제를 선명하게 보여줬다. 한 통에 넣고 `access_count` 로 줄 세운 결과:
  *  - 1~3위가 전부 **기계가 만든** `feedback_growth_*`(455 / 450 / 309)
- *  - 「사용자를 '정태님'이라고 부른다」는 **193위 / 197건**
+ *  - 사용자 호칭을 적은 항목은 **193위 / 197건**
  *  - `user`(사람 사실) 10건은 인덱스의 2.7% 인데 순위는 20위·193위로 흩어짐
  *
  * ★원인이 둘이고 **각각 다른 결함**이다:
@@ -41,13 +41,13 @@ export const check: RegressionCheck = {
       addMemory({ type: "feedback", name: `feedback_growth_auto_${String(i)}`, description: big, body: "b" });
     }
     // 사람이 쓴 사실 — 작고, 거의 안 읽히지만 매 턴 필요하다.
-    addMemory({ type: "user", name: "user-name-jungtae", description: "호칭은 정태님", body: "b" });
+    addMemory({ type: "user", name: "user-name-sample", description: "호칭은 홍길동님", body: "b" });
     addMemory({ type: "user", name: "user-hobby", description: "취미는 등산", body: "b" });
     addMemory({ type: "project", name: "proj-a", description: big, body: "b" });
 
     // 기계분을 압도적으로 뜨겁게(실측의 455 대 2 를 흉내낸다).
     db.prepare(`UPDATE memories SET access_count = 500 WHERE name LIKE 'feedback_growth_%'`).run();
-    db.prepare(`UPDATE memories SET access_count = 2 WHERE name = 'user-name-jungtae'`).run();
+    db.prepare(`UPDATE memories SET access_count = 2 WHERE name = 'user-name-sample'`).run();
 
     // 캡을 좁혀 «경쟁» 을 강제한다 — 넉넉하면 아무것도 안 잘려 검사가 공짜 초록이다.
     // ★2026-09-26: 전체가 캡 안이면 **전부 싣는다**(몫은 넘칠 때의 보호). 그래서 경쟁은 전체를
@@ -111,8 +111,8 @@ export const check: RegressionCheck = {
       ),
       assert(
         "★★access 2회짜리 **사용자 호칭이 살아남는다** — 이게 193위였던 그 항목이다",
-        has("user-name-jungtae"),
-        has("user-name-jungtae") ? "실림" : "★밀려남 — 몫이 안 지켜졌다",
+        has("user-name-sample"),
+        has("user-name-sample") ? "실림" : "★밀려남 — 몫이 안 지켜졌다",
       ),
       assert(
         "★허용된 네 종류가 **각자 자리를 갖는다** — DB 가 `CHECK (type IN …)` 로 넷만 받는다",

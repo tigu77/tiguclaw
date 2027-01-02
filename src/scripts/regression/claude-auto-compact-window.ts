@@ -1,11 +1,11 @@
 /**
- * 회귀: **Claude 자동 압축 창은 적은 모델에만, 같은 `settings` 객체로 넘어간다** (2026-11-28 정태님 «설정으로 빼서
+ * 회귀: **Claude 자동 압축 창은 적은 모델에만, 같은 `settings` 객체로 넘어간다** (2026-11-28 사용자 «설정으로 빼서
  *  기본값은 꺼두고 테스트 가능하게»).
  *
  * 계약(설계 docs/decisions/2026-11-28-claude-compaction-window-design.md §4·§7):
  *  - `models.limits.<provider:model>.autoCompactWindow`(정수 100,000~1,000,000) 를 적었으면 그 값을 SDK
  *    `options.settings.autoCompactWindow` 로 싣는다.
- *  - 안 적었으면(2026-12-11 정태님 «기본 40만으로» · «공통 압축값도 데이터로 빼두자») provider `anthropic` 이고 알려진 창이
+ *  - 안 적었으면(2026-12-11 사용자 «기본 40만으로» · «공통 압축값도 데이터로 빼두자») provider `anthropic` 이고 알려진 창이
  *    1M 인 모델에만 공통값 `models.autoCompactWindow` — 정본은 배포 기본 데이터 `defaults/settings.json`(400,000), 홈·프로젝트
  *    settings.json 이 같은 키로 덮는다(`null` = 공통값 없음). 작은 창(haiku 200K)·창 모르는 표기·다른 provider·모델 미지정은
  *    `autoCompactWindow` 키 없음(압축을 끄는 게 아니다) — **공통값을 바꿔도 대상은 그대로**다.

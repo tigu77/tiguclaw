@@ -152,7 +152,7 @@ export const check: RegressionCheck = {
         `js=${js.includes("cs-open")} css=${css.includes("body.cs-open #cs-panel")}`,
       ),
       assert(
-        // ★데스크톱에선 백드롭을 깔지 않는다 — 화면 전체를 덮어 검색 패널을 연 채 채팅을 스크롤할 수 없었다(2026-10-21 정태님).
+        // ★데스크톱에선 백드롭을 깔지 않는다 — 화면 전체를 덮어 검색 패널을 연 채 채팅을 스크롤할 수 없었다(2026-10-21 사용자).
         //  백그라운드 패널과 같은 규칙: 백드롭을 켜는 규칙은 **좁은 화면 미디어 쿼리 안에만** 있다.
         "★검색 백드롭은 좁은 화면(≤900px)에서만 켜진다 — 데스크톱에선 패널을 연 채 채팅 스크롤·클릭이 된다",
         /@media \(max-width:900px\) \{ body\.cs-open #cs-backdrop \{ display:block; \} \}/.test(css) &&

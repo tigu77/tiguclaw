@@ -48,7 +48,7 @@ export const check: RegressionCheck = {
     const clampedInPlace = setRun(4100, 9999); // 바닥에서 바닥으로(클램프 후 제자리)
     const moved = setRun(378, 0);
     // ⑥ relayout — 바닥 고정 중이라도 **사용자 위로 제스처 직후**엔 바닥으로 되돌리지 않는다(2026-09-26
-    //  정태님 «데스크탑 채팅 스크롤이 안 된다»: 스크롤마다 relayout 이 돌게 된 뒤, 8px 미만 트랙패드 스크롤이
+    //  사용자 «데스크탑 채팅 스크롤이 안 된다»: 스크롤마다 relayout 이 돌게 된 뒤, 8px 미만 트랙패드 스크롤이
     //  해제 판정 전에 매번 바닥으로 튕겼다). pinsBottom + relayout 을 떼어 실제로 돌린다.
     const pinSrc = /const pinsBottom = \(\) => [^\n]*\n/.exec(src)?.[0] ?? "";
     const relSrc = /const relayout = \(\) => \{[\s\S]*?\n {6}\};/.exec(src)?.[0] ?? "";

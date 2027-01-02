@@ -932,7 +932,7 @@ export const appDefaultSettingsPath = (): string => path.join(appRoot(), "defaul
  * { "models": { "autoCompactWindow": 300000 } }
  * ```
  *
- * ★정본은 코드가 아니라 **배포 기본 데이터** `defaults/settings.json` 이다(2026-12-11 정태님 «공통 압축값도 데이터로
+ * ★정본은 코드가 아니라 **배포 기본 데이터** `defaults/settings.json` 이다(2026-12-11 사용자 «공통 압축값도 데이터로
  *  빼두자»). 그 위에 홈 → 프로젝트 층을 `loadSettingsLayers` 순서로 얹고 **이 필드 단위로** 뒤 층이 이긴다 — 사용자는
  *  자기 settings.json 에 이 키 하나만 적으면 된다. `null` = 공통값 없음(SDK 기본). 숫자 범위·경고는 모델별 값과 같다
  *  (잘못된 층만 무시, 앞 층 유지). 기본 데이터를 못 읽으면 경고 한 번 뒤 공통값 없음(코드에 숨은 대체 숫자 없음).
@@ -1212,7 +1212,7 @@ export const setTheme = (name: string | undefined): boolean => {
 };
 
 /**
- * 대시보드 **브라우저 탭 제목** — `settings.json` 의 `dashboardTitle` (2026-10-01 정태님 «다른 걸로 바꿀 수 있으면»).
+ * 대시보드 **브라우저 탭 제목** — `settings.json` 의 `dashboardTitle` (2026-10-01 사용자 «다른 걸로 바꿀 수 있으면»).
  * 비우면 기본 제목(`index.html` 의 것). 길이는 `DASHBOARD_TITLE_MAX` 로 자른다 — 탭에 다 보이지도 않는다.
  */
 export const DASHBOARD_TITLE_MAX = 60;
@@ -1271,7 +1271,7 @@ export const setProfileColor = (profile: string, color: string | undefined): boo
 };
 
 /**
- * **빌트인 프로파일의 배지 색** — `models.builtinColors.<등급>` (2026-10-14 정태님 신고: «설정 파일이 없는
+ * **빌트인 프로파일의 배지 색** — `models.builtinColors.<등급>` (2026-10-14 사용자 신고: «설정 파일이 없는
  * 기본 프로파일 상태에서 색을 고르면 오류»).
  *
  * ★빌트인은 디스크에 **프로파일로** 쓰지 않는다(`builtin-profiles.ts` — `models.profiles` 에 하나라도 생기면
@@ -1368,7 +1368,7 @@ const layeredBool = (cwd: string, path: readonly string[]): boolean | undefined 
 };
 
 /**
- * 작업자 알림 `notify_owner` 켜기 — `settings.json` `jobs.notifyOwner.enabled` (2026-11-02 정태님 «설정으로 컨트롤 · 기본은 일단 꺼놓고»,
+ * 작업자 알림 `notify_owner` 켜기 — `settings.json` `jobs.notifyOwner.enabled` (2026-11-02 사용자 «설정으로 컨트롤 · 기본은 일단 꺼놓고»,
  * 설계 docs/decisions/2026-11-02-notify-owner-setting.md). ★기본 **꺼짐** — 키가 없는 기존 설치도 꺼짐이고, 명시한 `true` 만 켠다.
  * 꺼짐 = 작업자에게 도구를 안 주고(`notify-owner-mcp.ts`), 이미 등록된 도구의 호출도 거절하고(`notifyOwner`), 알림 때문에 따로 여는 모델
  * 호출(세션 알림 턴·매니저 거두기 깨움)을 하지 않는다. 그 자리들이 **매번 새로 읽는다** — 재시작 없이 반영된다.
@@ -1517,10 +1517,10 @@ export const setDefaultProfile = (name: string): void => {
  *  세션별로 쪼개면 한 번 켠 게 새 탭마다 꺼져 사용자 기대와 어긋난다.
  */
 /**
- * 메모리 인덱스 캡 — `settings.json` 의 `memory.indexCapBytes` (2026-09-02 정태님 요청:
+ * 메모리 인덱스 캡 — `settings.json` 의 `memory.indexCapBytes` (2026-09-02 사용자 요청:
  * *"옵션에 크기 조절 옵션을 넣고 줄일 수도 있고 늘릴 수도 있는거지"*).
  *
- * ★**기본값은 안 내렸다.** 정태님이 «반으로» 를 제안하셨고 재봤는데, 이 설치에선 20,480B
+ * ★**기본값은 안 내렸다.** 사용자가 «반으로» 를 제안했고 재봤는데, 이 설치에선 20,480B
  *  에서 **사람이 쓴 77건**이 잘리고 그 안에 상시 행동 규칙이 들어 있었다
  *  (`style-never-auto-push-…`·`style-persistently-diagnose-…`, access 17~18).
  *  경계도 촘촘하다 — 잘리는 것의 최대 access 19 / 남는 것의 최소 20. 17~19회 읽힌 건
@@ -1535,7 +1535,7 @@ export const setDefaultProfile = (name: string): void => {
  * «있는데 비어 보이는» 상태가 된다. 이상값은 **무시하고 기본값** — 설정 오타 하나로
  * 비서가 기억을 잃지 않게.
  *
- * ★**0 은 «인덱스를 아예 싣지 않는다» 는 뜻으로 연다** (2026-09-03 정태님: *"0이면 메모리
+ * ★**0 은 «인덱스를 아예 싣지 않는다» 는 뜻으로 연다** (2026-09-03 사용자: *"0이면 메모리
  *  인덱스가 하나도 안 들어가는 거고"*). 종전엔 0을 이상값으로 막았는데, 그건 «오타» 와
  *  «끄겠다는 의사» 를 같은 것으로 본 것이다. 슬라이더로 조절하는 자리가 생기면서 0은
  *  **도달 가능한 선택**이 됐고, 선택은 막는 게 아니라 그 뜻대로 따르는 게 맞다.
@@ -1561,7 +1561,7 @@ export const readMemoryIndexCapBytes = (fallback: number, cwd?: string): number 
 };
 
 /**
- * **오래 도는 매니저의 진행 알림** 설정 — `jobs.progressNotice = { enabled, intervalMinutes }` (2026-10-14 정태님:
+ * **오래 도는 매니저의 진행 알림** 설정 — `jobs.progressNotice = { enabled, intervalMinutes }` (2026-10-14 사용자:
  * *«시간은 변경 가능하고 켜고 끌 수도 있어야지»*). 설계 `docs/decisions/2026-10-14-job-progress-notice.md`.
  *
  * 기본: 켜짐 · 60분. 간격은 **10분~24시간**(분). 범위 밖·잘못된 값은 무시하고 기본값 — 오타 하나로 알림이 분 단위로 쏟아지거나
@@ -1657,7 +1657,7 @@ export const setEgressChannels = (channels: string[]): void => {
 /**
  * 메모리 인덱스 캡 쓰기 — `memory.indexCapBytes` **한 키만** 병합 수정.
  *
- * ★화면(설정 → 슬라이더)이 부른다 (2026-09-03 정태님: *"설정에 메모리 인덱스 캡 사이즈
+ * ★화면(설정 → 슬라이더)이 부른다 (2026-09-03 사용자: *"설정에 메모리 인덱스 캡 사이즈
  *  수정하는 공간이 없어 … 슬라이더 같은 걸로 둬도 괜찮을 듯"*). 종전엔 `settings.json` 을
  *  손으로 고쳐야만 바뀌었다 — 옵션은 있는데 **사람이 쓸 자리가 없었다.**
  * ★값 판정은 **읽는 쪽과 같은 규칙**이다(`readMemoryIndexCapBytes`): `0`(끄기) 또는

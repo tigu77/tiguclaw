@@ -4,7 +4,7 @@
  * «이 세션에 무엇이 연결돼 있나 · 어떤 커맨드가 보이나 · 이 이름은 어느 커맨드인가 · 비서 맥락에 무엇을 싣나» 를 정한다.
  * 대시보드·텔레그램(`/project`)·브리지·비서 도구는 결과를 그리거나 부르기만 한다(가장자리는 판단하지 않는다).
  *
- * ★연결은 **등록된 프로젝트만**(= `PROJECT.md` 가 있는 등록 폴더) — «연결해서 쓸 정도면 프로젝트» (정태님). 일반 폴더는 먼저 등록.
+ * ★연결은 **등록된 프로젝트만**(= `PROJECT.md` 가 있는 등록 폴더) — «연결해서 쓸 정도면 프로젝트» (사용자). 일반 폴더는 먼저 등록.
  * ★연결된 프로젝트의 커맨드 = 그 프로젝트의 `.tiguclaw/commands` + 모든 프로젝트 공통(`scope: projects`, 2026-11-03 —
  *  docs/decisions/2026-11-03-project-common-commands-design.md). 자기 것이 같은 이름의 공통을 가린다.
  */
@@ -408,7 +408,7 @@ const expandProjectCommand = async (
   const script = command.run.replaceAll("$ARGUMENTS", () => args.trim()).trim();
   const once = runPrint(project, command, shown, command.run, script, "once");
   const run: SessionExpand = { kind: "run", project, command: shown, script };
-  // ★`confirm` 이 **먼저**다(§8-1b 정태님 확정) — 참이면 승인 기록을 읽지도 쓰지도 않고 매번 묻는다(«다음부터 묻지 않습니다» 가 거짓이 되므로).
+  // ★`confirm` 이 **먼저**다(§8-1b 사용자 확정) — 참이면 승인 기록을 읽지도 쓰지도 않고 매번 묻는다(«다음부터 묻지 않습니다» 가 거짓이 되므로).
   //  플러그인인데 기록 키가 없으면 공용 키로 적지 않고 매번 묻는다. 확인 지문이 실려 왔는데 지금 정의와 다르면 `confirm` 이 꺼졌어도 다시 묻는다.
   if (command.confirm || (command.source === "plugin" && command.pluginName === undefined)) return confirmed.print === once ? run : confirmOf(script, once, false);
   if (command.source !== "plugin" || command.pluginName === undefined) {

@@ -208,7 +208,7 @@ out.wake = {
   out.queuedMerge = { ranEarly, items, mergedAhead: mergedRunAt - firedAt > 60_000, finalTurns: turns.length - turnsBefore, both: (last?.text ?? "").includes("합침 앞 항목") && (last?.text ?? "").includes("늦은작업"), gone: getSchedule(id) === undefined };
 }
 
-// R6 — 재개 턴 자신이 한도 → 같은 행 제자리 다시 걸기 · 정산 0 · ★횟수 제한 없음(#67 R24 — 정태님 «3회 제한은 없애고»): 사람 메시지 없이 같은 일이
+// R6 — 재개 턴 자신이 한도 → 같은 행 제자리 다시 걸기 · 정산 0 · ★횟수 제한 없음(#67 R24 — 사용자 «3회 제한은 없애고»): 사람 메시지 없이 같은 일이
 //  다섯 번 연속 다시 한도여도 매번 새 신호의 다음 유효 시각으로 다시 건다(⑤ 이미 지난 시각 신호 = 지금 → 실패 시점 + 여유 2분 · 즉시 다시 울리지 않는다).
 //  그 뒤 성공 차례가 그 일을 전달하고 행이 지워진다. 울림마다 차례는 정확히 하나(③ 같은 예약은 한 번만).
 {

@@ -68,7 +68,7 @@ export const check: RegressionCheck = {
         reaches("agents", "manager") && !reaches("agents", "subagent"),
         `manager=${String(reaches("agents", "manager"))} · subagent=${String(reaches("agents", "subagent"))}`,
       ),
-      // ★★**불변식: 띄울 수 있으면 거둘 수 있어야 한다** (2026-09-03, 정태님 지적).
+      // ★★**불변식: 띄울 수 있으면 거둘 수 있어야 한다** (2026-09-03, 사용자 지적).
       //  `wait_for_worker` 를 처음엔 `worker-registry` 에 뒀는데 그 서버는 `workers:"main"`
       //  이라 **매니저가 못 닿는다** — 그런데 매니저는 `agents:"manager"` 로 자식을 띄운다.
       //  `spawn_agent` 이 항상 비동기가 된 뒤라, 매니저는 «넷을 띄워놓고 기다릴 수단이 자기

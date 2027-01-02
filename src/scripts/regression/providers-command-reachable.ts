@@ -1,5 +1,5 @@
 /**
- * 회귀: **`/providers` 가 627개를 감당한다** (2026-09-02 정태님 요청으로 신설).
+ * 회귀: **`/providers` 가 627개를 감당한다** (2026-09-02 사용자 요청으로 신설).
  *
  * ★이 명령이 생긴 이유: 카탈로그는 부팅·매시 provider 에게 물어 모델 목록을 받아두는데,
  *  그걸 읽는 곳이 **비서의 도구와 dev 스크립트뿐**이라 사용자는 «무슨 모델이 있는지» 볼
@@ -81,7 +81,7 @@ export const check: RegressionCheck = {
         list.includes("not signed in") && list.includes("lookup failed"),
         `인증없음=${list.includes("not signed in")} · 조회실패=${list.includes("lookup failed")}`,
       ),
-      // ★큰 provider 는 **모델이 아니라 색인**을 준다 (2026-09-02 정태님:
+      // ★큰 provider 는 **모델이 아니라 색인**을 준다 (2026-09-02 사용자:
       //  *"굳이 다보여줄 필요는 없을거같긴한데.. 특히 오픈라우터"*). 420개 중 아무 30개는
       //  고르는 데 도움이 안 된다 — id 에 이미 있는 네임스페이스로 묶는다.
       assert(

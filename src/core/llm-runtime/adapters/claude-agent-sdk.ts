@@ -391,7 +391,7 @@ export const isOwnTurnEnd = (seen: { chunks: number; deltas: number; emptyQueued
 /**
  * ★첫 result 뒤의 새 턴이 **우리가 넣은 사용자 메시지**의 턴인가 (2026-09-28 실사고).
  *
- * 사고: 첫 답이 나오는 중에 보낸 두 번째 메시지에 **답이 영영 없었다**(회사돌쇠 22:48, dev 재현).
+ * 사고: 첫 답이 나오는 중에 보낸 두 번째 메시지에 **답이 영영 없었다**(외부 설치본 22:48, dev 재현).
  *  로그: `result/success` → `system/init` → assistant… → `result/success` — SDK 는 두 번째 메시지에
  *  **답을 만들었는데** 턴 경계 가드가 그 턴을 알림이 연 합성 턴으로 보고 통째로 버렸다.
  *  08-11 수정(아래 `steeringContents`)은 «첫 result 를 **본 뒤**» 도착분만 되돌린다. 이건 반대편
@@ -1289,7 +1289,7 @@ export const runClaude = async (
       },
     ] satisfies HookCallbackMatcher[],
     /**
-     * ★**짝을 맞춘다** (2026-09-15 정태님 신고). 종전엔 `PreCompact` 만 달아 «압축 중 ⏳»
+     * ★**짝을 맞춘다** (2026-09-15 사용자 신고). 종전엔 `PreCompact` 만 달아 «압축 중 ⏳»
      *  을 띄우고 **끝을 말한 적이 없다** — codex 는 실패할 때만 유령이었는데 claude 는
      *  **성공해도 매번** 유령이었다(발행 실측: compacting 1건 · compacted 0건).
      * ★SDK 가 `compact_summary` 를 준다(타입 주석: *"The conversation summary produced by
@@ -1407,7 +1407,7 @@ export const runClaude = async (
    * **resume 이 죽었을 때 쓰는 프롬프트** — 스레드 **전체**를 다시 싣는다.
    *
    * ★★이게 없으면 fresh 재시도가 «이어가는» 게 아니라 **빈 채로 다시 시작**한다
-   *  (2026-09-19, 정태님 지적). 종전 코드는 `resume` 만 떼고 **같은 프롬프트**를 다시
+   *  (2026-09-19, 사용자 지적). 종전 코드는 `resume` 만 떼고 **같은 프롬프트**를 다시
    *  썼는데, 그 프롬프트는 «resume 이 옛 턴을 재생한다» 는 전제로 만들어져 **기록 주입이
    *  0** 이다. 모델은 처음 보는 사람처럼 답한다.
    * ★클로드 내부 세션이 사라진 것 자체는 문제가 아니다 — **우리 기록으로 다시 잇는 것**이
@@ -1648,7 +1648,7 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
    * (status: completed|failed|**stopped**)을 내는데 **그 알림이 새 턴을 시작시킨다**
    * (`system/init` 재발화). 0.1 엔 없던 동작이라 우리 루프는 그걸 같은 턴으로 먹었다.
    *
-   * 실측(2026-08-06 14:59, 회사 PC 대시보드 세션): 사용자 입력은 14:36 이 마지막인데
+   * 실측(2026-08-06 14:59, 외부 설치본 대시보드 세션): 사용자 입력은 14:36 이 마지막인데
    *  - 14:59:44 result/success  ← 진짜 답변(작업 요약)
    *  - 14:59:45 task_notification → system/init  ← 알림이 새 턴 개시
    *  - 14:59:56 result/success  ← "알겠습니다. 멈추겠습니다"(알림에 대한 대답)
@@ -2197,7 +2197,7 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
         }
       }
     } else if (msg.type === "system" && msg.subtype === "status") {
-      // ★**압축이 실패로 끝난 것을 여기서 안다** (2026-09-15 회사 아스트라 지적).
+      // ★**압축이 실패로 끝난 것을 여기서 안다** (2026-09-15 외부 검토 지적).
       //  `PreCompact` 는 시작을, `PostCompact` 는 **성공**만 말한다 — 실패하면 어느 훅도
       //  안 불려 화면의 «압축 중 ⏳» 이 영영 남았다(codex 가 겪은 것과 같은 모양).
       //  SDK 는 상태 메시지로 `compact_result:"failed"` 와 `compact_error` 를 주는데
@@ -2590,7 +2590,7 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
                   //  매니저는 도구가 권한 다이얼로그에 막혀도 사용자에게 신호가 없었다.
                   //  판정은 공통 엔진이 하고 여기선 시작/종료만 건다.
                   // ★2026-08-06 — 경고에 더해 **중단 레버**를 넘긴다. 종전엔 "경고만" 이라
-                  //  아무도 안 끊었고, 회사 PC 로그에서 도구가 멈춘 뒤 39분간 그 세션이
+                  //  아무도 안 끊었고, 외부 설치본 로그에서 도구가 멈춘 뒤 39분간 그 세션이
                   //  통째로 먹통이었다(직렬 큐라 다음 메시지도 처리 안 됨). codex·openai 는
                   //  `_mcp-bridge` 의 11분 상한이 있었지만 claude 는 MCP 를 SDK 에 직접 넘겨
                   //  그 그물 밖이었다 — 어댑터별로 안전망이 달랐던 것(원칙 #2).
@@ -2931,7 +2931,7 @@ const isClaudeExecutableMissing = (e: unknown): boolean => {
   } finally {
     // 열어 둔 입력의 안전장치 해제 — 턴이 어떤 길로 끝나든 타이머가 남지 않게(닫기는 턴 finally 가 2차로 한다).
     clearDeferredCloseTimer();
-    // ★**압축을 시작해놓고 턴이 끝났으면 여기서 끝을 알린다** (2026-09-15, 회사 아스트라).
+    // ★**압축을 시작해놓고 턴이 끝났으면 여기서 끝을 알린다** (2026-09-15, 외부 검토).
     //  `PreCompact` 는 시작을, `PostCompact` 는 성공을, `system/status` 는 SDK 가 보고한
     //  실패를 말한다. 그런데 **중단·에러·SDK abort 로 턴이 먼저 끝나면** 셋 중 아무것도
     //  안 온다 — 화면의 «압축 중 ⏳» 이 그대로 남는다. 아래 타이머 해제와 같은 이유로

@@ -501,7 +501,7 @@ export const handleSessions = async (ctx: SlashCtx): Promise<void> => {
     // ★**이름 붙인 세션만** 뿌린다 (2026-08-22 사용자 신고: "대시보드엔 안 뜨는 애들이
     //  텔레그램엔 뜬다. 대시보드가 맞다"). 대시보드 탭은 `shouldAutoOpenTab` =
     //  `name` 이 있는 것만 여는데 여기는 전부 뿌려서, 이름을 안 붙인 세션이 **첫 발화
-    //  파생 라벨**로 끼었다(`#VoxelBuilder 깃풀…` 처럼 태그로 시작하면 아예 무의미하다).
+    //  파생 라벨**로 끼었다(`#SampleApp 깃풀…` 처럼 태그로 시작하면 아예 무의미하다).
     //  같은 질문("어느 세션에 묶을까")에 두 화면이 다른 답을 주고 있었다.
     //
     // ★2026-08-09 에 폐지한 "짧은 대화 숨기기" 와는 다른 규칙이다. 그건 **길이**로
@@ -580,7 +580,7 @@ export const handleSessions = async (ctx: SlashCtx): Promise<void> => {
  * `/fork` — 지금 대화를 여기서 갈라 새 대화로(2026-10-15 대화 가지치기 v1). 판단·절차는 코어 `forkThread` 하나(대시보드 버튼과 같다).
  * ★이 명령은 **그 세션의 턴으로** 처리되므로(진입점이 세션 줄 안에서 부른다) 줄에 다시 넣지 않는 `forkThreadHeld` 를 쓴다 —
  *  `forkThread` 를 부르면 자기 자신이 끝나기를 기다린다.
- * 대화방 주소가 있는 채널(텔레그램·CLI)은 바인딩을 새 가지로 옮긴다 — `/sessions new` 와 같은 규칙(정태님 결정: 활성 세션도 옮긴다).
+ * 대화방 주소가 있는 채널(텔레그램·CLI)은 바인딩을 새 가지로 옮긴다 — `/sessions new` 와 같은 규칙(사용자 결정: 활성 세션도 옮긴다).
  */
 export const handleFork = async (ctx: SlashCtx): Promise<void> => {
   const { msg } = ctx;
@@ -663,7 +663,7 @@ export const handleCompact = async (ctx: SlashCtx): Promise<void> => {
     const { ensureFreshAccessToken, extractAccountId } = await import(
       "../llm-runtime/adapters/openai-codex-oauth-auth.js"
     );
-    // ★요약 호출도 **이 비서의 모델 프로파일**을 탄다 (2026-09-15 정태님 지적). 자동
+    // ★요약 호출도 **이 비서의 모델 프로파일**을 탄다 (2026-09-15 사용자 지적). 자동
     //  압축이 쓰는 것과 같은 해석기다 — 여기만 다른 값을 쓰면 «손으로 부른 압축» 과
     //  «저절로 도는 압축» 이 갈린다(이 파일이 이미 여러 번 데인 자리다).
     const { resolveReasoningEffort } = await import("../llm-runtime/model-catalog.js");

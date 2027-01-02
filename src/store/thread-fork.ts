@@ -99,7 +99,7 @@ export const writeForkRecords = (f: ForkRecordInput): void => {
   logModelSelection();
 };
 
-/** 이름 끝의 ` (n)` — 가지의 가지도 같은 바탕에서 번호만 오른다(정태님 결정 §8). */
+/** 이름 끝의 ` (n)` — 가지의 가지도 같은 바탕에서 번호만 오른다(사용자 결정 §8). */
 const NUMBER_SUFFIX = /\s\((\d+)\)$/;
 
 /**

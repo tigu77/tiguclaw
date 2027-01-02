@@ -283,7 +283,7 @@ export const runHealthSweep = (sinceTs: number): HealthFinding[] => {
     /* 이 지표만 스킵 */
   }
 
-  // ② 포트를 못 열었다 — 대시보드·브리지가 안 떴는데 데몬은 «ready» 라 아무도 모른다(2026-10-08 집 윈도우: 윈도우 예약 범위).
+  // ② 포트를 못 열었다 — 대시보드·브리지가 안 떴는데 데몬은 «ready» 라 아무도 모른다(2026-10-08 윈도우 실기: 윈도우 예약 범위).
   //    텔레그램은 포트를 안 써서 살아 있으니 거기로 알린다. 표식(`[port-unavailable:…]`)은 port-hint.ts 가 정한다.
   try {
     const seen = new Set<string>();

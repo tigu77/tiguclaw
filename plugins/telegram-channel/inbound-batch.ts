@@ -12,7 +12,7 @@
  */
 import type { IncomingMessage } from "../../src/channels/types.js";
 
-/** 기본값은 여기 한 곳 — 2026-11-03 정태님 확정(«2.5초로 해»). 실측 간격 2.3초를 덮는 값이다(1초면 그 사고를 못 막는다). */
+/** 기본값은 여기 한 곳 — 2026-11-03 사용자 확정(«2.5초로 해»). 실측 간격 2.3초를 덮는 값이다(1초면 그 사고를 못 막는다). */
 export const DEFAULT_QUIET_MS = 2500;
 export const DEFAULT_MAX_MS = 6000;
 /**

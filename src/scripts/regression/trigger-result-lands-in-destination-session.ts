@@ -1,5 +1,5 @@
 /**
- * 회귀: **스케줄·파일 감시의 결과는 목적지로 잡은 대시보드 대화에 뜬다** (2026-10-17, 회사돌쇠 보고 — PartyIdleRPG 답안 감시).
+ * 회귀: **스케줄·파일 감시의 결과는 목적지로 잡은 대시보드 대화에 뜬다** (2026-10-17, 외부 설치본 보고 — 파일 감시).
  *
  * 사고: `add_watch(dest_channel=http-bridge, dest_target=dashboard:<세션>)` 이 정상 발화했는데(기록 ok) 답이 공통 대화
  *  `dashboard:default` 에 저장·표시됐다. 두 플러그인의 dispatcher 가 표시 세션(`observeThreadKey`)을 «모르니까 기본» 으로 **강제**했고,

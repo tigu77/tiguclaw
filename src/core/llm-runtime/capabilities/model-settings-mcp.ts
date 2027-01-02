@@ -360,7 +360,7 @@ const hasProfileKey = (
 
 type ModelSelectionCoord = { channel: string; sessionId: string };
 const PROFILE_ACTIONS = ["status", "list", "show", "select", "use_model", "set_default", "replace_model"] as const;
-/** 결과 머리 — **사용**(이 대화의 선택만)과 **설정 편집**(공용 설정만)을 가른다(2026-12-04 정태님 정정 · 설계 §8). */
+/** 결과 머리 — **사용**(이 대화의 선택만)과 **설정 편집**(공용 설정만)을 가른다(2026-12-04 사용자 정정 · 설계 §8). */
 const USE_HEAD = "[이 대화 사용]";
 const EDIT_HEAD = "[설정 편집]";
 const NO_RETRO = "실행 중인 작업(매니저·서브에이전트)에는 소급 적용을 보장하지 않습니다 — 다음 턴·새 작업부터.";
@@ -724,7 +724,7 @@ export const createModelSettingsMcpServer = (
           "새 테마는 `<home>/themes/<이름>.css`에 만들면 별도 등록 없이 목록에 뜹니다. " +
           "이름은 영숫자로 시작하고 `[A-Za-z0-9_-]`만 사용하며 최대 64자입니다. 위반하면 목록에서 제외됩니다. " +
           "홈 위치는 `<env>`의 `tiguclaw home`을 보세요. 번들 dark·light는 업데이트로 덮이므로 고치지 말고 홈에 새로 만드세요. " +
-          // ★탭 제목은 테마가 아니다 — 그래서 도구 이름을 «화면 설정»(set_appearance)으로 바꿨다(2026-10-01 정태님 «타이틀도 테마라고
+          // ★탭 제목은 테마가 아니다 — 그래서 도구 이름을 «화면 설정»(set_appearance)으로 바꿨다(2026-10-01 사용자 «타이틀도 테마라고
           //  봐야 하나?»). 도구를 하나 더 만들면 매 턴 도구 목록이 길어지므로 같은 도구 안의 다른 인자로 둔다.
           "`title`: 탭 제목(최대 60자, `none`이면 기본 제목). 새로고침하면 반영됩니다.",
         {

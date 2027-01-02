@@ -502,7 +502,7 @@ const main = async (): Promise<void> => {
   }
 
   // ★윈도우 예약 포트 범위 (2026-10-08) — WSL2·Docker·Hyper-V 가 동적 범위에서 포트를 예약하면 그 포트는 아무도 못 연다.
-  //  잘 되던 대시보드가 재시작 뒤 갑자기 안 뜨는 원인이었다(집 윈도우: 6917~7016 에 7010·7011).
+  //  잘 되던 대시보드가 재시작 뒤 갑자기 안 뜨는 원인이었다(윈도우 실기: 6917~7016 에 7010·7011).
   if (process.platform === "win32") {
     const r = spawnSync("netsh", ["interface", "ipv4", "show", "excludedportrange", "protocol=tcp"], { encoding: "utf8" });
     const ranges = r.status === 0 ? parseExcludedPortRanges(r.stdout ?? "") : [];

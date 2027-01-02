@@ -1304,7 +1304,7 @@ export const runOpenAi = async (
   //  - 한도(turn/char)는 loadThreadHistory 내부 디폴트에 위임 — openai 전용 매직넘버 0.
   //  - wrap shape: user→input_text, assistant→output_text(+status:"completed")
   //    (protocol.d.ts UserMessageItem/AssistantMessageItem 실측).
-  // ★**압축한다 — codex 와 같은 판정으로** (2026-09-15 정태님 지적).
+  // ★**압축한다 — codex 와 같은 판정으로** (2026-09-15 사용자 지적).
   //
   //  종전엔 `loadThreadHistory` 기본값(40턴/200,000자)으로 **요약 없이 오래된 턴을 버렸다.**
   //  이벤트도 화면 표시도 0이라 사용자는 잃는 줄도 몰랐다 — 「모든 기능 LLM 무관」·「정리는
@@ -1344,7 +1344,7 @@ export const runOpenAi = async (
     capFor,
     signal: input.abortSignal, // 앞선 요약을 기다리는 동안에도 이 턴의 취소를 듣는다.
     summarize: async (text, targetChars, batch) => {
-      // ★**본 턴과 같은 조립 경로를 쓴다** (2026-09-15 2차 정정, 회사 아스트라 지적).
+      // ★**본 턴과 같은 조립 경로를 쓴다** (2026-09-15 2차 정정, 외부 검토 지적).
       //  첫 판은 `new Agent({...})` 로 직접 만들어 `modelSettings` 를 통째로 생략했다 —
       //  그러면 추론 강도도, 벤더 기본값 보존(`_openai-agent.ts` 머리말)도 다 잃는다.
       //  **같은 날 codex 에서 고친 바로 그 부류**를 여기 새로 심은 것이다.

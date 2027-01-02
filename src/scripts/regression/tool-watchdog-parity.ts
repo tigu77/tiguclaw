@@ -95,7 +95,7 @@ export const check: RegressionCheck = {
       else process.env.TOOL_SLOW_WARN_MS = prevEnv;
     }
 
-    // ★④ 하드 상한 — **경고가 아니라 실제로 끊는다** (2026-08-06 회사 PC 먹통).
+    // ★④ 하드 상한 — **경고가 아니라 실제로 끊는다** (2026-08-06 외부 설치본 먹통).
     //  실측: `add_schedule`·`list_schedules`·`Task` 가 경고 뒤 완료 기록 없이 멈췄고,
     //  마지막 건은 로그 끝(39분 뒤)까지 조용했다. 세션은 직렬 큐라 그 턴이 안 끝나면
     //  **다음 메시지도 처리되지 않는다** = 사용자가 겪은 "먹통". 경고만으로는 안 끊긴다.

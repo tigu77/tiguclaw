@@ -1,5 +1,5 @@
 /**
- * **Claude 구독 토큰을 화면에서 끝까지 발급한다** (2026-09-30 정태님 — «복사해서 터미널에서 하라는 건 아니지»).
+ * **Claude 구독 토큰을 화면에서 끝까지 발급한다** (2026-09-30 사용자 — «복사해서 터미널에서 하라는 건 아니지»).
  *
  * ★종전엔 발급 버튼이 «`npm run claude-auth` 를 그 기계 터미널에서 돌리고 나온 토큰을 붙여넣으라» 였다. 근거는
  *  09-05 실측(번들 `claude setup-token` 은 TTY 가 필요 — 비TTY 면 출력 0, `script -q` 는 부모에 TTY 가 없으면 실패).
@@ -115,7 +115,7 @@ const waitFor = (s: IssueSession, done: (text: string) => boolean, ms: number): 
 export type ClaudeIssueBegin = { ok: true; url: string } | { ok: true; console: true } | { ok: false; reason: string };
 
 /**
- * **윈도우 — 발급기를 새 콘솔 창으로 띄운다** (2026-10-10 정태님: «당연히 발급기를 새 콘솔창으로 띄워야지»).
+ * **윈도우 — 발급기를 새 콘솔 창으로 띄운다** (2026-10-10 사용자: «당연히 발급기를 새 콘솔창으로 띄워야지»).
  * ★발급기(`claude setup-token`)는 TTY 가 있어야 돈다. 맥·리눅스는 위 파이썬 가짜 터미널로 감싸 화면 안에서 끝내지만 윈도우 파이썬엔
  *  `pty` 가 없다 — 그래서 종전엔 «그 기계 터미널에서 명령을 치라» 고만 했다. 새 콘솔 창은 **진짜 터미널**이라 발급기가 그대로 돌고,
  *  스스로 브라우저를 연다. 로그인하면 그 창에 토큰이 나오고, 사용자는 그걸 화면에 붙여넣는다(저장·확인은 `finishClaudeTokenIssue`).
@@ -134,7 +134,7 @@ export const consoleIssuerCommand = (): { bin: string; args: string[] } => ({
 });
 
 const launchConsoleIssuer = async (issuer?: readonly string[]): Promise<ClaudeIssueBegin> => {
-  // ★창 안에서는 날것의 `claude setup-token` 이 아니라 **우리 `claude-auth`** 를 돌린다 (2026-10-10 정태님: «터미널 claude-auth 는
+  // ★창 안에서는 날것의 `claude setup-token` 이 아니라 **우리 `claude-auth`** 를 돌린다 (2026-10-10 사용자: «터미널 claude-auth 는
   //  마지막에 토큰도 자동으로 들어가던데»). 그게 발급기 출력에서 토큰을 집어 확인·저장까지 한다 — 붙여넣을 일이 없다.
   //  자동이 안 되면 그 창이 붙여넣기를 묻고, 화면의 붙여넣기 칸도 예비로 남는다. 홈은 이 데몬의 홈으로 못박는다.
   //  (claude-auth 는 홈 .env 를 스스로 다시 읽는다 — 아래 자격 env 제거는 «데몬 프로세스의 것을 창에 섞지 않는다» 까지다.)

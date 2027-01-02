@@ -38,7 +38,7 @@ import { appRoot } from "../paths.js";
 import { isBundledRoot, type LoadedPlugin } from "./loader.js";
 
 /**
- * **코어가 수명을 맡기는 번들 플러그인 도구** (2026-11-30, 정태님 «개발본에 적용 · 별도 대기 상한 없음», 설계
+ * **코어가 수명을 맡기는 번들 플러그인 도구** (2026-11-30, 사용자 «개발본에 적용 · 별도 대기 상한 없음», 설계
  * `docs/decisions/2026-11-30-computer-use-yield-to-human.md` §16·§17).
  *
  * ★목록은 **신뢰 결정**이라 판정식으로 바꿀 수 없다 — 그래서 여기 한 곳에만 둔다. 이 도구들은 Codex·OpenAI 브리지에서 잡 소유 천장

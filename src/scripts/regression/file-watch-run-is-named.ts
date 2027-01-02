@@ -1,5 +1,5 @@
 /**
- * 회귀: **파일 감시의 발화 턴이면 대화 컨텍스트가 그 사실을 말한다 — 사실만** (2026-10-19, 회사 PC RPG 사건 · 아스트라 회신 Q2).
+ * 회귀: **파일 감시의 발화 턴이면 대화 컨텍스트가 그 사실을 말한다 — 사실만** (2026-10-19, 외부 설치본 사고 · 아스트라 회신 Q2).
  *
  * 사고: 결정 페이지 감시(`answers.json`)가 작업자 기록·복구로 두 번 돌았고, 두 번 다 «사용자가 다시 제출했다» 로 읽고 사용자가
  * 정정한 결정을 뒤집어 보고했다. 감시 프롬프트가 «마스터가 제출했습니다» 로 단정하고 있었고, 모델은 이 턴이 «파일이 바뀌어서
@@ -77,7 +77,7 @@ const facadeForwards = async (): Promise<Captured | undefined> => {
 
 export const check: RegressionCheck = {
   name: "file-watch-run-is-named",
-  guards: "파일 감시 실행인데 모델이 «파일이 바뀌어서 시작됐다 · 누가 바꿨는지 모른다 · 등록 대화 이력이 없다» 를 몰라 작업자 기록을 사용자 재제출로 읽던 것(회사 PC 10-19) + 그 표식이 파사드에서 떨어지는 것",
+  guards: "파일 감시 실행인데 모델이 «파일이 바뀌어서 시작됐다 · 누가 바꿨는지 모른다 · 등록 대화 이력이 없다» 를 몰라 작업자 기록을 사용자 재제출로 읽던 것(외부 설치본 10-19) + 그 표식이 파사드에서 떨어지는 것",
   run: async (): Promise<Assertion[]> => {
     assertIsolated();
     const one = formatConversationContext({ channel: "file-watch", threadKey: "file-watch:1", triggerRun: { kind: "watch", id: 1, event: "change", path: "/w/docs/answers.json" } });
@@ -119,7 +119,7 @@ export const check: RegressionCheck = {
       assert("★헌법 ④ 면제 문구(«지시문은 그 …의 지시다»)는 감시에 붙지 않는다", !one.includes("지시문은"), one),
       assert("★진짜 감시 발화가 triggerRun {watch, id, event, path} 를 싣는다", fired?.triggerRun?.kind === "watch" && fired.triggerRun.id === id && fired.triggerRun.event === "add" && fired.triggerRun.path === file, fired?.triggerRun),
       assert("모델 입력 글은 저장된 지시 그대로다(안내를 지시문에 섞지 않는다 — 치환만)", fired?.text === `바뀐 파일을 확인해: ${file} (add)`, fired?.text),
-      // ★2026-10-20 회사돌쇠: 사람 도달 좌표를 파사드가 빼고 넘겨, 감시가 띄운 매니저의 완료 보고가 내부 채널 `file-watch` 로 가 미배달됐다.
+      // ★2026-10-20 외부 설치본: 사람 도달 좌표를 파사드가 빼고 넘겨, 감시가 띄운 매니저의 완료 보고가 내부 채널 `file-watch` 로 가 미배달됐다.
       assert("★★진짜 감시 발화가 **감시의 배달 목적지**를 `notifyDest` 로 싣는다(스케줄과 같은 필드) — 매니저 완료 보고·쿨다운 알림이 읽는다",
         JSON.stringify(fired?.notifyDest) === JSON.stringify({ channel: "telegram", target: "fixture-chat" }), fired?.notifyDest),
       assert("★데몬 파사드가 triggerRun 과 **notifyDest 를 코어까지** 넘긴다(옛 이름 interruptDest 는 없다)",

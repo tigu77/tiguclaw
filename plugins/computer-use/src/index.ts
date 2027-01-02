@@ -377,11 +377,11 @@ const captureScene = async (
   const outPath = path.join(dir, frameName(owner, at, frameId));
 
   // ★탐침이 남긴 **판정 수치**를 로그에 싣는다(Windows: 화면 수·전달 크기·DPI 선언).
-  //  로그가 1차 진단면인 기계들이 있고(회사돌쇠·회사 PC는 원격이 안 된다), 거기선
+  //  로그가 1차 진단면인 기계들이 있고(외부 설치본은 원격이 안 된다), 거기선
   //  «됐다/안 됐다» 만으론 못 고친다([[feedback_logs_must_stand_alone]]).
   if (probe.ok && probe.info !== undefined) host?.log(`관측 환경 ${probe.info}`);
 
-  // ★**화면 밖 좌표는 찍지 않는다** (2026-09-17, 회사돌쇠 실기 P2). `{x:100000,y:100000}`
+  // ★**화면 밖 좌표는 찍지 않는다** (2026-09-17, 외부 설치본 실기 P2). `{x:100000,y:100000}`
   //  이 «성공한 관측» 으로 돌아왔다 — Windows `CopyFromScreen` 은 화면 밖을 검게 채울 뿐
   //  실패하지 않는다. 그림의 검은색으로 판정하는 게 아니라, **아는 화면 배치로** 가른다.
   //  ★판정은 `checkTarget` **한 곳**이고, 실행부는 그걸 통과한 값만 받는다(타입이 강제).
@@ -426,7 +426,7 @@ const captureScene = async (
   // ★**프레임을 등록한다** — 여기가 «관측 → 조작» 의 이음매다(§14-3). 기하를 못 내면
   //  등록하지 않는다: 좌표를 지어내느니 «그 화면을 모른다» 가 낫다.
   // ★**찍은 그 화면**의 기하를 쓴다 — `screens[0]` 을 무조건 쓰면 보조 화면 좌표가
-  //  조용히 주 화면으로 풀린다(2026-09-18, 회사돌쇠 4차).
+  //  조용히 주 화면으로 풀린다(2026-09-18, 외부 검토 4차).
   if (generation !== w.desktop.frames) return textOnly("촬영 중 조작이 끝나 이전 그림을 폐기했습니다. look으로 다시 관측하세요.");
   const previousFrame = w.desktop.frames.get(owner)?.[0];
   const screen = probe.ok ? screenForTarget(okTarget.target, probe.screens) : null;
@@ -551,7 +551,7 @@ const makeTool = (w: Wiring, host?: PluginHost) =>
       "다른 모니터를 보려면 `display` 를 2, 3… 으로 주세요(없는 번호면 몇 개인지 알려줍니다).\n" +
       "★전체 화면은 **긴 변 1600px 로 줄여서** 보여줍니다 — 작은 글자·커서 위치·창 신호등 색 같은 " +
       "**작은 단서는 이 해상도에서 안 보입니다.** 그런 걸 확인해야 하면 `region` 으로 **확대해서** 보세요.\n" +
-      // ★**좌표 계약은 도구 본문에 있어야 한다** (2026-09-18, 회사돌쇠 5차). 종전엔 `region`
+      // ★**좌표 계약은 도구 본문에 있어야 한다** (2026-09-18, 외부 검토 5차). 종전엔 `region`
       //  매개변수 설명에만 있었고, 본문만 읽은 쪽은 «전역 화면 좌표» 로 짐작했다. 이 도구에서
       //  좌표계는 부수 정보가 아니라 **쓰는 법 그 자체**다.
       "★**좌표는 언제나 «직전 관측 그림의 픽셀»입니다** — 화면 좌표(전역 데스크톱 좌표)가 " +
@@ -631,7 +631,7 @@ const makeTool = (w: Wiring, host?: PluginHost) =>
           // ★★**거절하지 않는다 — 전체 화면을 찍어 «다음 수» 를 쥐여 준다** (2026-09-20).
           //  종전엔 «`region` 과 `frameId` 를 **빼고** 부르세요» 라고 안내만 했다. 그 안내는
           //  정확했는데 **모델이 필드를 뺄 수가 없었다** — 스키마를 빈 값으로 채워 보낸다.
-          //  실측(정태님 기계, 이 판 직전): `look(display=1, region={0,0,1,1}, frameId="")`
+          //  실측(사용자 기계, 이 판 직전): `look(display=1, region={0,0,1,1}, frameId="")`
           //  를 **39번 · 2시간 15분**. 그 전엔 같은 부류로 **720번 · 101분**이었고, 그때
           //  처방이 바로 이 안내문이었다 — **두 번째로 같은 자리에서 돈 것이다.**
           //  ★그러니 안내를 더 잘 쓰는 게 답이 아니다. 모델이 구조적으로 못 하는 일을
@@ -696,7 +696,7 @@ const makeTool = (w: Wiring, host?: PluginHost) =>
         }
         const rect = imageRectToScreen(args.region, fc.frame.geometry);
         if (rect === null) {
-          // ★**무엇과 견줘서 밖인지 말한다** (2026-09-18, 회사돌쇠 5차). 종전 문구는
+          // ★**무엇과 견줘서 밖인지 말한다** (2026-09-18, 외부 검토 5차). 종전 문구는
           //  «밖이다» 만 말해서, 전역 화면 좌표를 준 쪽이 자기 실수를 못 짚었다. 그림 크기를
           //  같이 주면 «내 숫자가 이 범위를 한참 넘네» 가 한눈에 보인다.
           const d = fc.frame.geometry.deliveredPx;
@@ -1185,7 +1185,7 @@ const runStepsIn = async (
   if (cancelled()) return cancelledBeforeInput();
   if (!perm.ok) {
     host?.log(`조작 거절 — 권한(${perm.reason})`);
-    // ★★**«사유» 는 같아도 «고치는 법» 은 플랫폼마다 다르다** (2026-09-18, 회사돌쇠 3차).
+    // ★★**«사유» 는 같아도 «고치는 법» 은 플랫폼마다 다르다** (2026-09-18, 외부 검토 3차).
     //  Windows 는 `no-permission` 을 **데스크톱 세션 부재**에 쓰는데 거기엔 그런 설정이 없다.
     return textOnly(
       perm.reason !== "no-permission"
@@ -1419,7 +1419,7 @@ const runStepsIn = async (
       call.posting = false;
     }
     w.desktop.lastSelfInputMs = Date.now();
-    // ★★**판독이 먼저다 — 그 다음에 장부를 줄인다** (2026-09-20, 회사돌쇠 독립 검토).
+    // ★★**판독이 먼저다 — 그 다음에 장부를 줄인다** (2026-09-20, 외부 독립 검토).
     //  종전엔 `sent.ok` 만 보고 장부를 «끝까지 갔을 때 남는 것»(`holds`)으로 줄인 **뒤에**
     //  결과를 읽었다. 그런데 **전면 창 가드의 중단은 자식이 «정상 종료» 하는 부분 실행**이다
     //  (`ok:true` + `stopped`). 그래서 `keydown shift → keyup shift` 가 2번째 직전에 멈추면,
@@ -1700,7 +1700,7 @@ export const createTools = (
 const TURN_END_EVENTS = ["llm.turn_done", "llm.turn_error"] as const;
 
 /**
- * **작업이 끝나면 표시를 바로 내린다** (2026-11-25, 정태님 «다 끝났는데 조작표시가 바로 사라지지 않고»).
+ * **작업이 끝나면 표시를 바로 내린다** (2026-11-25, 사용자 «다 끝났는데 조작표시가 바로 사라지지 않고»).
  *
  * ★이벤트의 `threadKey` 는 조작 소유자(`host.turn.threadKey`)와 **같은 값**이다 — 둘 다 같은 `runRegionA` 입력에서 온다
  *  (메인 대화 · 매니저 `worker:<id>` · 서브 `agent:<id>`, `src/core/llm-runtime/index.ts` 의 MCP 좌표와 턴 이벤트 발행).

@@ -629,8 +629,6 @@
   "proj.assets.none": "없음",
   "proj.assets.skills": "🛠️ 전용 스킬",
   "gauge.aria": "컨텍스트 사용률 {v}",
-  "gauge.basis.effective": "기준: 이 요청에 적용된 유효 창",
-  "gauge.basis.modelMax": "기준: 모델 최대치(유효 창을 몰라 대신 표시)",
   "gauge.basis.unknown": "기준을 알 수 없어 입력량만 표시합니다",
   "gauge.count": "압축 {n}회",
   "gauge.countMin": "압축 {n}회 이상",

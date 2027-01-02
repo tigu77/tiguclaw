@@ -92,7 +92,7 @@ export const createMcpAdminMcpServer = (turnCwd?: string): McpSdkServerConfigWit
               ? path.resolve(turnCwd ?? getPaths().home, args.path.trim())
               : undefined;
           // ★전역 등록 가드 (2026-08-07 사용자 지정: "프로젝트 레벨 전용 MCP 를 전역에 추가하면
-          //  안 돼"). 실사고: 회사 PC 에 Unity MCP 가 **전역+프로젝트 양쪽**에 등록돼, 전역판이
+          //  안 돼"). 실사고: 외부 설치본에 Unity MCP 가 **전역+프로젝트 양쪽**에 등록돼, 전역판이
           //  매 부팅 `연결 실패 — skip` 을 냈다. Unity 와 무관한 대화에도 딸려 붙는다 = 오염.
           //
           //  ★이름 목록이 아니라 **판정**이다: command·args 가 **등록된 프로젝트 폴더 안**을

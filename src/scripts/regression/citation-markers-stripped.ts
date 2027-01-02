@@ -1,5 +1,5 @@
 /**
- * 회귀: **Codex 웹 검색 인용 표식이 화면·텔레그램·기록에 남지 않는다** (2026-10-01 — 회사돌쇠 실사용 신고).
+ * 회귀: **Codex 웹 검색 인용 표식이 화면·텔레그램·기록에 남지 않는다** (2026-10-01 — 외부 설치본 실사용 신고).
  *
  * 사고: 웹 검색을 쓴 Codex 답 끝에 `. citeturn0search1turn0search6` 가 붙어 나갔다. 백엔드가 출처 자리를 사설 영역 문자
  *  `U+E200 cite U+E202 turn0search… U+E201` 로 끼우는데, 제어 문자는 안 보이고 글자만 남는다. 실험에서도 116회 중 1회 재현.
@@ -19,7 +19,7 @@ export const check: RegressionCheck = {
   guards: "Codex 웹 검색 인용 표식(U+E200 cite …)이 답 끝에 «citeturn0search1turn0search6» 로 남아 화면·텔레그램·기록에 나가던 것",
   run: async (): Promise<Assertion[]> => {
     const out: Assertion[] = [];
-    // 실제 로그의 꼬리(회사돌쇠 10-01) 모양 그대로.
+    // 실제 로그의 꼬리(외부 설치본 10-01) 모양 그대로.
     const real = `이어가겠습니다. ${O}cite${S}turn0search0${C}`;
     const multi = `확인했습니다. ${O}cite${S}turn0search1${S}turn0search6${C} 다음 문장.`;
     const other = `${O}entity${S}["company","오픈AI"]${C} 소식`;

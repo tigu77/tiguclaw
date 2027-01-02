@@ -1,5 +1,5 @@
 /**
- * 회귀: **`docs/` 는 허용목록이고, 그 목록은 조용히 낡지 않는다** (2026-09-02 정태님 지적).
+ * 회귀: **`docs/` 는 허용목록이고, 그 목록은 조용히 낡지 않는다** (2026-09-02 사용자 지적).
  *
  * ★뒤집은 이유: 종전엔 EXCLUDE 목록이었다 — `roadmap.md`·`decisions/`·`architecture.md`·
  *  `vision*.md`·`distribution-plan.md` 여섯을 **손으로** 빼고 나머지는 다 나갔다.
@@ -32,7 +32,7 @@ const KNOWN_INTERNAL = new Set([
   "distribution-plan.md",
   "vision.md",
   "vision-business.md",
-  // 플랫폼 장기 방향 — 내부 전략(경쟁·수익 구조·단계별 계획). 2026-09-07 정태님 작성.
+  // 플랫폼 장기 방향 — 내부 전략(경쟁·수익 구조·단계별 계획). 2026-09-07 사용자 작성.
   "platform-roadmap.md",
 ]);
 

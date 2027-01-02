@@ -6,7 +6,7 @@
  *  밖에서 먼저 죽이는 길은 비서가 셸로 부를 때 CLI 까지 죽였다(10-18 재검토 P2) — 그래서 판단을 **뜨는 감독자** 쪽에 둔다.
  * 본다: 판정 함수(`winSupervisorIsDuplicate`) — 이 홈만 · 먼저 뜬 쪽이 남는다 · 동시면 PID 작은 쪽 · 질의가 비면 종전처럼 뜬다 ·
  *  그리고 `runSupervise` 가 데몬을 띄우기 **전에** 그 판정을 부른다(순서가 계약).
- * 등급: **동작**(판정) + 배선(순서) — 실제 프로세스 기동은 집 윈도우 샌드박스 몫.
+ * 등급: **동작**(판정) + 배선(순서) — 실제 프로세스 기동은 윈도우 샌드박스 몫.
  */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";

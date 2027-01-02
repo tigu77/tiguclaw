@@ -49,14 +49,14 @@ export const check: RegressionCheck = {
     const r = await carryForkConclusion(K, { channel: CH }, { runTurn: handler, deliver });
     await new Promise((res) => setTimeout(res, 20)); // ②는 줄에 넣고 돌아온다
     const [a, b] = seen;
-    // ★②도 합성이다 (10-15 정태님 «시스템적인 메시지 알림 같아») — 비서에게 하는 당부가 사용자 말풍선에 사용자 이름으로 뜨던 것.
+    // ★②도 합성이다 (10-15 사용자 «시스템적인 메시지 알림 같아») — 비서에게 하는 당부가 사용자 말풍선에 사용자 이름으로 뜨던 것.
     //  원래 대화의 비서가 알림으로 받고, 화면엔 «무엇을 받았는지» 알리는 비서 답만 남는다(백그라운드 작업 완료 알림과 같은 모양).
     out.push(assert("★★① 가지 턴(합성·가지 지정)으로 결론을 받고 ② 원래 대화의 비서에게 **합성 알림**으로 전한다(사용자 말풍선 없음 · 가지 이름·결론 포함 · 원래 대화 지정) · 결과에 원래 대화 이름",
       r.ok && r.parentKey === P && r.parentName === "여행 계획" && seen.length === 2 &&
         a!.threadKey === K && a!.synthetic === true && a!.session?.explicitSessionId === K && a!.turnOrigin === "fork-carry" &&
         b!.threadKey === P && b!.synthetic === true && b!.session?.explicitSessionId === P && b!.turnOrigin !== "fork-carry" &&
         b!.text.includes("결론: 3박 4일") && b!.text.includes("여행 계획 (2)") &&
-        // 정리 지시: **빠짐없이** + 경계 = 가지에서 처음 보낸 메시지(갈라지기 전 메시지가 아니다 · 10-15 정태님 «충분히 정리해서 넘기는 거지?»)
+        // 정리 지시: **빠짐없이** + 경계 = 가지에서 처음 보낸 메시지(갈라지기 전 메시지가 아니다 · 10-15 사용자 «충분히 정리해서 넘기는 거지?»)
         a!.text.includes("빠짐없이") && a!.text.includes("가지에서 처음 보낸 말") && !a!.text.includes("갈라지기 전 메시지"),
       { r, turns: seen.map((m) => ({ tk: m.threadKey === K ? "K" : m.threadKey === P ? "P" : m.threadKey, synthetic: m.synthetic, origin: m.turnOrigin, text: m.text.slice(0, 40) })) }));
 
@@ -159,7 +159,7 @@ export const check: RegressionCheck = {
     out.push(assert("★`/fork back` 이 실패하면 방이 가지로 돌아가고 «다시 해 주세요» 를 말한다",
       getChannelSessionBinding("telegram", "chat-carry-2") === K && replies.length === 2, { bound: getChannelSessionBinding("telegram", "chat-carry-2") === K ? "K" : "P", replies }));
 
-    // ★다시 보내면 **지난번 보낸 뒤**만 (10-15 정태님 «보낸 부분까지는 저장되고 다시 보내면 그 이후의 내용을»).
+    // ★다시 보내면 **지난번 보낸 뒤**만 (10-15 사용자 «보낸 부분까지는 저장되고 다시 보내면 그 이후의 내용을»).
     //  보내기는 가지 화면에 `thread.carried` 구분선을 남기고(대화 가시 이벤트 → chat_log), 다음 보내기는 그 뒤 첫 사용자 메시지부터 정리한다.
     //  새 대화가 없으면 가지 비서를 부르지 않는다(헛턴·같은 결론 중복). 적재는 이벤트 영속기(`event-persist`)가 한다 — 여기선 그 한 줄을 흉내 낸다.
     {
@@ -198,7 +198,7 @@ export const check: RegressionCheck = {
             c3.ok && asks[1]!.includes("두 번째 이야기") && !asks[1]!.includes("첫 이야기") && asks[1]!.includes("이미 한 번 이상") &&
             asks[0]!.includes("첫 이야기") && !asks[0]!.includes("이미 한 번 이상"),
           { c1: c1.ok, c2, c3: c3.ok, marks: marks.length, asks: asks.map((x) => x.slice(0, 120)) }));
-        // ★보낸 뒤 **매니저가 끝났다** — 사용자 말 없이 비서 보고만 남는다(숨은 완료 알림 + 보고). 그것도 새 내용이다(10-15 정태님
+        // ★보낸 뒤 **매니저가 끝났다** — 사용자 말 없이 비서 보고만 남는다(숨은 완료 알림 + 보고). 그것도 새 내용이다(10-15 사용자
         //  «매니저들이 엄청나게 작업을 했어»). 진행 통지(notice)만 있으면 새 내용이 아니다.
         recordChatMessage({ threadKey: K3, channel: "dashboard", role: "assistant", text: "매니저 결과 — 보고서 docs/r.md 작성", ts: Date.now() + 30 } as never);
         const c4 = await carryForkConclusion(K3, { channel: CH }, { runTurn: h3, deliver });

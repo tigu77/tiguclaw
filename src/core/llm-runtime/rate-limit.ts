@@ -30,7 +30,7 @@ export const isRateLimited = (errStr: string): boolean =>
   );
 
 /**
- * **구조화된 한도 신호** — 어댑터가 오류에 «언제까지 막혔나» 를 실어 보낸다 (2026-10-10 정태님: «메시지로 인식하는 거였어? 다른 좋은 방법은?»).
+ * **구조화된 한도 신호** — 어댑터가 오류에 «언제까지 막혔나» 를 실어 보낸다 (2026-10-10 사용자: «메시지로 인식하는 거였어? 다른 좋은 방법은?»).
  * ★문구 판독(위 `isRateLimited`·아래 `parseCooldownMs`)은 업스트림이 문장을 조금만 바꿔도 놓친다 — v0.68 이 «hit your **weekly** limit»
  *  을 못 읽어 주간 한도 동안 매 턴 claude 를 다시 두드렸다. claude SDK 는 턴 중에 `rate_limit_event`(status·resetsAt epoch)를 주므로
  *  거절(`rejected`)이면 그 시각을 그대로 쓴다. 문구 판독은 신호가 없을 때(다른 어댑터·옛 SDK)의 보조로 남는다.
@@ -134,7 +134,7 @@ export class ExecutorUnavailableError extends ProviderUnavailableError {
  * ★왜 나누나: 같은 "실패"라도 **누가 죽었는지**가 다르고, 그래서 대책이 다르다.
  *  - 한도(`isRateLimited`) = **계정**이 막혔다 → 그 provider 전체를 쉬어야 한다.
  *  - 과부하(여기)        = **그 모델**이 막혔다 → 풀의 **다른 모델**로 옮기면 즉시 산다.
- *  실측(2026-08-11 회사 PC): `server_is_overloaded` 39건이 전부 `model=gpt-5.6-sol`
+ *  실측(2026-08-11 외부 설치본): `server_is_overloaded` 39건이 전부 `model=gpt-5.6-sol`
  *  하나였다 — 계정이 막힌 것이었다면 형제 모델도 같이 죽었을 것이다.
  *  ★이 판정은 **분류·보고 전용**이다(자가 점검 문구·실패 분류). 2026-08-13 사용자 결정으로
  *   이걸 근거로 모델을 쉬게 하거나 회전시키지 않는다 — 답하는 모델이 조용히 바뀌면

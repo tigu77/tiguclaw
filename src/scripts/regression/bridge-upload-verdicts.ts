@@ -28,7 +28,7 @@ export const check: RegressionCheck = {
       out.push(assert(name, JSON.stringify(got) === JSON.stringify(want), { got, want }));
     };
 
-    out.push(assert("한도 상수 — 파일 2GiB · 메시지 4GiB(정태님 수락값)", a.STAGED_FILE_MAX === 2 * GiB && a.STAGED_MESSAGE_MAX === 4 * GiB, [a.STAGED_FILE_MAX, a.STAGED_MESSAGE_MAX]));
+    out.push(assert("한도 상수 — 파일 2GiB · 메시지 4GiB(사용자 수락값)", a.STAGED_FILE_MAX === 2 * GiB && a.STAGED_MESSAGE_MAX === 4 * GiB, [a.STAGED_FILE_MAX, a.STAGED_MESSAGE_MAX]));
 
     // ── 생성 ───────────────────────────────────────────────────────────────
     const roomy = { free: 1000 * GiB, total: 1000 * GiB };
@@ -42,7 +42,7 @@ export const check: RegressionCheck = {
     eq("생성: 열린 63개 → 통과 · 64개 → 429", [code(v.uploadCreateVerdict({ ...base, bytes: 10, openCount: 63 })), code(v.uploadCreateVerdict({ ...base, bytes: 10, openCount: 64 })), code(v.uploadCreateVerdict({ ...base, bytes: 10, openCount: 65 }))], ["ok", "429:too-many-uploads", "429:too-many-uploads"]);
     eq("생성: 쿼터 정확히 8GiB → 통과 · +1 → 507", [code(v.uploadCreateVerdict({ ...base, bytes: 2 * GiB, openDeclared: 6 * GiB })), code(v.uploadCreateVerdict({ ...base, bytes: 2 * GiB, openDeclared: 6 * GiB + 1 }))], ["ok", "507:staging-quota"]);
     eq("생성: 남은 공간을 못 재면 → 507(모르고 받지 않는다)", code(v.uploadCreateVerdict({ ...base, bytes: 10, disk: null })), "507:disk-unknown");
-    // ★예비는 없다(2026-12-13 정태님 «그냥 기본 제한만 없애는걸로 하자») — 생성은 «이 파일 + 열린 업로드가 아직 받을 몫이 남은 공간에 들어가나» 만.
+    // ★예비는 없다(2026-12-13 사용자 «그냥 기본 제한만 없애는걸로 하자») — 생성은 «이 파일 + 열린 업로드가 아직 받을 몫이 남은 공간에 들어가나» 만.
     const total = 100 * GiB; // 종전 예비라면 max(2GiB, 5%) = 5GiB 를 남겨야 했다
     const bytes = 1 * GiB;
     const remaining = 3 * GiB;

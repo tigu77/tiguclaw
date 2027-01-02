@@ -41,7 +41,7 @@ export interface WatcherDeps {
     /**
      * 이 턴의 **사람 도달 좌표**(감시의 배달 목적지) — 스케줄 실행기와 같은 필드(`RegionAInput.notifyDest`).
      * 쓰는 곳: 이 턴이 띄운 매니저·서브의 완료 보고 · 쿨다운 알림 · 재시작 중단 통지. 감시 결과 자체는 여기로 자동 push 하지 않는다(아래 dispatch 가 보낸다).
-     * ★2026-10-20 회사돌쇠: 종전엔 `interruptDest` 라는 다른 이름으로 들고 있다가 파사드가 **빼고** 넘겨, 감시가 띄운 매니저의 완료 보고가
+     * ★2026-10-20 외부 설치본: 종전엔 `interruptDest` 라는 다른 이름으로 들고 있다가 파사드가 **빼고** 넘겨, 감시가 띄운 매니저의 완료 보고가
      *  내부 채널 `file-watch` 로 가 미배달됐다(스케줄은 10-xx 부터 이 필드를 실었다 — 같은 판단이 두 플러그인에서 갈렸다).
      */
     notifyDest: { channel: string; target: string | null };
@@ -297,7 +297,7 @@ const fireWatch = async (
     eventPath = merged.path;
   }
   inFlightWatches.add(row.id);
-  // ★한 실행을 로그만으로 따라갈 수 있게(회사 PC 10-19 — 원격 불가라 로그가 1차 진단면): 시작(원인·경로 수) → 이력 정책(파사드) →
+  // ★한 실행을 로그만으로 따라갈 수 있게(외부 설치본 10-19 — 원격 불가라 로그가 1차 진단면): 시작(원인·경로 수) → 이력 정책(파사드) →
   //  끝(결과 길이·배달처·소요) 또는 실패. 경로는 첫 하나와 개수만(합친 발화는 수십 개일 수 있다).
   const paths = eventPath.split("\n");
   const tag = `[file-watch:${row.id}] '${row.label}'`;

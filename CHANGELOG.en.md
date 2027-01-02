@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Revised the to-do list guidance given to the assistant, managers, and sub-agents. It asks each of them to keep a list for their own work and to mark delegated work as done only after checking the result.
 - Badges for adapters provided by plugins no longer start with `plugin:`.
 - On a subscription plugin's detail page, if a limit has reset since it was last checked, you now see that it has reset instead of the old numbers.
+- The context usage details no longer include the line explaining what the percentage is measured against. You still see a note when that isn't known.
 
 ### Fixed
 
@@ -396,7 +397,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.80.0] - 2026-11-01
 
 ### Added
-- A bundled `tiguclaw-bug-report` skill. On request, it turns a problem with Tiguclaw itself into a bug report that can go straight to the developers. It doesn't submit or send anything.
+- A bundled `tiguclaw-bug-report` skill. On request, it turns a problem with tiguclaw itself into a bug report that can go straight to the developers. It doesn't submit or send anything.
 - A bundled `plugin-creator` skill. It helps create and modify plugins, build widgets, and package them for sharing, and only does the step you ask for. Installing, enabling, or sharing happens only when you ask for it separately.
 - Plugins can pass `profile` to `host.ask` to call the model with that profile from the model settings. Only that profile's models are used, with no fallback to other profiles, and a name that can't be selected returns a failure without calling a model. When reported, the result includes the model that actually answered and the usage.
 

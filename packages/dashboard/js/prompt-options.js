@@ -80,7 +80,7 @@
         //  applyPick 이 참조하므로 먼저 생성(행 자체는 버튼 아래에 append).
         const otherRow = document.createElement("div");
         otherRow.className = "prompt-other-row";
-        // ★여러 줄 답을 쓸 수 있게 textarea 다(2026-10-10 정태님: 한 줄 input 이라 Shift+Enter 줄바꿈이 안 되고 바로 보내졌다).
+        // ★여러 줄 답을 쓸 수 있게 textarea 다(2026-10-10 사용자: 한 줄 input 이라 Shift+Enter 줄바꿈이 안 되고 바로 보내졌다).
         const otherInput = document.createElement("textarea");
         otherInput.rows = 1;
         otherInput.className = "prompt-other-input";

@@ -1,5 +1,5 @@
 /**
- * 회귀: **원격 MCP(Streamable HTTP + 토큰 헤더)를 붙인다** (2026-10-18, Claude Code 대비 감사 1번 · 정태님 «다 지원해야지»).
+ * 회귀: **원격 MCP(Streamable HTTP + 토큰 헤더)를 붙인다** (2026-10-18, Claude Code 대비 감사 1번 · 사용자 «다 지원해야지»).
  *
  * 사고: `add_mcp_server` 가 url 이면 **무조건 SSE** 로 저장했고, Codex·OpenAI 브리지는 stdio·SSE 만 알며 SSE 에도 헤더를 안 넘겼다 —
  *  GitHub·Linear·Notion 류 지금 표준(HTTP + 토큰) 원격 서버에 붙을 길이 없었다. Claude Code 는 `--transport http` 로 된다.

@@ -64,7 +64,7 @@ export const markHandedOff = (guard: ReplayGuard | undefined): void => {
 };
 
 /**
- * **재실행 안전 판정 — 외부 MCP 는 이름으로 추정하지 않는다** (2026-09-15 회사 아스트라 지적).
+ * **재실행 안전 판정 — 외부 MCP 는 이름으로 추정하지 않는다** (2026-09-15 외부 검토 지적).
  *
  * ★종전엔 codex 만 «외부 MCP 면 무조건 부작용으로 본다» 를 지켰고 claude·openai 는
  *  `isReadOnlyTool(이름)` 만 봤다. 그래서 서드파티 MCP 가 `get_*`·`list_*` 처럼 **읽기처럼

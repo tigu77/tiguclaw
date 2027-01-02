@@ -282,7 +282,7 @@ const sendChunk = async (
 const sendFailureCause = (e: unknown): unknown => (e instanceof PartialChunkSend ? e.original : e);
 
 /**
- * ★유실을 **판정 수치와 함께** 남긴다 (2026-08-06) — 종전엔 종류만 적혀 있어, 원격 인스턴스(회사 PC 는
+ * ★유실을 **판정 수치와 함께** 남긴다 (2026-08-06) — 종전엔 종류만 적혀 있어, 원격 인스턴스(외부 설치본은
  *  접속 불가)에서 "안 왔다" 를 로그로 확인할 수 없었다. 몇 번째 청크가·전체 몇 개 중·얼마짜리가 못 갔는지가 진단의 재료다.
  *  평문 토막 일부가 갔으면 어느 토막부터 못 갔는지·앞서 몇 통 갔는지까지(2026-11-23 C2).
  */
@@ -1208,7 +1208,7 @@ export default class TelegramChannel implements Channel {
         targetId !== undefined
           ? { id: targetId, role: repliedMsg?.from?.is_bot === true ? ("assistant" as const) : ("user" as const) }
           : undefined;
-      // ★답장으로 세션이 갈렸으면 **답에 그 세션을 적는다** (2026-09-04 정태님 신고:
+      // ★답장으로 세션이 갈렸으면 **답에 그 세션을 적는다** (2026-09-04 사용자 신고:
       //  "답글로 보냈을 때 응답에 세션 이름이 안 붙더라"). 합성은 `replyAndRecord` 안에
       //  있고 이름 규칙은 core 의 `outboundSessionLabel` 하나다 — 갈리지 않은 평소 대화는 글자 하나
       //  안 바뀐다(갈린 세션이 기본 세션이어도 붙는다, 2026-10-26). 여기선 **신호만** 넘긴다.

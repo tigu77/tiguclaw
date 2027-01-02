@@ -2,7 +2,7 @@
  * 온보딩의 도착점 — **대시보드에서 첫 대화를 할 수 있는 상태**까지 (2026-10-16, 아스트라 인계 «대시보드 중심 온보딩»).
  *
  * ★종전 `tiguclaw onboard` 는 doctor 결과를 버리고 무조건 «Onboard complete!» 를 찍은 뒤 «텔레그램 봇에게 말해 보라» 로 끝났다.
- *  텔레그램을 안 쓴 사용자는 다음에 뭘 할지 몰랐고, 서비스가 안 떴어도 완료라고 했다. 대시보드가 주 화면이다(정태님).
+ *  텔레그램을 안 쓴 사용자는 다음에 뭘 할지 몰랐고, 서비스가 안 떴어도 완료라고 했다. 대시보드가 주 화면이다(사용자).
  *
  * 리프 모듈이다 — CLI(`src/cli.ts`)를 import 하면 회귀가 판정을 실행할 수 없다(import 가 CLI 를 돈다, onboard-provider 와 같은 이유).
  */
@@ -186,7 +186,7 @@ export const systemOpener = (platform: NodeJS.Platform): string =>
 
 /**
  * **주소(URL)** 를 기본 브라우저로 여는 명령 — 순수 함수(회귀가 직접 잰다).
- *  ★Windows 는 `explorer` 가 아니라 `rundll32 url.dll,FileProtocolHandler` 다(2026-10-21 정태님: «codex-auth 가 브라우저 대신 탐색기를 띄운다»).
+ *  ★Windows 는 `explorer` 가 아니라 `rundll32 url.dll,FileProtocolHandler` 다(2026-10-21 사용자: «codex-auth 가 브라우저 대신 탐색기를 띄운다»).
  *   `explorer <url>` 은 문서에 없는 동작이라, 받아들이지 못하는 주소(긴 OAuth 주소 등)면 기본 폴더 탐색기를 띄운다. FileProtocolHandler 는
  *   셸 없이 주소의 연결 프로그램(기본 브라우저)을 부른다 — Go `pkg/browser` 등이 쓰는 방식. 파일·폴더 열기는 `systemOpener`(explorer) 그대로.
  */

@@ -205,7 +205,7 @@ const serveGatewayChatReserved = async (
     ...gatewayTools, // 함수콜 패스스루(externalTools/externalToolChoice, 없으면 미주입).
   };
   // ── 게이트웨이 호출 기록 (2026-08-10) ────────────────────────────────
-  // ★게이트웨이는 **외부에 열린 표면**인데 정태님이 볼 자리가 없었다: transcripts 0건
+  // ★게이트웨이는 **외부에 열린 표면**인데 사용자가 볼 자리가 없었다: transcripts 0건
   //  (internal:true 라 의도적으로 안 남긴다 — 앱 데이터를 우리 DB 에 쌓을 이유가 없다),
   //  events 는 llm.activity 뿐. "누가·언제·뭘·얼마나 썼나" 조차 남지 않았다.
   //  엔드포인트가 2026-08-01 에 같은 병을 앓고 고쳤다(endpoint.call 을 SKIP 에서 뺌).

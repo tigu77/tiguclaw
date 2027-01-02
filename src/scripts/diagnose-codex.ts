@@ -1,7 +1,7 @@
 /**
  * diagnose-codex — **가벼운 요청 vs 무거운 요청** A/B (2026-07-30, 2026-07-31 중복 제거).
  *
- * 왜 있나: 회사 인스턴스에서 codex 가 `error/server_is_overloaded` 로 계속 실패하는데
+ * 왜 있나: 외부 설치본에서 codex 가 `error/server_is_overloaded` 로 계속 실패하는데
  * **공식 Codex CLI 는 같은 계정·같은 머신에서 정상**이었다. 남은 가설이
  * "부하 시 **무겁고 낯선 요청**이 먼저 셰딩된다" 였고, 그걸 가르려고 만들었다.
  *

@@ -113,7 +113,7 @@ export const loadHomeEnv = (): void => {
   // ★즉시 찍지 않는다 (2026-08-01 A4b). 이 모듈은 **import 부작용**이라 진입점의
   //  `initFileLogging()` 보다 **먼저** 돈다 — 그래서 이 줄은 데몬 로그 파일에 영원히
   //  안 남았다(부팅 206회 중 0건, launchd.out 에만 373건). 하필 "어느 .env 를 쓰는가" 는
-  //  409 봇 충돌 사고의 전제였고, 윈도우·회사 PC 는 launchd.out 자체가 없어 어디에도 안 남는다.
+  //  409 봇 충돌 사고의 전제였고, 윈도우·외부 설치본은 launchd.out 자체가 없어 어디에도 안 남는다.
   //  로그가 1차 진단면이므로 **로깅이 준비된 뒤** 찍는다.
   //  setImmediate = 진입점이 명시 flush 를 안 하는 CLI·스크립트용 폴백. 데몬은
   //  initFileLogging 직후 명시 호출로 **결정적으로** 찍는다(top-level await 유무 무관).

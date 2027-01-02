@@ -137,7 +137,7 @@ export const check: RegressionCheck = {
         ),
       );
     }
-    // ★성공 안내가 **하지 않은 검사를 했다고** 말하지 않는다 (2026-09-29 정태님: «유저한테 굳이 안 알려도»).
+    // ★성공 안내가 **하지 않은 검사를 했다고** 말하지 않는다 (2026-09-29 사용자: «유저한테 굳이 안 알려도»).
     //  typecheck 는 2026-07-02 부터 조언(막지 않음)이라 «typecheck 게이트 통과» 는 실패·미실행 때도 찍히는 거짓이었다.
     {
       const claims = [tool, rd("src/index.ts"), rd("src/core/llm-runtime/capabilities/find-capabilities-mcp.ts")]

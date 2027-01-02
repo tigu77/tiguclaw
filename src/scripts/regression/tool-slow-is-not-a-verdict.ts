@@ -26,7 +26,7 @@ const run = async (): Promise<Assertion[]> => {
   const worker = formatToolSlowNotice({
     tool: "Bash",
     secs: 180,
-    jobLabel: "VoxelBuilder G3 멀티모달 품질 마감",
+    jobLabel: "SampleApp G3 멀티모달 품질 마감",
   });
   const main = formatToolSlowNotice({ tool: "Bash", secs: 180 });
 
@@ -71,7 +71,7 @@ const run = async (): Promise<Assertion[]> => {
   out.push(
     assert(
       "경과 초와 도구 이름이 실린다",
-      worker.includes("180s") && worker.includes("Bash") && worker.includes("VoxelBuilder"),
+      worker.includes("180s") && worker.includes("Bash") && worker.includes("SampleApp"),
       worker.slice(0, 60),
     ),
   );

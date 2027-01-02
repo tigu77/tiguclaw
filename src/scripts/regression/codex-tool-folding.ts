@@ -124,7 +124,7 @@ export const check: RegressionCheck = {
       gate: /process\.env\.CODEX_TOOL_SEARCH !== "0" && catalogSupportsToolSearch\("codex", model\) === true/.test(a),
       // 외부 MCP 서버 도구는 표식이 없어도 접는다(빈 힌트 = 설명엔 이름만) · read_past_tool_result 는 Codex 에서 펼친다(2026-10-18 결정).
       externalFolded: /externalServerToolNames\.has\(tool\.name\) \? "" : null/.test(a),
-      // read_past_tool_result 를 따로 펼치는 예외가 없다 — Claude 와 같이 접힌다(2026-10-19 정태님).
+      // read_past_tool_result 를 따로 펼치는 예외가 없다 — Claude 와 같이 접힌다(2026-10-19 사용자).
       recallSameAsClaude: !/tool\.name === "read_past_tool_result"/.test(a),
       searchToolOnlyWhenFolded: /\.\.\.\(toolFolding\.searchTool \? \[\{ type: "tool_search" as const \}\] : \[\]\)/.test(a),
       // 보낼 사본에서 — 도구 없는 요청(마무리)·접기 꺼짐이면 흔적 전부 빼기, 아니면 이력 복원.

@@ -1,5 +1,5 @@
 /**
- * 회귀: **전체 작업 목록이 작업을 지목할 재료를 준다** (2026-10-20 회사돌쇠 전달본 P2).
+ * 회귀: **전체 작업 목록이 작업을 지목할 재료를 준다** (2026-10-20 외부 설치본 전달본 P2).
  *
  * 사고: 감시 대화(`file-watch:3`)가 띄운 매니저를 원래 대화의 비서가 멈추려다 이름 지목이 거절됐다(이름은 이 대화 안에서만 — 동명 보호).
  *  그런데 `list_all_workers` 는 이름·상태·경과·«이 대화/다른 대화» 만 보여, 다른 대화의 작업을 정확히 가리킬 id 가 화면에 없었다.
@@ -16,7 +16,7 @@ const textOf = (r: { content?: { text?: string }[] }): string => (r.content ?? [
 
 export const check: RegressionCheck = {
   name: "list-all-workers-identifies",
-  guards: "전체 작업 목록에 id·속한 대화·부모가 없어 다른 대화(감시 대화 등)의 작업을 정확히 지목할 재료가 없던 것(회사돌쇠 10-20)",
+  guards: "전체 작업 목록에 id·속한 대화·부모가 없어 다른 대화(감시 대화 등)의 작업을 정확히 지목할 재료가 없던 것(외부 설치본 10-20)",
   run: async (): Promise<Assertion[]> => {
     assertIsolated();
     __resetJobsForTest();

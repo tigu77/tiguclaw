@@ -99,7 +99,7 @@
         };
       });
     for (const [key, rows] of [["timers", timerRows], ["jobs", jobRows], ["shells", shellRows]]) {
-      if (rows.length === 0) continue; // ★0개인 묶음은 안 그린다(정태님 10-21)
+      if (rows.length === 0) continue; // ★0개인 묶음은 안 그린다(사용자 10-21)
       out.push({ key, title: ctx.t("group." + key), rows });
     }
     return out;

@@ -417,7 +417,7 @@ const run = (
         if (err !== null) {
           // err.message 는 명령·exit 코드를 담음. stdout+stderr 를 붙여 진단성 확보 — tsc 는
           // 진단(에러 목록)을 **stdout** 으로 낸다(stderr 아님). stdout 을 빼면 "왜 실패했나"가
-          // 통째로 유실돼 호출자·사용자에게 "진입점 미생성"만 남는다(회사 /update 실사고).
+          // 통째로 유실돼 호출자·사용자에게 "진입점 미생성"만 남는다(외부 설치본 /update 실사고).
           const detail = [err.message, stdout.trim(), stderr.trim()]
             .filter((s) => s !== "")
             .join("\n");
@@ -524,7 +524,7 @@ const rebuildBuiltDist = async (
     // 1) tsc → staging. noEmitOnError=false 라 타입에러여도 .js emit → exit code 로 막지
     //    않고(조언), 진입점 emit 여부로 판정. tsc 는 built 인스턴스 필수 툴체인(D6).
     const tscBin = path.join(cwd, "node_modules", "typescript", "bin", "tsc");
-    // tsc 출력을 캡처해 진입점 미생성 시 **실제 원인**을 사용자에게 전달(회사 /update 가
+    // tsc 출력을 캡처해 진입점 미생성 시 **실제 원인**을 사용자에게 전달(외부 설치본 /update 가
     // "진입점 미생성"만 뜨고 이유가 안 보이던 문제 — 이유는 데몬 로그에만 남았다).
     let tscOutput = "";
     try {
@@ -1236,7 +1236,7 @@ export const runSelfUpdate = async (
 
     // ── 단계 6c: 검색 도구(ripgrep) 확보 — best-effort ────────────────────────
     // ★기존 설치본은 **`/update` 로 올라오지 doctor 를 안 돌린다** (2026-08-09 사용자 지적).
-    //  doctor 에만 두면 윈도우·회사PC 처럼 rg 없는 기계는 업데이트를 받아도 검색이 계속
+    //  doctor 에만 두면 윈도우·외부 설치본처럼 rg 없는 기계는 업데이트를 받아도 검색이 계속
     //  죽어 있다 — 이 변경이 겨냥한 바로 그 인스턴스들이다.
     //  ★실패해도 업데이트를 막지 않는다(견고성 불변식). 네트워크 없는 환경에서 업데이트가
     //   이것 때문에 멈추면 그게 더 나쁘다 — 못 받으면 로그에 남기고 넘어간다.

@@ -3,7 +3,7 @@
  *
  * 사고: `skill-registry.ts` 에 `console` 호출이 **0개**였다. frontmatter 에 오타 하나 나면
  * 스킬이 `return null` 로 사라지는데 **로그에 한 줄도 안 남았다** — 사용자는 «왜 안 뜨지»
- * 를 알 방법이 없고, 원격으로 못 붙는 설치본(회사돌쇠·회사 PC)에선 그게 곧 «영영 못
+ * 를 알 방법이 없고, 원격으로 못 붙는 설치본에선 그게 곧 «영영 못
  * 잡는다» 는 뜻이다([[feedback_logs_must_stand_alone]]).
  *
  * ★계기: Agent Skills 가 **공개 표준**(agentskills.io — Anthropic 이 내고 CC·Codex·

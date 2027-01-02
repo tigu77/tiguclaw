@@ -33,7 +33,7 @@ export const handleInventory = async (ctx: RouteCtx): Promise<void> => {
     const inv = await collectInventory();
     let schedules: Array<Record<string, unknown>> = [];
     try {
-      // ★한 번 타이머는 인벤토리에 안 쌓는다(정태님 10-20 «인벤토리에 쌓이는 게 별로») — 건 대화의 백그라운드 패널에만 보인다.
+      // ★한 번 타이머는 인벤토리에 안 쌓는다(사용자 10-20 «인벤토리에 쌓이는 게 별로») — 건 대화의 백그라운드 패널에만 보인다.
       const now = Date.now();
       schedules = listSchedules().filter((r) => !isTimer(r)).map((r) => {
         // 다음 실행·종료는 표시 자리 모두가 쓰는 `scheduleTiming` 하나(꺼진 행은 null — 종전 정책).
@@ -252,7 +252,7 @@ export const handleHomeWidgets = async (ctx: RouteCtx): Promise<void> => {
  * ★**여기서 여는 건 «있다/없다» 한 축뿐이다.** 순서·크기·config 는 그대로
  *  `configure_home` 도구가 소유한다 — 화면에 배치 편집기를 짓기 시작하면 같은 판단이
  *  두 곳이 된다. 종전 주석이 *"쓰기 구멍을 내면 손 배치 UI 의 절반이 된다"* 고 막아둔
- *  것이 이 절반인데, 정태님 판단으로 **이 절반만** 연다: 설치했는데 왜 안 보이지가
+ *  것이 이 절반인데, 사용자 판단으로 **이 절반만** 연다: 설치했는데 왜 안 보이지가
  *  그대로 남기 때문이다.
  */
 /**

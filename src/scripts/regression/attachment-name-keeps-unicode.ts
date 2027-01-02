@@ -1,7 +1,7 @@
 /**
  * 회귀: **첨부의 보이는 이름은 원래 이름(한글 포함)이고, 저장 이름·헤더 대체만 ASCII 다** (2026-10-28).
  *
- * 사고: 대시보드로 올린 `회사돌쇠전달.md` 가 이력·모델 입력에 `.md` 로, 비서가 보낸 `VB개선안.md` 가 `VB.md` 로 남았다.
+ * 사고: 대시보드로 올린 `한글이름전달.md` 가 이력·모델 입력에 `.md` 로, 비서가 보낸 `AB개선안.md` 가 `AB.md` 로 남았다.
  *  ASCII 대체용 `sanitizeFilename` 을 표시 이름에도 써서 한글이 지워졌다(받기 헤더는 10-16 에 따로 고쳐 원래 이름을 실었지만,
  *  화면이 넘기는 이름 자체가 이미 잘려 있었다).
  *
@@ -19,7 +19,7 @@ import { readSourceSync, stripComments } from "./_wiring.js";
 
 export const check: RegressionCheck = {
   name: "attachment-name-keeps-unicode",
-  guards: "한글 첨부 이름이 업로드·송신에서 지워지던 것(회사돌쇠전달.md→.md, VB개선안.md→VB.md) — 표시 이름과 ASCII 대체를 한 함수가 겸했다",
+  guards: "한글 첨부 이름이 업로드·송신에서 지워지던 것(한글이름전달.md→.md, AB개선안.md→AB.md) — 표시 이름과 ASCII 대체를 한 함수가 겸했다",
   run: async (): Promise<Assertion[]> => {
     assertIsolated();
     const home = mkdtempSync(path.join(process.env.TIGUCLAW_HOME!, "attname-"));
@@ -40,7 +40,7 @@ export const check: RegressionCheck = {
 
       const ins = await mod.ingestAttachments(
         [
-          { filename: "회사돌쇠전달.md", mimeType: "text/markdown", dataBase64: b64("# 전달") },
+          { filename: "한글이름전달.md", mimeType: "text/markdown", dataBase64: b64("# 전달") },
           { filename: "../../밖/보고서.txt", mimeType: "text/plain", dataBase64: b64("x") },
           { filename: "a\uD800b\uDFFF.txt", mimeType: "text/plain", dataBase64: b64("y") },
           { filename: "보고서\u202Etxt.exe\u0007", mimeType: "application/octet-stream", dataBase64: b64("z") },
@@ -54,7 +54,7 @@ export const check: RegressionCheck = {
       const exts = ins.map((a) => path.extname(a.path));
 
       const srcDir = mkdtempSync(path.join(home, "src-"));
-      const src = path.join(srcDir, "VB개선안.md");
+      const src = path.join(srcDir, "AB개선안.md");
       writeFileSync(src, "# 개선안");
       const outb = await mod.persistOutboundAttachment(src, "http-bridge");
       const outAbs = outb !== null ? path.join(dir, ...outb.rel.split("/")) : "";
@@ -69,13 +69,13 @@ export const check: RegressionCheck = {
       return [
         assert(
           "★① 업로드 이름 = 원래 이름(한글) · 저장은 해시+ASCII 확장자로 첨부 디렉터리 안",
-          names[0] === "회사돌쇠전달.md" && exts[0] === ".md" && names[6] === "plain-name.CSV" && exts[6] === ".csv" &&
+          names[0] === "한글이름전달.md" && exts[0] === ".md" && names[6] === "plain-name.CSV" && exts[6] === ".csv" &&
             ins.every((a) => storedOk(a.path)) && readFileSync(ins[0]!.path, "utf8") === "# 전달",
           { names, exts, stored: ins.map((a) => path.basename(a.path)) },
         ),
         assert(
           "★① 송신(send_file) 이름 = 원래 이름 · 서빙 rel 은 ASCII",
-          outb !== null && outb.name === "VB개선안.md" && /^[\x20-\x7e]+$/.test(outb.rel) && storedOk(outAbs),
+          outb !== null && outb.name === "AB개선안.md" && /^[\x20-\x7e]+$/.test(outb.rel) && storedOk(outAbs),
           outb,
         ),
         assert(
@@ -87,7 +87,7 @@ export const check: RegressionCheck = {
         ),
         assert(
           "③ 받기 헤더가 그 이름을 그대로 filename* 로 싣고 · ASCII 대체는 저장 이름 · 짝 없는 서로게이트도 던지지 않는다",
-          star === "회사돌쇠전달.md" && /filename="abcdef0123456789\.md"/.test(disp) && loneOk &&
+          star === "한글이름전달.md" && /filename="abcdef0123456789\.md"/.test(disp) && loneOk &&
             decodeURIComponent((loneDisp.match(/filename\*=UTF-8''(.+)$/) ?? [])[1] ?? "") === "xy.pdf",
           { disp, loneDisp },
         ),

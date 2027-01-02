@@ -53,7 +53,7 @@ export const check: RegressionCheck = {
     const tgStmt = /const replyToText = [^;]*;/.exec(tg.slice(tg.indexOf("const repliedRaw")))?.[0] ?? "";
     const brStmt = /const replyToText =[\s\S]*?;/.exec(bridge)?.[0] ?? "";
     const brCaps = [...brStmt.matchAll(/slice\(0,\s*([\d_]+)\)/g)].map((m) => Number(m[1]!.replace(/_/g, "")));
-    // ★대시보드 **클라이언트**도 채널이다(2026-10-19 정태님 질문으로 발견) — 인용 칩이 앞 1,500자만 남겨 보내 긴 답의 끝이 안 갔다.
+    // ★대시보드 **클라이언트**도 채널이다(2026-10-19 사용자 질문으로 발견) — 인용 칩이 앞 1,500자만 남겨 보내 긴 답의 끝이 안 갔다.
     //  10-06 에 «채널은 자르지 않는다» 로 모으면서 텔레그램·브리지만 봤고 이 줄은 남아 있었다.
     const dash = readFileSync(new URL("../../../packages/dashboard/js/reply.js", import.meta.url), "utf8");
     const dashStmt = /replyingTo = \{\s*text: [^,}]*/.exec(dash)?.[0] ?? "";

@@ -216,7 +216,7 @@ const applyWatchHistory = (row: WatchRow, threadKey: string): string => {
 };
 
 /**
- * **만든 대화 안에서 처리한다** (2026-10-20 정태님) — 문·좌표·차례 확인·배달은 코어 한 곳(`runTriggerInSession` — 스케줄 타이머와 공용).
+ * **만든 대화 안에서 처리한다** (2026-10-20 사용자) — 문·좌표·차례 확인·배달은 코어 한 곳(`runTriggerInSession` — 스케줄 타이머와 공용).
  *  여기 남는 것은 감시만의 판정(«아직 유효한가»: 지워짐·꺼짐·처리 자리 바뀜)과 결과 모양 맞추기뿐이다.
  */
 const runInOrigin = async (
@@ -258,7 +258,7 @@ const defaultRunClaude: WatcherDeps["runClaude"] = async (input) => {
     async () => {
       // ★입력을 **통째로** 넘긴다 — 필드를 골라 넘기면 실행기가 새로 싣는 값이 여기서 조용히 떨어진다(스케줄러 파사드가
       //  2026-10-02 에 그렇게 발화 표식을 잃었고, 이 파사드는 2026-10-20 까지 사람 도달 좌표를 빼고 넘겨 감시가 띄운 매니저의
-      //  완료 보고가 미배달됐다 — 회사돌쇠). 좌표는 `notifyDest` 그대로 모델 턴에 간다(매니저 발사·쿨다운 알림이 읽는다).
+      //  완료 보고가 미배달됐다 — 외부 설치본). 좌표는 `notifyDest` 그대로 모델 턴에 간다(매니저 발사·쿨다운 알림이 읽는다).
       const turn = { ...input, notifyDest: input.notifyDest as WorkerNotifyDest };
       const watchId = turn.triggerRun.id;
       // ★줄에서 기다리는 사이 감시가 지워지거나 꺼질 수 있다 — **줄 안에서 최신 행을 다시 읽고** 그렇다면 돌리지 않는다(적대 검토 10-19 P2,

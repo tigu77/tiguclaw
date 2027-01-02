@@ -615,7 +615,7 @@ export const createSpawnAgentMcpServer = (
           "선택 — **역할 명세**의 이름(작동 컨텍스트의 `## 사용 가능 서브에이전트` 에 있는 것만). 고정된 역할과 작업 지침이 필요할 때 쓰세요. 그냥 일을 맡길 땐 비우고 `tier` 로 등급만 정하면 됩니다. ★작업 제목을 여기 쓰지 마세요 — 제목은 `label` 입니다.",
         ),
       subagent_type: z.string().min(1).optional(),
-      // ★등급 = 모델, 이름 = 역할 (2026-10-03 정태님). 기본 범용 명세(deep·general·quick·explore)는 «모델 등급 + 일반론»
+      // ★등급 = 모델, 이름 = 역할 (2026-10-03 사용자). 기본 범용 명세(deep·general·quick·explore)는 «모델 등급 + 일반론»
       //  이라 모델 프로필과 같은 선택을 두 이름 체계로 했다 — 그래서 뺐고, 등급은 매니저처럼 여기서 직접 준다.
       //  이름과 같이 주면 명세의 모델을 덮는다(Claude Code Agent 의 `model` 과 같은 규칙).
       tier: z.string().min(1).optional().describe(tierDescription("서브에이전트")),
@@ -860,7 +860,7 @@ export const createSpawnAgentMcpServer = (
    *   있었는데 **한 번도** 안 쓰였다. 즉 인자는 죽어 있었고 「판단에 맡긴다」가 실제로는
    *   일어나지 않았다. 그래서 인자를 없애고 **동사를 둘로 갈랐다.**
    *
-   * ★**소환과 같은 서버에 둔다** (2026-09-03, 정태님 지적으로 옮김). 처음엔 `worker-registry`
+   * ★**소환과 같은 서버에 둔다** (2026-09-03, 사용자 지적으로 옮김). 처음엔 `worker-registry`
    *  에 뒀는데 그 서버는 `workers:"main"` 이라 **매니저가 못 닿는다** — 그런데 매니저는
    *  `agents:"manager"` 로 자식을 띄울 수 있다. 즉 «띄울 수는 있는데 합류할 수 없는» 상태였다.
    *  띄우는 자리와 거두는 자리는 **같은 도달 범위**여야 한다.

@@ -25,14 +25,14 @@ import { assert, type Assertion, type RegressionCheck } from "./_framework.js";
  *  여기 적는 건 추정이 아니라 **성공한 호출의 실측**이다: 이 크기의 입력이 `ok=true` 로
  *  끝났으므로 그 모델의 윈도우는 **최소한** 이만큼이다. 추측을 박아두는 게 아니라
  *  반증 불가능한 하한을 박아둔다 — 그래서 이 목록은 올라가기만 하고 내려가지 않는다.
- *  (출처: 회사돌쇠 `llm.turn_done`, 2026-08-21. 200K 창이면 물리적으로 불가능한 값들.)
+ *  (출처: 외부 설치본 `llm.turn_done`, 2026-08-21. 200K 창이면 물리적으로 불가능한 값들.)
  */
 //  ★앵커를 **손으로 늘리지 않는다** (2026-08-21 적대 검토 B-F4): 적힌 칸만 지켜져서,
 //   sonnet-5 를 200K 로 바꾸는 변이(= 고친 사고를 글자 그대로 재현)가 초록으로 통과했다.
 //   대신 `contextWindowContradiction` 이 **런타임에 모든 칸을 반증**한다(아래에서 검사).
 //   여기 남은 항목은 그 기제가 없던 시절의 기록이자, 반증기 자체의 회귀 재료다.
 const OBSERVED_MIN: ReadonlyArray<{ model: string; input: number; when: string }> = [
-  { model: "claude-opus-5", input: 241_088, when: "2026-08-21 회사돌쇠" },
+  { model: "claude-opus-5", input: 241_088, when: "2026-08-21 외부 설치본" },
 ];
 
 /** 실사용 모델(llm.turn_done 실측 2026-07-30) + 프로파일 풀에 등장하는 형태. */

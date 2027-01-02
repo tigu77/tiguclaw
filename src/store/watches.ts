@@ -23,7 +23,7 @@ export interface WatchRow {
   /** 이력 정책 — null = 이전 실행 대화를 계속 이어감(기본), 0 = 매번 새로, N = 직전 N회만. 스케줄 `keep_runs` 와 같은 뜻·같은 판정(`applyRunHistory`). */
   keepRuns: number | null;
   /**
-   * **이 감시가 처리되는 대화** — 감시를 만든 사람의 대화 키(2026-10-20 정태님: 새 감시는 만든 대화에서). null = 전용 세션(`file-watch:<id>`) —
+   * **이 감시가 처리되는 대화** — 감시를 만든 사람의 대화 키(2026-10-20 사용자: 새 감시는 만든 대화에서). null = 전용 세션(`file-watch:<id>`) —
    *  만든 대화가 없던 감시(스케줄이 만든 것 등)와 이 칸이 생기기 전의 감시. ★서버가 그 턴의 대화로 적는다 — 모델이 넘긴 값을 받지 않는다.
    */
   originThreadKey: string | null;

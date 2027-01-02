@@ -99,7 +99,7 @@ const globalTiguclawIsOurs = (): boolean => {
  */
 const READY_TIMEOUT_MS = 60_000;
 
-/** 원샷 설정 — 설치 후 이 명령 하나로 끝낸다. ★도착점은 «대시보드에서 첫 대화» 다(아스트라 인계 2026-10-14 · 정태님 «대시보드가 메인»). */
+/** 원샷 설정 — 설치 후 이 명령 하나로 끝낸다. ★도착점은 «대시보드에서 첫 대화» 다(아스트라 인계 2026-10-14 · 사용자 «대시보드가 메인»). */
 const onboard = async (): Promise<number> => {
   console.log("\n=== tiguclaw onboard — one-shot setup ===\n");
 

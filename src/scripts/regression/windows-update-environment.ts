@@ -1444,7 +1444,7 @@ export const check: RegressionCheck = { guards: "Windows 업데이트 후 별도
       assert.equal(d.winConhostPath({}), "C:\\Windows\\System32\\conhost.exe");
       return a.execute;
     });
-    test("★등록 직후 설치한 사용자 본인에게 작업 전체 권한(FA)을 준다 — 관리자 창에서 설치하면 본인은 읽기(FR)만 받아 일반 창의 업데이트·정지가 «Access is denied» 였다(집 윈도우 10-21) · 멱등 · 실패해도 등록은 무르지 않는다", () => {
+    test("★등록 직후 설치한 사용자 본인에게 작업 전체 권한(FA)을 준다 — 관리자 창에서 설치하면 본인은 읽기(FR)만 받아 일반 창의 업데이트·정지가 «Access is denied» 였다(윈도우 실기 10-21) · 멱등 · 실패해도 등록은 무르지 않는다", () => {
       const script: string = d.buildWinTaskScript(c);
       const grant: string = d.buildWinTaskGrantScript(c);
       const reg = script.indexOf("Register-ScheduledTask");
@@ -1466,7 +1466,7 @@ export const check: RegressionCheck = { guards: "Windows 업데이트 후 별도
     test("PowerShell 오류(CLIXML)는 오류 문장만 한 줄로 — 진행 표시(«모듈을 준비하는 중»)·XML 을 로그에 쏟지 않는다", () => {
       const clixml = '#< CLIXML\r\n<Objs Version="1.1.0.1"><Obj S="progress" RefId="0"><TN RefId="0"><T>x</T></TN><MS><PR N="Record"><AV>처음 사용하기 위해 모듈을 준비하는 중입니다.</AV></PR></MS></Obj><S S="Error">Disable-ScheduledTask : 액세스가 거부되었습니다._x000D__x000A_</S><S S="Error">At line:1 char:1_x000D__x000A_</S></Objs>';
       assert.equal(d.psErrorText({ stdout: "", stderr: clixml }), "Disable-ScheduledTask : 액세스가 거부되었습니다.");
-      // 실기 모양(집 윈도우 10-21) — 본문 뒤에 위치·소스 인용·CategoryInfo 가 같은 Error 조각으로 잇따른다
+      // 실기 모양(윈도우 실기 10-21) — 본문 뒤에 위치·소스 인용·CategoryInfo 가 같은 Error 조각으로 잇따른다
       const real = '#< CLIXML <Objs><S S="Error">Disable-ScheduledTask : Access is denied._x000D__x000A_</S><S S="Error">At line:1 char:52_x000D__x000A_</S><S S="Error">+ ... ing]::UTF8; Disable-ScheduledTask -TaskName _x000D__x000A_</S><S S="Error">+ CategoryInfo          : PermissionDenied: (PS_ScheduledTask:Root/Microsoft/...S_ScheduledTask) [Disable-Schedule</S><S S="Error">dTask], CimException_x000D__x000A_</S></Objs>';
       assert.equal(d.psErrorText({ stdout: "", stderr: real }), "Disable-ScheduledTask : Access is denied.");
       assert.equal(d.psErrorText({ stdout: "", stderr: "plain error" }), "plain error");

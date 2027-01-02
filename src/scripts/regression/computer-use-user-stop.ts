@@ -1681,7 +1681,7 @@ export const check: RegressionCheck = {
       ));
     }
 
-    // ── #G0 가장자리 빛 정본 값 = 정태님이 고른 시안 — 두 도우미가 이 한 곳을 쓰므로, 여기가 바뀌면 두 플랫폼 검사가 함께 따라간다.
+    // ── #G0 가장자리 빛 정본 값 = 사용자가 고른 시안 — 두 도우미가 이 한 곳을 쓰므로, 여기가 바뀌면 두 플랫폼 검사가 함께 따라간다.
     //  그래서 시안 값 자체를 **따로** 박아 둔다(참고 시안 `render.js` wide 분기: 폭 58 · 알파 .71 · 지수 2.1 · 색 sRGB(1, .60, .17) → 8비트 255·153·43).
     {
       const { GLOW, glowAlphaAt } = await loadPluginModule<{ GLOW: { width: number; alpha: number; falloff: number; rgb: readonly number[] }; glowAlphaAt: (d: number) => number }>("../../../plugins/computer-use/src/indicator.ts");
@@ -1701,7 +1701,7 @@ export const check: RegressionCheck = {
       const en = await cat("en");
       out.push(assert(
         "#W9 표시 문구(ko·en): ko 는 짧은 캡슐 문구 «조작 중 · 눌러서 중지» 그대로 · 단추를 누르라는 안내만 · 대화창 «/stop» 안내는 없다 · 카탈로그엔 키 이름이 없다(중지 조합 이름은 코드가 번역 밖에서 붙인다 — #1·#K6, 2026-11-30) · «누르면 멈춥니다» 같은 결과 보장이 아니다",
-        // ★ko 는 정확히 그 문구(2026-11-25 정태님 승인 — 맥은 문구 폭이 곧 단추 폭이라 긴 문구로 되돌아가면 «긴 막대» 가 재발한다, 독립 검토 R1-4).
+        // ★ko 는 정확히 그 문구(2026-11-25 사용자 승인 — 맥은 문구 폭이 곧 단추 폭이라 긴 문구로 되돌아가면 «긴 막대» 가 재발한다, 독립 검토 R1-4).
         ko === "조작 중 · 눌러서 중지" &&
         ko.includes("눌러") && !ko.includes("/stop") && !ko.includes("대화창") && !/esc/i.test(ko) && !ko.includes("누르면 멈춥니다") &&
           /\bclick here\b/.test(en) && !en.includes("/stop") && !/\bchat\b/.test(en) && !/esc/i.test(en),

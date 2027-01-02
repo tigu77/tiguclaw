@@ -380,7 +380,7 @@ export const parseDaemonFlags = (args) => {
 /**
  * 프로세스 명령줄이 **이 홈**을 가리키는가 — 경로 경계까지 본다 (2026-10-03).
  * ★종전엔 `includes(home)` 였다. 홈 `C:\Users\A\.tiguclaw` 가 `C:\Users\A\.tiguclaw-inspection` 의 앞부분이라,
- *  운영 인스턴스를 멈추거나 재시작·업데이트하면 **다른 인스턴스의 감독자·데몬까지 같이 죽였다**(회사 PC 구성 그대로).
+ *  운영 인스턴스를 멈추거나 재시작·업데이트하면 **다른 인스턴스의 감독자·데몬까지 같이 죽였다**(외부 설치본 구성 그대로).
  *  앞은 줄 처음·따옴표·공백·`=`, 뒤는 줄 끝·따옴표·공백·경로 구분자여야 이 홈이다(그 홈 **아래**의 경로는 이 홈 것이다).
  * @param {string} cmdline
  * @param {string} home
@@ -996,7 +996,7 @@ const RUN_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
  *
  * ★윈도우에서 특히 치명적인 이유: 등록이 `HKCU Run`(로그온 시 1회)이라 **supervisor 가
  *  없다.** 맥 launchd `KeepAlive`·리눅스 systemd `Restart=` 는 죽으면 되살리지만 윈도우는
- *  한 번 죽으면 그대로다 — 거짓 성공이 곧 무기한 먹통이 된다(회사 인스턴스는 원격 확인도
+ *  한 번 죽으면 그대로다 — 거짓 성공이 곧 무기한 먹통이 된다(외부 설치본은 원격 확인도
  *  안 된다).
  *
  * 동기 스크립트라 `net` 비동기를 못 쓴다. dep-free 원칙(깨진 node_modules 에서도 도는 것)
@@ -1216,7 +1216,7 @@ const winPort = (c) =>
 /**
  * PowerShell 출력을 UTF-8 로 내게 하는 머리 한 줄 — 우리는 출력을 utf8 로 읽는다. 기본(콘솔 코드페이지 CP949)이면
  * 한글 경로가 깨져 명령줄에서 이 홈의 감독자를 못 찾고(stop·restart·uninstall 이 못 죽인다), 오류 문구도 깨진다
- * (2026-10-03 적대 검토 C, 집 윈도우 실측).
+ * (2026-10-03 적대 검토 C, 윈도우 실측).
  */
 export const PS_UTF8_OUTPUT = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; ";
 
@@ -1269,7 +1269,7 @@ export const winHeadlessSupported = (release = os.release()) => {
  * ★VBS 런처(`wscript win-launch.vbs`)를 걷어냈다 — **VBScript 가 없는 윈도우에선 서비스가 아예 안 떴다**(깨끗한 Windows Sandbox 실측:
  *  `There is no script engine for file extension ".vbs"` · 로그 0줄). 마이크로소프트가 VBScript 를 선택 기능으로 돌리고 단계적으로 끄는
  *  중이라 새 PC 일수록 늘어난다(`docs/decisions/2026-10-18-windows-firstrun-sandbox.md`).
- * ★VBS 가 하던 두 일을 그대로 한다(같은 샌드박스·집 윈도우 실측):
+ * ★VBS 가 하던 두 일을 그대로 한다(같은 샌드박스·윈도우 실측):
  *   - 창 숨김 — 보이는 콘솔 창 0. 기본 터미널이 Windows Terminal 이어도 위임을 타지 않는다.
  *   - **기다림** — conhost 가 감독자만큼 살아 작업 인스턴스가 유지되고 `IgnoreNew` 가 성립한다(1분 반복 뒤에도 감독자 1 ·
  *     감독자를 죽이면 인스턴스가 끝나고 다음 반복이 12초 만에 다시 띄움).
@@ -1489,7 +1489,7 @@ const psq = (/** @type {string} */ s) => `'${String(s).replace(/'/g, "''")}'`;
 
 /**
  * PowerShell 오류를 **사람이 읽는 한 줄**로 — stderr 가 리다이렉트되면 powershell.exe 는 오류를 CLIXML 로 감싸, 로그에
- *  `#< CLIXML <Objs …>` 와 진행 표시(«모듈을 준비하는 중») 만 남았다(2026-10-21 집 윈도우). 오류 문자열(`<S S="Error">`)만 꺼낸다.
+ *  `#< CLIXML <Objs …>` 와 진행 표시(«모듈을 준비하는 중») 만 남았다(2026-10-21 윈도우 실기). 오류 문자열(`<S S="Error">`)만 꺼낸다.
  * @param {{ stdout: string, stderr: string }} r
  * @returns {string}
  */
@@ -1522,7 +1522,7 @@ export const psErrorText = (r) => {
 };
 
 /**
- * **설치한 사용자 본인에게 그 작업의 전체 권한** (2026-10-21 집 윈도우 실측 — 근본 원인).
+ * **설치한 사용자 본인에게 그 작업의 전체 권한** (2026-10-21 윈도우 실측 — 근본 원인).
  * ★`Register-ScheduledTask` 는 등록하는 **프로세스의 권한**으로 보안 설정을 만든다. 관리자 창(또는 관리자 SSH)에서 설치하면 소유자가
  *  Administrators(`O:BA`)가 되고 본인은 `(A;;FR;;;<본인>)` — **읽기만** 받는다. 그러면 일반 창의 업데이트·정지가 작업을 끄지도 다시 등록하지도
  *  못해(`Access is denied`) 1분 반복 트리거가 살아 남는다(업데이트는 «업데이트 중» 표식이 막지만 손으로 멈추기는 1분 안에 되살아난다).
@@ -1721,8 +1721,8 @@ export const winScanFailure = (netstat, ps) => {
  *
  * ★왜 필요한가 (2026-08-06, 두 기계에서 각각 실측): 포트로만 찾으면 (a) 다른 앱이 그 포트를
  *  선점했거나(실제로 Steam 이 3000 을 가져갔다) (b) 데몬이 반쯤 죽어 LISTEN 을 놓았을 때
- *  **살아 있는 프로세스를 못 찾는다**. 그런데도 stop/restart 는 `✅` 를 찍었다 — 회사 PC 에선
- *  좀비 3개가 남아 `npm ci` 가 EPERM 으로 계속 실패했고, 집 PC 에선 restart 가 아무것도 안 한
+ *  **살아 있는 프로세스를 못 찾는다**. 그런데도 stop/restart 는 `✅` 를 찍었다 — 한 기계에선
+ *  좀비 3개가 남아 `npm ci` 가 EPERM 으로 계속 실패했고, 다른 기계에선 restart 가 아무것도 안 한
  *  채 성공을 보고했다. 포트는 데몬의 *증상*이지 정체가 아니다.
  *
  * TIGUCLAW_HOME 으로 인스턴스를 가른다 — 한 기계에 여러 인스턴스가 있어도 남의 것을 안 죽인다.
@@ -2240,7 +2240,7 @@ const winStop = (c) => {
     process.exitCode = 1;
     return false;
   }
-  // ★작업을 못 껐으면 «멈췄다» 가 1분짜리다 — 반복 트리거가 곧 다시 띄운다(2026-10-21 집 윈도우: 권한 부족으로 끄기 실패).
+  // ★작업을 못 껐으면 «멈췄다» 가 1분짜리다 — 반복 트리거가 곧 다시 띄운다(2026-10-21 윈도우 실기: 권한 부족으로 끄기 실패).
   //  업데이트 중이면 «업데이트 중» 표식이 기동을 막으므로 그대로 간다. 아니면 그렇게 말하고 실패로 끝낸다(«✅ stopped» 를 찍지 않는다).
   //  ★꺼졌는지 **못 읽었으면** 그것도 성공이 아니다(아스트라 10-21) — 없음(시작프로그램 폴백 등)만 정상으로 둔다.
   //  등록 여부는 여기서 이미 읽은 작업 상태로만 말한다 — 업데이트 중엔 읽지 않으므로 말하지 않는다(조회를 늘리지 않는다).
@@ -2626,7 +2626,7 @@ const runSupervise = (c) => {
           return;
         }
         // ★수치를 싣는다 — 로그가 1차 진단면이라 "얼마나 살았나" 가 크래시루프 판정의
-        //  근거다. 증상만 적으면 원격 기계(회사 PC·윈도우)에서 추론에 의존하게 된다.
+        //  근거다. 증상만 적으면 원격 기계(외부 설치본·윈도우)에서 추론에 의존하게 된다.
         if (uptimeMs < MIN_UPTIME_MS) {
           consecutiveCrashes += 1;
           log(
@@ -2818,7 +2818,7 @@ const isRegistered = (c) => {
 // `tiguclaw update` — 터미널에서 직접 실행하는 dep-free 자가 갱신(채팅 /update=runSelfUpdate
 //   와 별개). 목적: 깨진 node_modules/tsx/typescript 에서도 `npm ci` 로 스스로 복구한다.
 //   따라서 node 빌트인만 쓴다(tsx·src/cli.ts·앱 코드 import 0 — daemon.mjs 철학 정합).
-// 사용자 확정 순서(회사 인스턴스 EPERM 실사고 대응): 돌고 있는 데몬이 있으면 먼저 stop →
+// 사용자 확정 순서(외부 설치본 EPERM 실사고 대응): 돌고 있는 데몬이 있으면 먼저 stop →
 //   npm ci → build → start. 안 그러면 Windows 에서 실행 중 데몬이 better_sqlite3.node 를
 //   잠가 npm ci 가 EPERM 으로 또 실패한다. runSelfUpdate(src/core/self-update.ts) 정신 + stop-first.
 /**

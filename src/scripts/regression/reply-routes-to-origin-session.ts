@@ -190,7 +190,7 @@ const run = async (): Promise<Assertion[]> => {
       repliedSession: "dashboard:replied-session",
     });
     out.push({
-      name: "★★답장으로 세션이 갈리면 **나가는 본문에 그 세션 이름이 붙는다** — 정태님 신고(답글로 보냈을 때 세션 이름이 안 붙더라)의 본체",
+      name: "★★답장으로 세션이 갈리면 **나가는 본문에 그 세션 이름이 붙는다** — 사용자 신고(답글로 보냈을 때 세션 이름이 안 붙더라)의 본체",
       ok: chunks.length > 0 && chunks[0]!.startsWith("[핫딜알리미] "),
       got: `첫 청크="${(chunks[0] ?? "").slice(0, 40)}"`,
     });

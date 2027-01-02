@@ -7,6 +7,7 @@
  *
  * 등급: **동작**. 모델 호출 0.
  */
+import { readFileSync } from "node:fs";
 import { assert, assertIsolated, i18nForContext, type Assertion, type RegressionCheck } from "./_framework.js";
 import { runChildChecks } from "./_child-checks.js";
 import { bootDashboard, jsonResponse, makeClock } from "./_mini-dom.js";
@@ -66,15 +67,20 @@ const screen = async (): Promise<Assertion[]> => {
   // 상세
   R(`gaugeTip.pin(mainGauge)`);
   const tip = (): string[] => R(`[...document.getElementById("context-gauge-detail").children].map((e) => [...e.children].length ? [...e.children].map((c) => c.textContent).join(" ").trim() : e.textContent)`);
-  eq("상세: % 와 같은 줄에 사용/기준 · 모델 · 횟수 · 기준의 뜻", tip(), ["72% 288K / 400K", "모델: real-m", "압축 2회", "기준: 이 요청에 적용된 유효 창"]);
+  eq("상세: % 와 같은 줄에 사용/기준 · 모델 · 횟수뿐(유효 창은 기준을 따로 설명하지 않는다)", tip(), ["72% 288K / 400K", "모델: real-m", "압축 2회"]);
   send("context.gauge", view("dashboard:A", 10, 13, 100_000, 0, true, { modelConfirmed: false, basis: "modelMax", basisTokens: 200_000 }));
-  eq("열린 상세도 갱신된다 · 미확인 모델 · 최대치 대체 · 0회", tip(), ["50% 100K / 200K", "요청한 모델: real-m (응답에서 확인 안 됨)", "압축 0회", "기준: 모델 최대치(유효 창을 몰라 대신 표시)"]);
-  send("context.gauge", view("dashboard:A", 10, 14, null, 0, false));
+  eq("열린 상세도 갱신된다 · 미확인 모델 · 0회 · 모델 최대치도 기준 설명이 없다", tip(), ["50% 100K / 200K", "요청한 모델: real-m (응답에서 확인 안 됨)", "압축 0회"]);
+  send("context.gauge", view("dashboard:A", 10, 14, 1_000, 0, true, { basis: null, basisTokens: null }));
+  eq("기준을 모르면 상세가 그 사실을 안내한다", tip(), ["— 1K / —", "모델: real-m", "압축 0회", "기준을 알 수 없어 입력량만 표시합니다"]);
+  send("context.gauge", view("dashboard:A", 10, 15, null, 0, false));
   eq("측정이 없고 횟수도 모를 때", tip(), ["—", "아직 측정값이 없습니다", "압축 —"]);
   R(`gaugeTip.close()`);
 
+  const basisKeys = ["ko", "en"].map((l) => Object.keys(JSON.parse(readFileSync(new URL(`../../../locales/${l}.json`, import.meta.url), "utf8"))).filter((k) => k.startsWith("gauge.basis.")));
+  eq("두 언어 모두 기준 문구는 «모름» 안내 하나뿐", basisKeys, [["gauge.basis.unknown"], ["gauge.basis.unknown"]]);
+
   // 대화 전환 — 이전 값이 안 보이고, 늦은 응답은 버린다
-  send("context.gauge", view("dashboard:A", 10, 15, 200_000));
+  send("context.gauge", view("dashboard:A", 10, 16, 200_000));
   const lateA = pending.at(-1)!;
   R(`switchToThread("dashboard:B")`);
   const moved = main();

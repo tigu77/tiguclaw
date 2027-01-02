@@ -33,7 +33,7 @@ setProfiles(undefined);
 out.noProfiles = models();
 const { resolveModelSpecs } = await import("../../core/llm-runtime/index.js");
 out.noProfilesDefault = resolveModelSpecs().map((s) => `${s.provider}:${s.model}`);
-// ★`nano` 프로파일이 있어도 특례가 없다 — 내부 선택은 low(정태님 «나노는 아예 빼기로»).
+// ★`nano` 프로파일이 있어도 특례가 없다 — 내부 선택은 low(사용자 «나노는 아예 빼기로»).
 setProfiles({ low: { pool: ["anthropic:claude-haiku-4-5"] }, nano: { pool: ["anthropic:claude-sonnet-5"] } });
 out.nanoProfile = models();
 // ④ `low` 도 같은 병(전체 검토 2026-09-28) — 프로파일은 있는데 등급 이름 프로파일이 없고 옛 MODEL_TIER_LOW 가 남은 설치본.

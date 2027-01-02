@@ -212,7 +212,7 @@ export const check: RegressionCheck = {
         ),
       );
 
-      // ★빌트인은 **하나**다 (2026-10-22 정태님) — 등급 이름은 그 하나의 별칭이다(같은 이름의 프로파일이 없으면 기본 풀).
+      // ★빌트인은 **하나**다 (2026-10-22 사용자) — 등급 이름은 그 하나의 별칭이다(같은 이름의 프로파일이 없으면 기본 풀).
       only("ANTHROPIC_API_KEY");
       const hi = builtinPool(empty);
       const main = resolveModelSpecs(undefined, empty);

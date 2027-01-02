@@ -25,7 +25,7 @@ import { PROVIDER_REGISTRY } from "./provider-registry.js";
 import { getDefaultProfileName, loadModelProfiles, readBuiltinProfileColors, setBuiltinProfileColor, setProfileColor, setAutoProfileSource, AUTO_PROFILE, isBadgeColor, type ModelProfile } from "../settings.js";
 
 /**
- * 빌트인 프로파일 이름 — **하나뿐이다** (2026-10-22 정태님: «처음 아무것도 셋팅하지 않은 유저를 위한 것뿐이지»).
+ * 빌트인 프로파일 이름 — **하나뿐이다** (2026-10-22 사용자: «처음 아무것도 셋팅하지 않은 유저를 위한 것뿐이지»).
  * ★종전엔 high/mid/low 셋이었다(2026-08-13). 그런데 사용자가 «high 만 이걸로» 라고 해서 하나를 적으면 사용자 설정이
  *  통째로 이겨 화면엔 high 만 남고, 서브에이전트의 `low` 는 여전히 빌트인 haiku 로 돌았다(화면과 실행이 갈림, 실측).
  *  빌트인을 하나로 두면 «바꾸면 settings.json 에 적히고 적힌 게 이긴다» 하나로 끝난다. 등급 이름(`low` 등)은
@@ -157,7 +157,7 @@ export const effectiveDefaultProfileName = (cwd?: string): string =>
 
 /**
  * **지금 보이는 프로파일의 배지 색을 쓴다** — 사용자 프로파일이면 그 안에, 빌트인이면 빌트인 색 칸에
- * (2026-10-14 정태님 신고: 설정 파일이 없는 상태에서 색을 고르면 «프로파일을 못 찾음» 400).
+ * (2026-10-14 사용자 신고: 설정 파일이 없는 상태에서 색을 고르면 «프로파일을 못 찾음» 400).
  * 어느 쪽인지는 `resolveModelProfiles` 와 **같은 판정**(사용자 프로파일이 하나라도 있나)으로 가른다.
  * @returns 그런 프로파일이 없거나 색 형식이 틀리면 `false`.
  */

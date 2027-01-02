@@ -80,7 +80,7 @@ export const check: RegressionCheck = {
     });
 
     // ★알림 수치 — 접은 양은 이력 원문(요약기 입력엔 «사용자: » 머리말·줄바꿈이 붙는다), 요약은 **이번에 새로 쓴 것**(누적 전체 아님).
-    //  회사돌쇠 2026-10-01: 요약기 입력 1.4만 자와 누적 요약 1.5만 자를 나란히 보여 «왜 했나» 로 읽혔다.
+    //  외부 설치본 2026-10-01: 요약기 입력 1.4만 자와 누적 요약 1.5만 자를 나란히 보여 «왜 했나» 로 읽혔다.
     const done: { foldedChars?: number; summaryChars?: number }[] = [];
     const returned: number[] = [];
     const { getEventBus } = await import("../../core/eventbus.js");

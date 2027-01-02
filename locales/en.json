@@ -629,8 +629,6 @@
   "proj.assets.none": "None",
   "proj.assets.skills": "🛠️ Project skills",
   "gauge.aria": "Context usage {v}",
-  "gauge.basis.effective": "Measured against the effective window for this request",
-  "gauge.basis.modelMax": "Measured against the model maximum (effective window unknown)",
   "gauge.basis.unknown": "No known limit, so only input tokens are shown",
   "gauge.count": "Compacted {n}×",
   "gauge.countMin": "Compacted {n}× or more",

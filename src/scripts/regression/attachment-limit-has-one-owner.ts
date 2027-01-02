@@ -1,5 +1,5 @@
 /**
- * 회귀: **첨부 상한의 주인은 하나다 — 서버** (2026-09-15 정태님 신고로 생겼다).
+ * 회귀: **첨부 상한의 주인은 하나다 — 서버** (2026-09-15 사용자 신고로 생겼다).
  *
  * ★사고: v0.54.0 이 *"20MB per file … A file that Telegram accepted but the dashboard
  *  rejected now works in both"* 이라고 내보냈는데 **대시보드에선 여전히 10MB 에서 막혔다.**
@@ -364,7 +364,7 @@ export const check: RegressionCheck = {
         `재조회 함수 ${/const ensureAttachLimits = \(\)/.test(sendCode)} · 중복방지 ${/attachLimitsInFlight/.test(sendCode)} · 전송 때 재조회·탭 확인 ${/await ensureAttachLimits\(\);[\s\S]{0,400}?if \(activeThreadKey !== sentFrom\) \{ reservedLane\.done\(\); return; \}/.test(sendCode)}`,
       ),
       assert(
-        // ★경과 시간이 «수락 여부» 를 뒤집으면 안 된다 (회사 아스트라 P2). 느린 업로드 뒤
+        // ★경과 시간이 «수락 여부» 를 뒤집으면 안 된다 (외부 검토 P2). 느린 업로드 뒤
         //  도착한 413 이 10초를 넘겼다고 성공이 되면, 컴포저가 쓴 글과 첨부를 지운다.
         //  «작업 중 표시» 와 «서버가 받았나» 는 다른 판단이다.
         "★**명시적 HTTP 거절은 시간과 무관하게 실패**다 — 10초를 넘겨도 성공으로 바뀌지 않는다",
@@ -548,7 +548,7 @@ export const check: RegressionCheck = {
         `504 ${/504, \{ error: "timeout", accepted: true/.test(chatRouteSrc)} · 500 ${/500, \{ error: INTERNAL_ERROR_TEXT, accepted: true/.test(chatRouteSrc)} · 503 미표기 ${!/503, \{ error: "channel not started", accepted/.test(chatRouteSrc)}`,
       ),
       assert(
-        "★(옛) 504 는 여전히 안 되돌린다 — 정태님 신고 2회의 원래 증상",
+        "★(옛) 504 는 여전히 안 되돌린다 — 사용자 신고 2회의 원래 증상",
         // ★사슬: 턴 진행중 전송 → enqueueThreadTurn 직렬 큐 → POST 가 그 promise 를 await
         //  → 60초(HANDLER_TIMEOUT_MS) → Promise.race 가 504. 그런데 channelHandler 는
         //  **계속 돈다** = 그 메시지는 실행된다. 되돌리면 사용자가 다시 보내 중복 전송이다.
@@ -559,7 +559,7 @@ export const check: RegressionCheck = {
             .stillRunning === true,
         `504=${JSON.stringify(rejectAction(60_000, 504, { error: "timeout", accepted: true, running: true }))}`,
       ),
-      // ── ★**잘 처리된 건 말하지 않는다** (2026-09-22 정태님: *"에러는 확실히 나오면
+      // ── ★**잘 처리된 건 말하지 않는다** (2026-09-22 사용자: *"에러는 확실히 나오면
       //  괜찮은데 잘 처리된 건 소음이지"*) ─────────────────────────────────────────
       //  실사례: 창을 닫으려다 만 것만으로 *"연결이 끊겼지만 메시지는 서버에 도착했습니다"*
       //  가 떴다(09:11:16). 그 턴은 7초 뒤 정상 종료했고 중복도 없었다 — 아무 일도 없었는데

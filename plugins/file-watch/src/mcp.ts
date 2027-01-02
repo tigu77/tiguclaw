@@ -33,7 +33,7 @@ import { onDemand } from "../../../src/core/llm-runtime/tool-load-policy.js";
 import type { PluginHost } from "../../../src/core/plugins/host.js";
 
 /**
- * ★이 턴의 사람 대화 — 감시를 «만든 대화에서» 처리하는 기준(2026-10-20 정태님). 호스트가 서버 쪽 턴 좌표로 정한다(모델 인자 아님).
+ * ★이 턴의 사람 대화 — 감시를 «만든 대화에서» 처리하는 기준(2026-10-20 사용자). 호스트가 서버 쪽 턴 좌표로 정한다(모델 인자 아님).
  *  턴 밖(호스트 없음)이거나 사람이 없는 자리면 null → 전용 세션.
  */
 type TurnSession = () => string | null;

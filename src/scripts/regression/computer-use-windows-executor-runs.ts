@@ -1,5 +1,5 @@
 /**
- * 회귀: **Windows 실행부가 «컴파일이라도 되는가»** (2026-09-17, 회사돌쇠 실기 제안).
+ * 회귀: **Windows 실행부가 «컴파일이라도 되는가»** (2026-09-17, 외부 설치본 실기 제안).
  *
  * ★배경 — 순수부 회귀 **91건이 전부 초록인데 실행부가 아예 안 돌았다.** `Add-Type` 에
  *  `-UsingNamespace System.Runtime.InteropServices` 를 줬는데 그건 생성 C# 에 **이미 들어
@@ -290,7 +290,7 @@ export const check: RegressionCheck = {
       );
     }
     {
-      // 원문 끝 마침표와 우리 문장의 마침표가 겹쳐 «1..2..» 로 보였다(2026-09-29 회사 PC 실측).
+      // 원문 끝 마침표와 우리 문장의 마침표가 겹쳐 «1..2..» 로 보였다(2026-09-29 외부 설치본 실측).
       const rangeMsg = obs.preflightMessage({ ok: false, reason: "failed", detail: "Invalid display specified. Only 2 display(s), valid values are 1..2." }, "win32") ?? "";
       out.push(assert("실패 원문 끝 마침표가 안내 문장의 마침표와 겹치지 않는다", rangeMsg.includes("1..2. 대상") && !rangeMsg.includes("2.. 대상"), rangeMsg.slice(0, 120)));
     }
@@ -728,7 +728,7 @@ export const check: RegressionCheck = {
         r.ok ? `idle=${String(r.idleSeconds)}` : "실행부 실패로 판정 불가",
       ),
     );
-    // ── ③ **한글이 살아서 돌아오는가** (2026-09-18, 회사돌쇠 3차 P1) ─────────
+    // ── ③ **한글이 살아서 돌아오는가** (2026-09-18, 외부 검토 3차 P1) ─────────
     //  ★Windows PowerShell 은 stdout 을 **그 기계의 코드 페이지**로 낸다(한국어면 CP949).
     //   Node 는 UTF-8 로 읽는다. 실기에서 오류 하나가 «U+FFFD 82개 · 한글 0자» 로 왔다 —
     //   되돌릴 수 없는 손실이라 하류에서 복구가 안 된다. **한국어만의 문제가 아니다**:
@@ -746,7 +746,7 @@ export const check: RegressionCheck = {
         r.ok ? `dryFired=${String(r.dryFired)} (이벤트 13개를 흘렸지만 발사 0이어야 한다)` : "실행부 실패로 판정 불가",
       ),
     );
-    // ★★**가드가 «빈 연습에서 실제로 멈추는가»** (2026-09-19, 정태님이 «윈도우도 됐나» 로
+    // ★★**가드가 «빈 연습에서 실제로 멈추는가»** (2026-09-19, 사용자가 «윈도우도 됐나» 로
     //  물어 드러났다). `mark`·`wait`·`guard` 를 **맥에만** 넣었고 Windows 루프엔 `else` 가
     //  없어 **조용히 건너뛰었다** — 가드가 없으니 남의 창에 글자가 들어가고, `mark` 가
     //  없으니 시한 초과 때 실행된 step 을 「미실행」으로 보고해 **두 번 누르게** 된다.
@@ -989,7 +989,7 @@ export const check: RegressionCheck = {
     }
     // ★«값이 있다» 가 아니라 **그림 파일에 적힌 크기와 같다** 를 본다 (2026-09-29). C# 출력의 `w`·`h` 를 바꿔
     //  넣어도 리터럴은 그대로라 소스 대조는 통과했다(적대 검토 MUT-A) — 그림 크기가 틀리면 클릭 좌표가 어긋난다.
-    //  회사 PC(2560×1440 ×2 · 125%)에서 같은 대조로 7/7 일치를 먼저 확인했다.
+    //  외부 설치본(2560×1440 ×2 · 125%)에서 같은 대조로 7/7 일치를 먼저 확인했다.
     const jpegSize = (b: Buffer): { w: number; h: number } | null => {
       let i = 2;
       while (i + 9 < b.length) {

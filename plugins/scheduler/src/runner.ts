@@ -161,7 +161,7 @@ const scheduleDispatchRetry = (
           console.log(`[scheduler:${schedule.id}] '${current.label}' 자동 재전송 취소 — 스케줄이 비활성화됨`);
           return;
         }
-        // ★**목적지가 바뀌었으면 대기 중 발송을 취소한다**(정태님 확정 2026-09-14).
+        // ★**목적지가 바뀌었으면 대기 중 발송을 취소한다**(사용자 확정 2026-09-14).
         //  옛 목적지 재전송은 금지이고, 새 목적지는 **다음 정기 실행부터** 쓴다 — 이 원문은
         //  옛 수신자를 향해 만들어진 것이라 새 수신자에게 보낼 근거가 없다.
         //  ★원문은 지우지 않는다(발송 취소와 기록 삭제는 별개다).
@@ -472,7 +472,7 @@ const fireBody = async (
           console.error(`${tag} ${error}`);
           record({ ok: false, error });
           bus.publish({ type: "scheduler.error", ts: Date.now(), payload: { scheduleId: schedule.id, phase: "origin", error, destChannel: fresh.destChannel, label: fresh.label, destTarget: fresh.destTarget, willRetry: false } });
-          // ★반복 예약은 **꺼 둔 채 남긴다**(2026-12-21 정태님 D2 — 실패한 타이머와 같은 규칙). 보관한 대화는 되살리기 전엔 계속 실패해
+          // ★반복 예약은 **꺼 둔 채 남긴다**(2026-12-21 사용자 D2 — 실패한 타이머와 같은 규칙). 보관한 대화는 되살리기 전엔 계속 실패해
           //  발화마다 실패 기록·통지가 반복됐다. 실패 기록은 위에서 남겼고, 대화를 되살린 뒤 켜면 다시 돈다. 타이머는 아래 finally 가 끈다.
           if (!once) {
             try {

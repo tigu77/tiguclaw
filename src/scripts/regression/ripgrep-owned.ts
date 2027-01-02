@@ -169,7 +169,7 @@ export const check: RegressionCheck = {
       !/const RG_PATH = /.test(fileopsBody);
 
     // ★**업데이트 경로에도** 있어야 한다 (2026-08-09 사용자 지적). 기존 설치본은
-    //  `/update` 로 올라오지 doctor 를 안 돌린다 — doctor 에만 두면 윈도우·회사PC 처럼
+    //  `/update` 로 올라오지 doctor 를 안 돌린다 — doctor 에만 두면 윈도우·외부 설치본처럼
     //  rg 없는 기계는 업데이트를 받아도 검색이 계속 죽어 있다. 이 변경이 겨냥한 그 인스턴스다.
     const suBody = selfUpdate.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
     const updateEnsures = /ensureRipgrep\(getPaths\(\)\.home\)/.test(suBody);
@@ -199,7 +199,7 @@ export const check: RegressionCheck = {
       !/\} catch \([^)]*\) \{[\s]*throw\b/.test(suBody);
 
     // ★부팅 로그에 rg 유무가 남는가 (적대 검토 3R #5 — 이 줄을 지워도 12건이 초록이었다).
-    //  원격 불가한 회사PC·윈도우의 **1차 진단면**이고, 두 커밋이 싸워서 넣은 줄이다.
+    //  원격 불가한 외부 설치본·윈도우의 **1차 진단면**이고, 두 커밋이 싸워서 넣은 줄이다.
     // ★주석을 걷어내고 본다 — 종전엔 IIFE 를 지우고 **그걸 설명하는 주석만** 남겨도
     //  통과했다(적대 검토 4R MUT-3). doctor·self-update 는 걷어내는데 여기만 안 걷었다.
     const entryBody = entry.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");

@@ -25,14 +25,14 @@ const family = (prefix: string, lead: string, describe: (item: string) => string
     description: describe(item),
     body: i < 2 ? pad(`${lead} 관련.`, 120) : `${lead} ${lead} ${lead}`,
   }));
-const NFD_REAPER = "사신 분해형 표기"; // «사신» 의 분해형
+const NFD_MARTEN = "담비 분해형 표기"; // «담비» 의 분해형
 const rows: Row[] = [
-  { name: "reaper-weapon", description: "사신의 무기는 대낫으로 확정", body: pad("캐릭터 회의.", 20) },
-  { name: "reaper-voice", description: "사신 캐릭터 말투는 건조한 존댓말", body: pad("캐릭터 회의.", 20) },
-  { name: "reaper-nfd", description: NFD_REAPER, body: pad("표기 회의.", 20) },
-  ...family("patrol", "별빛순찰대", (it) => `별빛순찰대 ${it} 설정`, ["무기", "방패", "갑옷", "본부", "제복", "구호", "단장", "신입", "예산"]),
+  { name: "marten-ribbon", description: "담비의 모자는 초록리본 확정", body: pad("전시관 회의.", 20) },
+  { name: "marten-scarf", description: "담비 전시관 목소리 안내문 낮은음 녹음본", body: pad("전시관 회의.", 20) },
+  { name: "marten-nfd", description: NFD_MARTEN, body: pad("표기 회의.", 20) },
+  ...family("parcel", "과일바구니", (it) => `과일바구니 ${it} 설정`, ["모자", "색상", "무게", "재질", "가격", "길이", "수량", "두께", "예산"]),
   ...family("editor", "Editor", (it) => `Editor ${it} preferences`, ["UI", "AI", "plugin", "theme", "keymap", "font", "lint", "macro", "tabs"]),
-  { name: "knight-weapon", description: "기사단 무기 목록 초안", body: pad("장비 회의.", 20) }, // 묶음보다 최근 — «무기» 가 걸린 행 가운데 긴 낱말을 안 가진 쪽
+  { name: "turtle-ribbon", description: "거북이 모자 목록 초안", body: pad("거북 회의.", 20) }, // 더 최근 행 — «모자» 가 걸린 행 가운데 긴 낱말을 안 가진 쪽
   { name: "editor-build", description: "Editor build guide quick suite", body: "Editor Editor Editor" },
   { name: "editor-maintain", description: "Editor maintain detail email", body: "Editor Editor Editor" },
   { name: "panel-ui-hyphen", description: "UI-based layout for panels", body: pad("panel.", 5) },
@@ -42,10 +42,10 @@ const rows: Row[] = [
   { name: "r-lang", description: "R 통계 스크립트 실행법", body: pad("분석.", 10) },
   { name: "render-rule", description: "render report retry order", body: pad("renderer.", 10) },
   { name: "is-in-notes", description: "what is in the weekly notes", body: pad("weekly.", 10) },
-  { name: "sword", description: "剣 の設定: 炎属性", body: pad("記録.", 10) },
-  { name: "swordsman", description: "剣士ギルドの規約", body: pad("記録.", 10) },
+  { name: "tea", description: "茶 の設定: 抽出温", body: pad("記録.", 10) },
+  { name: "tearoom", description: "茶室クラブの規約", body: pad("記録.", 10) },
   { name: "zh-user", description: "用户偏好设置：深色模式", body: pad("界面.", 10) },
-  { name: "ja-weapon", description: "星の武器設定まとめ", body: pad("星.", 10) },
+  { name: "ja-season", description: "星の季節設定まとめ", body: pad("星.", 10) },
   { name: "ar-ai", description: "ملاحظات ذكاء AI للمشروع", body: pad("مشروع.", 10) },
   { name: "ar-ui", description: "ملاحظات ذكاء UI للمشروع", body: pad("مشروع.", 10) },
   { name: "yoshinoya", description: "\u{20BB7}野家 주문 메모", body: pad("\u{20BB7}野家 점심.", 10) },
@@ -64,7 +64,7 @@ const rows: Row[] = [
   { name: "slash-mark", description: "r\u0338 기호 표기", body: pad("표기.", 5) }, // 결합 부호가 붙은 r 은 낱말 R 이 아니다
   { name: "harbor-top", description: "Harbor 일정", body: "Harbor Harbor Harbor lantern lantern lantern" }, // «lantern» 은 본문에만 있다
   { name: "harbor-ui", description: "Harbor UI 초안", body: pad("Harbor.", 20) },
-  { name: "nfd-trap", description: "note", body: "\u1106\u116E\u1100\u1175 ".repeat(8) }, // 본문에만 분해형 «무기» — 분해형으로 친 두 글자가 긴 낱말로 새면 이 행이 걸린다
+  { name: "nfd-trap", description: "note", body: "\u1106\u1169\u110C\u1161 ".repeat(8) }, // 본문에만 분해형 «모자» — 분해형으로 친 두 글자가 긴 낱말로 새면 이 행이 걸린다
   // 긴 낱말은 본문으로만, 짧은 낱말은 설명으로 걸리는 정답(FTS 5위) — 짧은 낱말만 걸린 더 최근 행에 밀리면 안 된다.
   ...Array.from({ length: 4 }, (_, i): Row => ({ name: `nova-${i}`, description: "supernova supernova supernova", body: "supernova" })),
   { name: "nova-real", description: "JF", body: "supernova" },
@@ -95,10 +95,10 @@ const rows: Row[] = [
   { name: "old-pq-a", description: "quasarlog PA 옛 초안", body: pad("옛 기록.", 10), archived: true },
   { name: "old-pq-b", description: "quasarlog PB 옛 초안", body: pad("옛 기록.", 10), archived: true },
   { name: "old-ui", description: "UI 옛 배치안", body: pad("Editor 옛 기록.", 10), archived: true },
-  { name: "old-reaper", description: "사신 무기 초안", body: pad("옛 기록.", 10), archived: true },
+  { name: "old-marten", description: "담비 모자 초안", body: pad("옛 기록.", 10), archived: true },
   // 가장 최근 12건 — 정답은 전부 «최근 10건» 밖에 있다. 설명에는 흔한 짧은 낱말(추가·we·on·to)이, 본문에는 긴 낱말이 지나가듯 들어 있다
   // (실제 기억 더미에서 흔한 모양 — 이런 행이 긴 낱말의 FTS 줄을 밀어내면 안 된다).
-  ...Array.from({ length: 12 }, (_, i): Row => ({ name: `recent-${i}`, description: `회의록 ${i}번 추가로 정리 we agreed on hold to wait`, body: pad("회의록. 별빛순찰대 Editor scheduler 대시보드 얘기가 잠깐 나왔다.", 10) })),
+  ...Array.from({ length: 12 }, (_, i): Row => ({ name: `recent-${i}`, description: `회의록 ${i}번 추가로 정리 we agreed on hold to wait`, body: pad("회의록. 과일바구니 Editor scheduler 대시보드 얘기가 잠깐 나왔다.", 10) })),
 ];
 const T0 = 1_700_000_000_000;
 rows.forEach((r, i) => {
@@ -139,25 +139,25 @@ const expectMixed = (label: string, q: string, longPart: string, want: string, a
 };
 
 // ── 전제 — 긴 낱말만으로는 정답이 상위 5 밖이다(이게 깨지면 아래 혼합 단언이 아무것도 못 잰다) ──
-const longOnly = [names("별빛순찰대"), names("Editor")];
+const longOnly = [names("과일바구니"), names("Editor")];
 out.push(
   assert(
     "전제: 긴 낱말만으로는 정답(0·1번)이 상위 5 밖이다",
-    !longOnly[0]!.some((n) => n === "patrol-0" || n === "patrol-1") && !longOnly[1]!.some((n) => n === "editor-0" || n === "editor-1"),
+    !longOnly[0]!.some((n) => n === "parcel-0" || n === "parcel-1") && !longOnly[1]!.some((n) => n === "editor-0" || n === "editor-1"),
     longOnly.map((g) => g.join(",")).join(" | "),
   ),
 );
 
 // ── ① 짧은 낱말만 ────────────────────────────────────────────────────────
-const reaper = names("사신");
+const marten = names("담비");
 out.push(
   assert(
-    "★두 글자 단독 «사신» — 조사가 붙은 설명(«사신의»)과 분해형으로 저장된 설명까지 찾는다",
-    ["reaper-weapon", "reaper-voice", "reaper-nfd"].every((n) => reaper.includes(n)) && !reaper.includes("old-reaper"),
-    reaper.join(", "),
+    "★두 글자 단독 «담비» — 조사가 붙은 설명(«담비의»)과 분해형으로 저장된 설명까지 찾는다",
+    ["marten-ribbon", "marten-scarf", "marten-nfd"].every((n) => marten.includes(n)) && !marten.includes("old-marten"),
+    marten.join(", "),
   ),
 );
-expectTop("★«사신 무기» — 두 낱말이 다 걸린 기억이 한 낱말만 걸린 것보다 앞이다", "사신 무기", "reaper-weapon", ["reaper-voice", "knight-weapon", "patrol-0"], ["old-reaper"]);
+expectTop("★«담비 모자» — 두 낱말이 다 걸린 기억이 한 낱말만 걸린 것보다 앞이다", "담비 모자", "marten-ribbon", ["marten-scarf", "turtle-ribbon", "parcel-0"], ["old-marten"]);
 out.push(assert("«C#» 은 C# 만 찾는다(C++·C 가 섞이지 않는다)", JSON.stringify(names("C#")) === `["csharp-style"]`, names("C#").join(", ")));
 out.push(assert("«C++» 은 C++ 만 찾는다(C#·C 가 섞이지 않는다)", JSON.stringify(names("C++")) === `["cpp-flags"]`, names("C++").join(", ")));
 out.push(assert("감싼 괄호·문장부호는 벗긴다 — «(C#)»", JSON.stringify(names("(C#)")) === `["csharp-style"]`, names("(C#)").join(", ")));
@@ -169,7 +169,7 @@ out.push(
   ),
 );
 out.push(assert("★한 글자 «R» — 낱말로 떨어진 R 만 찾는다(render·report 의 r 에 안 걸린다)", JSON.stringify(names("R", 10)) === `["r-lang"]`, names("R").join(", ")));
-out.push(assert("★한 글자 «剣» — 낱말로 떨어진 것만(«剣士» 에 안 걸린다)", JSON.stringify(names("剣")) === `["sword"]`, names("剣").join(", ")));
+out.push(assert("★한 글자 «茶» — 낱말로 떨어진 것만(«茶室» 에 안 걸린다)", JSON.stringify(names("茶")) === `["tea"]`, names("茶").join(", ")));
 const ui = names("UI", 10);
 out.push(
   assert(
@@ -186,18 +186,18 @@ out.push(
   ),
 );
 out.push(assert("띄어 쓰지 않는 표기 «用户» — 붙여 쓴 설명 안에서 찾는다", JSON.stringify(names("用户")) === `["zh-user"]`, names("用户").join(", ")));
-out.push(assert("«武器 設定» — 붙여 쓴 «星の武器設定» 을 찾는다", names("武器 設定")[0] === "ja-weapon", names("武器 設定").join(", ")));
+out.push(assert("«季節 設定» — 붙여 쓴 «星の季節設定» 을 찾는다", names("季節 設定")[0] === "ja-season", names("季節 設定").join(", ")));
 out.push(assert("대소문자를 가리지 않는다 — «ui» = «UI», «c#» = «C#»", JSON.stringify(names("ui", 10)) === JSON.stringify(ui) && JSON.stringify(names("c#")) === `["csharp-style"]`, `${names("ui", 10).join(", ")} | ${names("c#").join(", ")}`));
-const nfdQuery = names("\u1109\u1161\u1109\u1175\u11AB");
-out.push(assert("분해형으로 친 질의도 합성형으로 저장된 설명을 찾는다 — 분해형 «사신»", ["reaper-weapon", "reaper-voice", "reaper-nfd"].every((n) => nfdQuery.includes(n)), nfdQuery.join(", ")));
+const nfdQuery = names("\u1103\u1161\u11B7\u1107\u1175");
+out.push(assert("분해형으로 친 질의도 합성형으로 저장된 설명을 찾는다 — 분해형 «담비»", ["marten-ribbon", "marten-scarf", "marten-nfd"].every((n) => nfdQuery.includes(n)), nfdQuery.join(", ")));
 out.push(assert("중복 낱말은 한 번만 센다 — «UI UI UI» = «UI»", JSON.stringify(names("UI UI UI", 10)) === JSON.stringify(ui), names("UI UI UI", 10).join(", ")));
 
 // ── ② 긴 낱말 + 짧은 낱말 ────────────────────────────────────────────────
-expectMixed("★★«별빛순찰대 무기» — 상위 5 밖에 있던 정답이 맨 앞에 든다(종전 FTS 1~4위는 순서 그대로 뒤따른다)", "별빛순찰대 무기", "별빛순찰대", "patrol-0");
-expectMixed("★★«별빛순찰대 방패» — 같은 긴 낱말에서 짧은 낱말이 가른다", "별빛순찰대 방패", "별빛순찰대", "patrol-1");
+expectMixed("★★«과일바구니 모자» — 상위 5 밖에 있던 정답이 맨 앞에 든다(종전 FTS 1~4위는 순서 그대로 뒤따른다)", "과일바구니 모자", "과일바구니", "parcel-0");
+expectMixed("★★«과일바구니 색상» — 같은 긴 낱말에서 짧은 낱말이 가른다", "과일바구니 색상", "과일바구니", "parcel-1");
 expectMixed("★★«Editor UI» — UI 쪽 정답이 든다(보관분은 아니다)", "Editor UI", "Editor", "editor-0", ["old-ui"]);
 expectMixed("★★«Editor AI» — AI 쪽 정답이 든다", "Editor AI", "Editor", "editor-1");
-expectMixed("흔한 짧은 낱말이 드문 낱말을 묻지 않는다 — «별빛순찰대 무기 설정»(«설정» 은 묶음 전부에 있다)", "별빛순찰대 무기 설정", "별빛순찰대", "patrol-0");
+expectMixed("흔한 짧은 낱말이 드문 낱말을 묻지 않는다 — «과일바구니 모자 설정»(«설정» 은 묶음 전부에 있다)", "과일바구니 모자 설정", "과일바구니", "parcel-0");
 expectMixed("긴 낱말을 함께 가진 행이 짧은 낱말만 가진 행보다 먼저다 — «Editor preferences UI»(prefs-ui·harbor-ui 가 더 최근이다)", "Editor preferences UI", "Editor preferences", "editor-0");
 const arAi = names("ذكاء AI");
 const arUi = names("ذكاء UI");
@@ -208,29 +208,29 @@ out.push(
     `${arAi.join(", ")} | ${arUi.join(", ")}`,
   ),
 );
-expectTop("★드문 낱말이 걸린 기억이 흔한 낱말만 걸린 기억보다 앞이다 — «무기 추가»(«추가» 는 더 최근인 12건에 있다)", "무기 추가", "knight-weapon", ["recent-11"]);
+expectTop("★드문 낱말이 걸린 기억이 흔한 낱말만 걸린 기억보다 앞이다 — «모자 추가»(«추가» 는 더 최근인 12건에 있다)", "모자 추가", "turtle-ribbon", ["recent-11"]);
 const rare = names("we on to C#");
-const rare2 = names("무기 we on to 추가");
+const rare2 = names("모자 we on to 추가");
 out.push(
   assert(
-    "★흔한 낱말 여럿이 드문 낱말 하나를 이기지 못한다 — «we on to C#» 의 1위는 C#, «무기 we on to 추가» 의 1위는 무기",
-    rare[0] === "csharp-style" && rare.length === 5 && rare2[0] === "knight-weapon",
+    "★흔한 낱말 여럿이 드문 낱말 하나를 이기지 못한다 — «we on to C#» 의 1위는 C#, «모자 we on to 추가» 의 1위는 모자",
+    rare[0] === "csharp-style" && rare.length === 5 && rare2[0] === "turtle-ribbon",
     `${rare.join(", ")} | ${rare2.join(", ")}`,
   ),
 );
-const mixedAll = names("별빛순찰대 무기 설정", 20);
+const mixedAll = names("과일바구니 모자 설정", 20);
 out.push(
   assert(
-    "한 기억은 한 번만 싣는다 — «별빛순찰대 무기 설정» 한도 20",
-    mixedAll.length === 20 && new Set(mixedAll).size === 20 && mixedAll[0] === "patrol-0",
+    "한 기억은 한 번만 싣는다 — «과일바구니 모자 설정» 한도 20",
+    mixedAll.length === 20 && new Set(mixedAll).size === 20 && mixedAll[0] === "parcel-0",
     mixedAll.join(", "),
   ),
 );
 out.push(
   assert(
-    "짧은 낱말이 아무 데도 안 걸리면 종전 FTS 결과 그대로다 — «별빛순찰대 ZQ» = «별빛순찰대»",
-    JSON.stringify(names("별빛순찰대 ZQ")) === JSON.stringify(names("별빛순찰대")) && names("별빛순찰대").length === 5,
-    names("별빛순찰대 ZQ").join(", "),
+    "짧은 낱말이 아무 데도 안 걸리면 종전 FTS 결과 그대로다 — «과일바구니 ZQ» = «과일바구니»",
+    JSON.stringify(names("과일바구니 ZQ")) === JSON.stringify(names("과일바구니")) && names("과일바구니").length === 5,
+    names("과일바구니 ZQ").join(", "),
   ),
 );
 out.push(
@@ -252,7 +252,7 @@ const SCHED_LONG = "what did agree scheduler notification phrasing";
 out.push(
   assert(
     "★흔한 짧은 낱말(we·on·추가·is·in)이 FTS 줄을 밀어내지 않는다 — 본문에 긴 낱말이 든 최근 기억이 있어도 FTS 1~4위가 남는다",
-    names(SCHED_LONG)[3] === "sched-phrasing" && keeps(SCHED_Q, SCHED_LONG) && keeps("별빛순찰대 설정 추가", "별빛순찰대") && keeps("대시보드 위젯 배치 추가", "대시보드 위젯 배치") &&
+    names(SCHED_LONG)[3] === "sched-phrasing" && keeps(SCHED_Q, SCHED_LONG) && keeps("과일바구니 설정 추가", "과일바구니") && keeps("대시보드 위젯 배치 추가", "대시보드 위젯 배치") &&
       names("대시보드 위젯 배치 추가")[0] === "widget-layout" && keeps("is the Editor keymap in use", "the Editor keymap use") && keeps("나왔다 UI", "나왔다"),
     `${names(SCHED_Q).join(", ")} · 긴 낱말만 → ${names(SCHED_LONG).join(", ")}`,
   ),
@@ -281,24 +281,24 @@ const lastBad = twoPicks.filter(([q, l]) => {
   const old = names(l);
   return old[4] !== "recent-0" || got[0] !== "recent-0" || JSON.stringify(got.slice(1)) !== JSON.stringify(old.slice(0, 4));
 });
-const lastLimits = [4, 5, 6, 20].filter((n) => !names("별빛순찰대 무기 OK", n).includes("patrol-0") || !names("Editor UI OK", n).includes("editor-0"));
+const lastLimits = [4, 5, 6, 20].filter((n) => !names("과일바구니 모자 OK", n).includes("parcel-0") || !names("Editor UI OK", n).includes("editor-0"));
 out.push(
   assert(
-    "★고른 행이 FTS 줄의 끝 행이면 줄 밖의 다른 고른 행 때문에 나가지 않는다 — 한도 5 의 «… phrasing for C#» 는 종전 줄 그대로, «별빛순찰대 무기 OK»·«Editor UI OK» 는 한도 4·5·6·20 에서 정답이 남는다",
+    "★고른 행이 FTS 줄의 끝 행이면 줄 밖의 다른 고른 행 때문에 나가지 않는다 — 한도 5 의 «… phrasing for C#» 는 종전 줄 그대로, «과일바구니 모자 OK»·«Editor UI OK» 는 한도 4·5·6·20 에서 정답이 남는다",
     lastBad.length === 0 && lastLimits.length === 0,
     `${twoPicks.map(([q]) => names(q).join(", ")).join(" | ")} · 정답이 빠진 한도: ${lastLimits.join(",") || "없음"}`,
   ),
 );
 const filler = names("scheduler notification C#");
-const patrolSharp = names("별빛순찰대 C#");
+const parcelSharp = names("과일바구니 C#");
 out.push(
   assert(
-    "★긴 낱말이 군말이고 짧은 낱말이 본론이어도 정답이 맨 앞에 든다 — «scheduler notification C#»·«별빛순찰대 C#»",
-    filler[0] === "csharp-style" && keeps("scheduler notification C#", "scheduler notification") && patrolSharp[0] === "csharp-style" && keeps("별빛순찰대 C#", "별빛순찰대"),
-    `${filler.join(", ")} | ${patrolSharp.join(", ")}`,
+    "★긴 낱말이 군말이고 짧은 낱말이 본론이어도 정답이 맨 앞에 든다 — «scheduler notification C#»·«과일바구니 C#»",
+    filler[0] === "csharp-style" && keeps("scheduler notification C#", "scheduler notification") && parcelSharp[0] === "csharp-style" && keeps("과일바구니 C#", "과일바구니"),
+    `${filler.join(", ")} | ${parcelSharp.join(", ")}`,
   ),
 );
-const one: [string, string][] = [[SCHED_Q, SCHED_LONG], ["Editor UI", "Editor"], ["별빛순찰대 추가", "별빛순찰대"], ["scheduler notification C#", "scheduler notification"]];
+const one: [string, string][] = [[SCHED_Q, SCHED_LONG], ["Editor UI", "Editor"], ["과일바구니 추가", "과일바구니"], ["scheduler notification C#", "scheduler notification"]];
 const oneBad = one.filter(([q, l]) => names(l, 1).length !== 1 || JSON.stringify(names(q, 1)) !== JSON.stringify(names(l, 1)));
 out.push(
   assert(
@@ -338,27 +338,27 @@ out.push(
 );
 out.push(
   assert(
-    "되풀이한 낱말은 결과를 바꾸지 않는다 — «Editor UI AI»·«무기 추가»·«OX 99»(같은 희소함의 두 낱말 중 하나만 되풀이)",
+    "되풀이한 낱말은 결과를 바꾸지 않는다 — «Editor UI AI»·«모자 추가»·«OX 99»(같은 희소함의 두 낱말 중 하나만 되풀이)",
     JSON.stringify(names("Editor UI AI", 10)) === JSON.stringify(names("Editor UI UI UI AI", 10)) &&
-      JSON.stringify(names("무기 추가", 10)) === JSON.stringify(names("무기 추가 추가 추가", 10)) &&
+      JSON.stringify(names("모자 추가", 10)) === JSON.stringify(names("모자 추가 추가 추가", 10)) &&
       JSON.stringify(names("OX 99", 10)) === `["port-note","ox-guide"]` && JSON.stringify(names("OX OX 99", 10)) === `["port-note","ox-guide"]`,
     `${names("Editor UI UI UI AI", 10).join(",")} | ${names("OX OX 99", 10).join(",")}`,
   ),
 );
-const junk = [names("별빛순찰대 무기 OK"), names("별빛순찰대 무기 99"), names("Editor UI 일정")];
+const junk = [names("과일바구니 모자 OK"), names("과일바구니 모자 99"), names("Editor UI 일정")];
 out.push(
   assert(
     "★우연히 드문 군말(«OK»·«99»·«일정»)이 붙어도 긴 낱말을 함께 가진 정답이 맨 앞이다(줄 밖에서 드는 것은 그 한 행 · 군말 쪽 행은 들지 않는다 · FTS 1~4위는 남는다)",
-    junk[0]![0] === "patrol-0" && !junk[0]!.includes("sched-phrasing") && junk[1]![0] === "patrol-0" && !junk[1]!.includes("port-note") && junk[2]![0] === "editor-0" && !junk[2]!.includes("harbor-top") &&
-      JSON.stringify(junk[0]!.slice(1)) === JSON.stringify(names("별빛순찰대").slice(0, 4)) && JSON.stringify(junk[2]!.slice(1)) === JSON.stringify(names("Editor").slice(0, 4)),
+    junk[0]![0] === "parcel-0" && !junk[0]!.includes("sched-phrasing") && junk[1]![0] === "parcel-0" && !junk[1]!.includes("port-note") && junk[2]![0] === "editor-0" && !junk[2]!.includes("harbor-top") &&
+      JSON.stringify(junk[0]!.slice(1)) === JSON.stringify(names("과일바구니").slice(0, 4)) && JSON.stringify(junk[2]!.slice(1)) === JSON.stringify(names("Editor").slice(0, 4)),
     junk.map((g) => g.join(", ")).join(" | "),
   ),
 );
-const twoTopics = names("별빛순찰대 설정 C#");
+const twoTopics = names("과일바구니 설정 C#");
 out.push(
   assert(
-    "긴 낱말을 가진 행에 흔한 짧은 낱말이 걸려도 드문 짧은 낱말의 정답이 든다(종전 줄에서 나가는 것은 끝 행뿐) — «별빛순찰대 설정 C#»",
-    twoTopics[1] === "csharp-style" && JSON.stringify(twoTopics.filter((n) => n !== "csharp-style")) === JSON.stringify(names("별빛순찰대").slice(0, 4)),
+    "긴 낱말을 가진 행에 흔한 짧은 낱말이 걸려도 드문 짧은 낱말의 정답이 든다(종전 줄에서 나가는 것은 끝 행뿐) — «과일바구니 설정 C#»",
+    twoTopics[1] === "csharp-style" && JSON.stringify(twoTopics.filter((n) => n !== "csharp-style")) === JSON.stringify(names("과일바구니").slice(0, 4)),
     twoTopics.join(", "),
   ),
 );
@@ -398,12 +398,12 @@ out.push(
     `${names(`${cap15} OX`).join(",")} | ${names(`${cap15} qp OX`).join(",") || "(없음)"} | ${names("OX ox 99", 10).join(",")}`,
   ),
 );
-const NFD_WEAPON = "\u1106\u116E\u1100\u1175";
+const NFD_HAT = "\u1106\u1169\u110C\u1161";
 out.push(
   assert(
-    "분해형으로 친 두 글자가 긴 낱말 경로로 새지 않는다 — 분해형 «무기» = «무기»(본문에만 분해형이 든 행은 아니다)",
-    JSON.stringify(names(NFD_WEAPON, 10)) === JSON.stringify(names("무기", 10)) && names("무기", 10).length === 3 && !names(NFD_WEAPON, 10).includes("nfd-trap"),
-    names(NFD_WEAPON, 10).join(", "),
+    "분해형으로 친 두 글자가 긴 낱말 경로로 새지 않는다 — 분해형 «모자» = «모자»(본문에만 분해형이 든 행은 아니다)",
+    JSON.stringify(names(NFD_HAT, 10)) === JSON.stringify(names("모자", 10)) && names("모자", 10).length === 3 && !names(NFD_HAT, 10).includes("nfd-trap"),
+    names(NFD_HAT, 10).join(", "),
   ),
 );
 const bigInputs: [string, string][] = [
@@ -440,11 +440,11 @@ out.push(
     `${names("「UI」", 10).join(", ")}`,
   ),
 );
-const sepCases: [string, string][] = [["Editor/UI", "Editor UI"], ["Editor-AI", "Editor AI"], ["Editor,UI", "Editor UI"], ["사신,무기", "사신 무기"], ["사신/무기", "사신 무기"], ["UI/AI", "UI AI"], ["「UI」", "UI"], ["“UI”", "UI"], ["C#,C++", "C# C++"]];
+const sepCases: [string, string][] = [["Editor/UI", "Editor UI"], ["Editor-AI", "Editor AI"], ["Editor,UI", "Editor UI"], ["담비,모자", "담비 모자"], ["담비/모자", "담비 모자"], ["UI/AI", "UI AI"], ["「UI」", "UI"], ["“UI”", "UI"], ["C#,C++", "C# C++"]];
 const sepBad = sepCases.filter(([a, b]) => names(a, 10).length === 0 || JSON.stringify(names(a, 10)) !== JSON.stringify(names(b, 10)));
 out.push(
   assert(
-    "★구분자로 붙여 쓴 낱말도 띄어 쓴 것과 같다 — «Editor/UI»·«사신,무기»·«「UI」»·«C#,C++»",
+    "★구분자로 붙여 쓴 낱말도 띄어 쓴 것과 같다 — «Editor/UI»·«담비,모자»·«「UI」»·«C#,C++»",
     sepBad.length === 0 && names("Editor/UI")[0] === "editor-0" && names("Editor-AI")[0] === "editor-1",
     sepBad.length === 0 ? "전부 같음" : sepBad.map(([a, b]) => `«${a}» → ${names(a, 10).join(",") || "(없음)"} ≠ «${b}» → ${names(b, 10).join(",")}`).join(" | "),
   ),
@@ -504,7 +504,7 @@ const direct = (q: string): string[] =>
       .all(q) as { name: string }[]
   ).map((r) => r.name);
 const longCases: [string, string][] = [
-  ["별빛순찰대", `"별빛순" OR "빛순찰" OR "순찰대"`],
+  ["과일바구니", `"과일바" OR "일바구" OR "바구니"`],
   ["Editor preferences", `"Edi" OR "dit" OR "ito" OR "tor" OR "pre" OR "ref" OR "efe" OR "fer" OR "ere" OR "ren" OR "enc" OR "nce" OR "ces"`],
 ];
 out.push(
@@ -530,7 +530,7 @@ out.push(
     wrappedLong.join(", ") || "(없음)",
   ),
 );
-out.push(assert("붙여 쓴 긴 문자열은 종전 경로로 찾는다 — «星の武器»", JSON.stringify(names("星の武器")) === `["ja-weapon"]`, names("星の武器").join(", ")));
+out.push(assert("붙여 쓴 긴 문자열은 종전 경로로 찾는다 — «星の季節»", JSON.stringify(names("星の季節")) === `["ja-season"]`, names("星の季節").join(", ")));
 out.push(assert("★보충 평면 글자가 든 낱말이 잘리지 않는다 — «𠮷野家»", JSON.stringify(names("\u{20BB7}野家")) === `["yoshinoya"]`, names("\u{20BB7}野家").join(", ")));
 
 // ── ④ 가장자리 — 빈·기호·없는 낱말은 빈 결과(억지로 채우지 않는다) ─────────
@@ -548,14 +548,14 @@ out.push(
     "★보관한 기억: 기본 검색엔 안 나오고(짧은 낱말·혼합 모두), 명시 조회엔 살아 있는 것 뒤에 나온다",
     !liveUi.includes("old-ui") && !names("Editor UI", 10).includes("old-ui") &&
       optUi.includes("old-ui") && liveUi.every((n) => optUi.includes(n)) && optUi.indexOf("old-ui") >= liveUi.length &&
-      names("사신 무기", 10, true).includes("old-reaper"),
+      names("담비 모자", 10, true).includes("old-marten"),
     `기본 ${liveUi.join(",")} | 명시 ${optUi.join(",")}`,
   ),
 );
 
 // ── ⑥ 실제 입력 조립 — 최근 10건 밖의 정답이 매 턴 컨텍스트 앞 5건에 든다 ──────
 const recent10 = new Set((db.prepare(`SELECT name FROM memories WHERE archived_at IS NULL ORDER BY updated_at DESC LIMIT 10`).all() as { name: string }[]).map((r) => r.name));
-const ctxCases: [string, string][] = [["사신 무기", "reaper-weapon"], ["별빛순찰대 방패", "patrol-1"], ["Editor UI", "editor-0"], ["C#", "csharp-style"]];
+const ctxCases: [string, string][] = [["담비 모자", "marten-ribbon"], ["과일바구니 색상", "parcel-1"], ["Editor UI", "editor-0"], ["C#", "csharp-style"]];
 const ctxGot = ctxCases.map(([q, want]) => {
   const ctx = retrieveContext("cli", "probe", q);
   const top5 = ctx.memories.slice(0, 5).map((m) => m.name);
@@ -572,7 +572,7 @@ out.push(
 // ── ⑦ 검색은 읽기만 한다 — 저장 원문·색인 그대로 ────────────────────────────
 const stat = (): string => JSON.stringify(db.prepare(`SELECT COUNT(*) n, SUM(access_count) a, MAX(updated_at) u, SUM(length(description)) d FROM memories`).get());
 const s0 = stat();
-for (const q of ["사신", "Editor UI", "C#", "R", "별빛순찰대 무기"]) searchMemories(q, 5, { includeArchived: true });
+for (const q of ["담비", "Editor UI", "C#", "R", "과일바구니 모자"]) searchMemories(q, 5, { includeArchived: true });
 let ftsOk = true;
 try {
   db.exec(`INSERT INTO memories_fts(memories_fts) VALUES('integrity-check')`);
@@ -582,8 +582,8 @@ try {
 out.push(
   assert(
     "검색 뒤에도 저장 원문(분해형 그대로)·행·색인이 그대로다",
-    stat() === s0 && peekMemory("reaper-nfd")?.description === NFD_REAPER && ftsOk,
-    `행 통계 ${stat() === s0 ? "동일" : "변함"} · 분해형 원문 ${peekMemory("reaper-nfd")?.description === NFD_REAPER ? "유지" : "바뀜"} · 색인 ${ftsOk ? "정상" : "불일치"}`,
+    stat() === s0 && peekMemory("marten-nfd")?.description === NFD_MARTEN && ftsOk,
+    `행 통계 ${stat() === s0 ? "동일" : "변함"} · 분해형 원문 ${peekMemory("marten-nfd")?.description === NFD_MARTEN ? "유지" : "바뀜"} · 색인 ${ftsOk ? "정상" : "불일치"}`,
   ),
 );
 

@@ -94,7 +94,7 @@ export const check: RegressionCheck = {
     );
 
     // ★init 은 모델을 **아무 데도 쓰지 않는다** — 쓰면 그 값에 고정돼 자동 최신이 죽는다(2026-08-13). 설치 때 묻지도 않는다
-    //  (2026-10-22 정태님 — 로그인 전이라 옛 표밖에 못 보여주고, Enter 만 누른 «고정» 이 옛 모델에 묶였다. 고정은 연결된 뒤
+    //  (2026-10-22 사용자 — 로그인 전이라 옛 표밖에 못 보여주고, Enter 만 누른 «고정» 이 옛 모델에 묶였다. 고정은 연결된 뒤
     //  비서에게 시킨다). 판정 = init 의 파일 쓰기가 전부 .env 이고, .env 틀에 모델 줄이 없다(런타임은 그 env 를 안 읽는다).
     const init = await readFile(new URL("../init.ts", import.meta.url), "utf8");
     const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");

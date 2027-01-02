@@ -13,7 +13,7 @@
  *  조용한 실패가 없다.
  *
  * 지키는 것 넷:
- *  ① ★2026-10-26 개정(정태님 확정 기준 `docs/decisions/2026-10-26-telegram-session-label-policy.md`): 종전 «기본 세션엔
+ *  ① ★2026-10-26 개정(사용자 확정 기준 `docs/decisions/2026-10-26-telegram-session-label-policy.md`): 종전 «기본 세션엔
  *     안 붙는다» 를 걷었다 — 기준은 기본 세션인지가 아니라 **그 대화방의 직접 대화인가**다(사본·자동 알림·그 밖의 선택지는
  *     기본 세션도 표시). 직접 대화 생략은 호출부 신호(⑥⑦ «갈렸나», 출처 세션 명시)가 지키고, 이 함수는 무엇을 붙이나만 정한다.
  *  ② 이름 있는 세션은 그 이름으로, 없으면 **세션 키**로(2026-09-02 개정 — `unknown` 은
@@ -82,10 +82,10 @@ export const check: RegressionCheck = {
     out.push(
       assert(
         "★UUID 는 앞 8자만 — 폰 알림 한 줄에 36자를 넣으면 본문이 안 보인다(줄여도 찾을 수 있다)",
-        sessionLabelPrefix("worker:3f74a2f5-d5a9-4ee8-a77e-8fb24ac765ae", null) ===
-          "[worker:3f74a2f5] " &&
+        sessionLabelPrefix("worker:1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", null) ===
+          "[worker:1a2b3c4d] " &&
           sessionLabelPrefix("scheduler:21", null) === "[scheduler:21] ",
-        JSON.stringify(sessionLabelPrefix("worker:3f74a2f5-d5a9-4ee8-a77e-8fb24ac765ae", null)),
+        JSON.stringify(sessionLabelPrefix("worker:1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", null)),
       ),
     );
     out.push(

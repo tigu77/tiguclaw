@@ -2,7 +2,7 @@
  * 회귀: **세션에 프로젝트를 연결하면 그 프로젝트의 커맨드·맥락이 그 세션에만 붙는다** (2026-10-08,
  * docs/decisions/2026-10-08-session-project-links.md).
  *
- * 배경(정태님 «프로젝트 전용 커맨드가 노출되기가 쉽지 않다»): 커맨드를 찾는 기준이 데몬이 떠 있는 폴더뿐이라, 메인 대화에는 프로젝트
+ * 배경(사용자 «프로젝트 전용 커맨드가 노출되기가 쉽지 않다»): 커맨드를 찾는 기준이 데몬이 떠 있는 폴더뿐이라, 메인 대화에는 프로젝트
  * 맥락이 아예 없었다. 지키는 것 — 판단은 `core/session-projects.ts` 한 곳:
  *  ① 연결은 등록된 프로젝트만 · 세션마다 따로 · 여러 개 · 해제
  *  ② 연결된 프로젝트의 커맨드는 그 세션에서만 풀리고, 이름이 겹치면 추측하지 않고 고르게 한다 · 없으면 종전 전역
@@ -47,7 +47,7 @@ export const check: RegressionCheck = {
     const a = mk("regr-alpha", { deploy: "---\ndescription: 알파 배포\n---\nALPHA DEPLOY $ARGUMENTS", only: "ALPHA ONLY", "regr-shadow": "PROJECT SHADOW" }, { stray: "LEGACY" });
     const b = mk("regr beta", { deploy: "BETA DEPLOY" });
     const g = mk("regr-gamma", { secret: "GAMMA SECRET" }); // 등록만 하고 연결은 안 한다
-    // 이름이 regr-alpha 인 **다른 경로**의 등록 프로젝트(정태님 기계의 tiguclaw-v2 · tiguclaw 처럼)
+    // 이름이 regr-alpha 인 **다른 경로**의 등록 프로젝트(사용자 기계의 tiguclaw-v2 · tiguclaw 처럼)
     const dup = path.join(root, "elsewhere", "regr-alpha");
     mkdirSync(dup, { recursive: true });
     writeFileSync(path.join(dup, "PROJECT.md"), "---\nname: regr-alpha\n---\n");

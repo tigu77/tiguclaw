@@ -1,8 +1,8 @@
 /**
  * 회귀: **잡 카드에 세션 이름과 원시 좌표를 나란히 두지 않는다** (2026-08-07 사용자 지적).
  *
- * 세션 이름 배지가 붙은 뒤로 카드 한 줄이 `12:03:43 · dashboard:05f08ea8-61dc-4e62-…
- * ↪ 매지프로젝트2` 가 됐다 — **같은 것을 두 번 말하면서** 읽을 수 없는 쪽이 카드를 밀어냈다.
+ * 세션 이름 배지가 붙은 뒤로 카드 한 줄이 `12:03:43 · dashboard:1a2b3c4d-5e6f-4a7b-…
+ * ↪ 예시프로젝트2` 가 됐다 — **같은 것을 두 번 말하면서** 읽을 수 없는 쪽이 카드를 밀어냈다.
  * 좌표는 버리지 않고 **툴팁으로** 내린다(진단할 땐 여전히 잡↔세션 대조에 필요하다).
  *
  * ★대칭이 핵심이다: 이름을 **모르면 좌표를 되살려야** 한다. 둘 다 숨기면 그 잡이 어느
@@ -61,14 +61,14 @@ export const check: RegressionCheck = {
   guards:
     "잡 카드가 세션 이름과 원시 좌표를 나란히 보여 같은 말을 두 번 하고 카드를 밀어내던 것",
   run: async (): Promise<Assertion[]> => {
-    const TK = "dashboard:05f08ea8-61dc-4e62-ae2d-980a0a07d0c7";
-    const named = paint("매지프로젝트2", TK);
+    const TK = "dashboard:1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+    const named = paint("예시프로젝트2", TK);
     const unnamed = paint("", TK);
 
     return [
       assert(
         "★이름을 알면 배지만 보이고 원시 좌표는 숨는다(중복 표기 0)",
-        named.badgeShown && !named.rawShown && named.badgeText.includes("매지프로젝트2"),
+        named.badgeShown && !named.rawShown && named.badgeText.includes("예시프로젝트2"),
         `배지=${named.badgeShown} 좌표=${named.rawShown} "${named.badgeText}"`,
       ),
       assert(

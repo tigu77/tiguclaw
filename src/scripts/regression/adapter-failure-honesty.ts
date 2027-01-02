@@ -395,7 +395,7 @@ export const check: RegressionCheck = {
     out.push(assert("★④ codex: 글을 화면에 흘리지 않는 턴(매니저)은 도중 과부하를 같은 요청으로 재전송해 온전한 답을 받는다", pm.outcome === "returned" && pm.text === "온전한 답입니다." && pm.calls === 2, show(pm)));
     const se = await child("side-effect-then-partial-fail");
     out.push(assert("★④ codex: 흘린 뒤라 재전송 못 한 과부하도 안내는 «잠시 후 다시» 다(«요청을 바꿔서» 아님)", se.outcome === "threw" && se.rawName === "CodexBackendFailureError" && String(se.rawMessage).includes("server_is_overloaded") && se.partial === "결론부터 말씀드리면, 첫째" && String(se.display).includes("결론부터 말씀드리면") && String(se.display).includes("try again in a moment") && !String(se.display).includes("change the request") && !String(se.rawMessage).includes("try again") && se.calls === 2, show(se)));
-    // ★서버가 응답 도중 끊으면(`terminated` ← `other side closed`) 사용자 손 없이 복구한다(2026-10-10 정태님 — 맥·윈도우 돌쇠 하루 1~4건).
+    // ★서버가 응답 도중 끊으면(`terminated` ← `other side closed`) 사용자 손 없이 복구한다(2026-10-10 사용자 — 맥·윈도우 돌쇠 하루 1~4건).
     const cb = await child("cut-before-output");
     out.push(assert("★⑩ codex: 첫 출력 전에 끊기면 같은 요청을 그대로 다시 보내 답을 받는다", cb.outcome === "returned" && cb.text === "온전한 답입니다." && cb.calls === 2 && cb.sameBody === true, show(cb)));
     const ct = await child("cut-mid-text");

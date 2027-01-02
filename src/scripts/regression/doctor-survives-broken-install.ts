@@ -380,7 +380,7 @@ export const check: RegressionCheck = {
       ),
     );
 
-    // ★★**링크가 끊긴 경우** — 2026-09-03 사용자(동료 기계) 신고로 갈래가 생겼다.
+    // ★★**링크가 끊긴 경우** — 2026-09-03 사용자(다른 기계) 신고로 갈래가 생겼다.
     //  윈도우에서 `AppData\Roaming\npm\node_modules\tiguclaw` 가 통째로 사라졌는데
     //  `.cmd` shim 만 남아, `tiguclaw update` 가 날것의 `MODULE_NOT_FOUND` 스택으로 죽었다.
     //  레포는 멀쩡했고(파일 4,839B 확인) 답은 `npm link` 한 줄이었다.

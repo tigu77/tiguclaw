@@ -136,7 +136,7 @@ export const handleSetSuggestion = async (ctx: RouteCtx): Promise<void> => {
 /**
  * `/set-memory-cap` — 메모리 인덱스 캡(바이트) 쓰기. `handleSetSuggestion` 과 동형.
  *
- * ★`0` 은 **끄기**다 (2026-09-03 정태님). 판정은 코어 `isMemoryIndexCapValue` 한 곳 —
+ * ★`0` 은 **끄기**다 (2026-09-03 사용자). 판정은 코어 `isMemoryIndexCapValue` 한 곳 —
  *  여기서 범위를 다시 쓰면 두 곳이 갈린다.
  */
 export const handleSetMemoryCap = async (ctx: RouteCtx): Promise<void> => {

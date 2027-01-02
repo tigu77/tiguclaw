@@ -1,7 +1,7 @@
 /**
  * **AGENT.md 의 이름은 산문으로 적혀 있어도 읽힌다** (2026-09-23).
  *
- * 사고(2026-07-08, 회사 인스턴스): AGENT.md 에 「당신의 이름은 회사비서입니다」라고
+ * 사고(2026-07-08, 외부 설치본): AGENT.md 에 「당신의 이름은 업무비서입니다」라고
  * 적었는데 파서가 **구조화 필드만** 봐서 못 읽었고, 대시보드가 `tiguclaw` 로 폴백했다.
  * 그래서 파서에 **산문 분기**를 일부러 넣었다 — sysprompt 가 그 형식을 유도했으니까.
  *
@@ -44,18 +44,18 @@ const withAgentMd = async (body: string): Promise<string> => {
 export const check: RegressionCheck = {
   name: "agent-name-reads-prose-too",
   guards:
-    "AGENT.md 에 산문으로 적은 이름을 파서가 못 읽어 대시보드가 tiguclaw 로 폴백하던 것(2026-07-08 회사 인스턴스) · 그 분기를 지워도 아무도 안 울던 것",
+    "AGENT.md 에 산문으로 적은 이름을 파서가 못 읽어 대시보드가 tiguclaw 로 폴백하던 것(2026-07-08 외부 설치본) · 그 분기를 지워도 아무도 안 울던 것",
   run: async (): Promise<Assertion[]> => {
     assertIsolated();
-    const prose = await withAgentMd("# 인격\n\n당신의 이름은 회사비서입니다.\n");
+    const prose = await withAgentMd("# 인격\n\n당신의 이름은 업무비서입니다.\n");
     const field = await withAgentMd("# 인격\n\n이름: 모모\n");
     const dashField = await withAgentMd("# 인격\n\n- **이름**: 돌쇠\n");
     // ★파서는 `이름[은이]` 둘을 본다 — 한쪽만 재면 나머지를 좁혀도 안 걸린다(적대 검토 발견 4b).
     const prose2 = await withAgentMd("# 인격\n\n제 이름이 돌쇠입니다.\n");
     // ★줄머리 앵커가 하는 일 — 줄 가운데 `이름:` 은 **사용자 이름**이지 비서 이름이 아니다.
-    //  앵커를 빼면 여기서 「정태님 으로 부른다」가 라벨이 된다(적대 검토 발견 4a).
+    //  앵커를 빼면 여기서 「홍길동님 으로 부른다」가 라벨이 된다(적대 검토 발견 4a).
     const midLine = await withAgentMd(
-      "# 인격\n\n- 사용자 이름: 정태님 으로 부른다\n\n당신의 이름은 회사비서입니다.\n",
+      "# 인격\n\n- 사용자 이름: 홍길동님 으로 부른다\n\n당신의 이름은 업무비서입니다.\n",
     );
     const english = await withAgentMd("# Persona\n\nname: Aster\n");
     const neither = await withAgentMd("# 인격\n\n아무 지정도 없습니다.\n");
@@ -71,7 +71,7 @@ export const check: RegressionCheck = {
     return [
       assert(
         "★★**산문으로 적은 이름을 읽는다** — 2026-07-08 실사고가 정확히 이 경우다",
-        prose === "회사비서",
+        prose === "업무비서",
         `산문 → ${prose}`,
       ),
       assert(
@@ -86,8 +86,8 @@ export const check: RegressionCheck = {
       ),
       assert(
         "★★**줄 가운데 `이름:` 은 비서 이름이 아니다** — 필드 정규식의 줄머리 앵커가 지키는 성질",
-        midLine === "회사비서",
-        `「- 사용자 이름: 정태님 …」 + 산문 → ${midLine}`,
+        midLine === "업무비서",
+        `「- 사용자 이름: 홍길동님 …」 + 산문 → ${midLine}`,
       ),
       assert(
         "★영문 `name:` 도 읽는다 — 헌법이 형식을 열거할 때 빠뜨린 자리다",

@@ -82,7 +82,7 @@ const toRow = (r: DbRow): LimitResumeRow => ({
   updatedAt: r.updated_at,
 });
 
-// `arms` 칸(옛 자동 재개 횟수 — 설계 §3.7 상한)은 #67 R24(2026-12-22 정태님 «3회 제한은 없애고»)부터 읽지 않는다. NOT NULL 이라 새 행에 0만 쓰고
+// `arms` 칸(옛 자동 재개 횟수 — 설계 §3.7 상한)은 #67 R24(2026-12-22 사용자 «3회 제한은 없애고»)부터 읽지 않는다. NOT NULL 이라 새 행에 0만 쓰고
 //  기존 행 값은 그대로 둔다(이주·열 삭제 없음 — 옛 판이 같은 DB 를 읽어도 깨지지 않는다).
 const COLS = "thread_key, schedule_id, items, claimed_items, claimed, turn_run_at, updated_at";
 

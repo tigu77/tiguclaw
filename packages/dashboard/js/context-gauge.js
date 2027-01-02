@@ -44,7 +44,7 @@
           el.replaceChildren(head,
             ...(m ? [line(i18n(m.modelConfirmed ? "gauge.model" : "gauge.modelAsked", { m: m.model }))] : [line(i18n("gauge.unmeasured"))]),
             line(gaugeCountText(g.view && g.view.compactions)),
-            ...(m ? [line(i18n(m.basis === "effective" ? "gauge.basis.effective" : m.basis === "modelMax" ? "gauge.basis.modelMax" : "gauge.basis.unknown"))] : []));
+            ...(m && !m.basis ? [line(i18n("gauge.basis.unknown"))] : []));
         },
       });
       /** 이 상자 안의 게이지 상세가 열려 있으면 닫는다(패널 닫기·묶음 접기·카드 치우기). */

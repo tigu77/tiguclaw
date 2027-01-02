@@ -1,5 +1,5 @@
 /**
- * 회귀: **매니저 완료 보고가 못 나갔는데 «보냄» 으로 기록하지 않는다** (2026-10-20 회사돌쇠 — 감시가 띄운 매니저).
+ * 회귀: **매니저 완료 보고가 못 나갔는데 «보냄» 으로 기록하지 않는다** (2026-10-20 외부 설치본 — 감시가 띄운 매니저).
  *
  * 사고: 감시 턴이 띄운 매니저의 완료 보고(236자)가 내부 채널 `file-watch` 로 가 미배달됐는데 기록엔 전달 성공이었다.
  * 기제 둘이 겹쳤다:
@@ -20,7 +20,7 @@ const GONE = "regr-undelivered-gone"; // 등록하지 않는 채널(감시의 `f
 export const check: RegressionCheck = {
   name: "completion-undelivered-is-not-success",
   guards:
-    "매니저 완료 보고가 등록 안 된 채널로 가 미배달됐는데 «보냄» 으로 기록돼 raw 안전망이 꺼지던 것 — 통지 래퍼가 deliverOutbound 의 delivered:false 를 버렸다(회사돌쇠 10-20)",
+    "매니저 완료 보고가 등록 안 된 채널로 가 미배달됐는데 «보냄» 으로 기록돼 raw 안전망이 꺼지던 것 — 통지 래퍼가 deliverOutbound 의 delivered:false 를 버렸다(외부 설치본 10-20)",
   run: async (): Promise<Assertion[]> => {
     assertIsolated();
     initStore();

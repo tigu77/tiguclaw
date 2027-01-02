@@ -101,7 +101,7 @@ export const check: RegressionCheck = {
     {
       const spawn = buildActivityDetail({
         name: "voxel-architect",
-        path: "E:\\work\\test\\VoxelBuilder",
+        path: "E:\\work\\test\\SampleApp",
         prompt: LONG_PROMPT,
       });
       out.push(

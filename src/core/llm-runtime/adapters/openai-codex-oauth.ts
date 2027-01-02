@@ -279,7 +279,7 @@ class CodexBackendFailureError extends Error {
  * ★백엔드 보고 실패 전용 백오프 (2026-07-30 실측 기반).
  *
  * 처음엔 전송 재시도와 같은 [500, 1500] 을 썼는데 **실측에서 5초 만에 포기**했다
- * (회사 17:59:08 실패 → 17:59:10 → 17:59:13 소진). 백엔드 메시지 자체가
+ * (외부 설치본 17:59:08 실패 → 17:59:10 → 17:59:13 소진). 백엔드 메시지 자체가
  * "Our servers are currently overloaded. **Please try again later**" 인데 2초를 기다리고
  * 포기한 셈이다. 과부하는 초~분 단위로 풀리므로 더 길게·더 많이 기다린다.
  * 총 대기 = 1+3+8+15 = 27초. 턴 타임아웃 안에서 소화되고, 그동안 사용자는 "진행 중"으로 본다
@@ -310,7 +310,7 @@ const CODEX_FETCH_BACKOFF_MS = [500, 1500];
 /**
  * **서버가 응답 도중 연결을 끊었다** — 헤더(200)를 받은 뒤 본문을 읽다가 소켓이 닫힌 것(undici `TypeError: terminated` ←
  * `SocketError: other side closed` · `ECONNRESET` 류). 이유는 서버 쪽이라 알 수 없지만, **끊긴 뒤 무엇을 할지는 우리가 정한다**
- * (2026-10-10 정태님 — 맥·윈도우 돌쇠에서 10-07 부터 하루 1~4건, 전부 사용자 손으로 «이어서 진행해줘» 가 필요했다).
+ * (2026-10-10 사용자 — 맥·윈도우 돌쇠에서 10-07 부터 하루 1~4건, 전부 사용자 손으로 «이어서 진행해줘» 가 필요했다).
  * ★우리 쪽 중단(유휴·턴 시한·/stop)은 여기 안 온다 — 호출부가 signal 로 먼저 거른다.
  */
 const CUT_CODES = new Set(["UND_ERR_SOCKET", "ECONNRESET", "EPIPE"]);
@@ -775,7 +775,7 @@ export const runOpenAiCodex = async (
   // 6b — 롤링 요약 압축 통합 (async — 압축 트리거 시 summarizeViaCodex 1회). 요약
   // 호출은 isolated(히스토리 로딩 X, 도구 X) → 재귀 없음. 실패 시 oldest-drop 폴백.
   /**
-   * **이 턴의 추론 강도 — 한 번만 정한다** (2026-09-15 정태님 지적).
+   * **이 턴의 추론 강도 — 한 번만 정한다** (2026-09-15 사용자 지적).
    *
    * ★종전엔 본 턴만 프로파일을 탔고 **요약 호출은 `effort:"none"` 을 스스로 박아** 넣었다.
    *  같은 비서의 같은 모델인데 판단이 둘이었고, `gpt-6-astra` 가 'none' 을 거부하자
@@ -962,7 +962,7 @@ export const runOpenAiCodex = async (
     ]) {
       await registerBridgeTools(b, toolBridgeMap, mcpTools);
     }
-    // ★**사용자의 대화를 고치는 도구는 위임에 안 닿는다** (2026-09-10 정태님). 종전엔 이
+    // ★**사용자의 대화를 고치는 도구는 위임에 안 닿는다** (2026-09-10 사용자). 종전엔 이
     //  브리지가 «항상 켜지는» 목록에 있어 `REACH` 를 안 거쳤고, 그래서 위임받아 1턴 도는
     //  서브에이전트가 `rename_session`·`archive_session` 으로 사용자의 대화를 이름 바꾸거나
     //  보관 처리할 수 있었다. 크기가 아니라 **권한** 문제다. 세 어댑터 동일 게이트.
@@ -1085,7 +1085,7 @@ export const runOpenAiCodex = async (
         //  stdio 프로세스 사망) 캐시엔 **죽은 클라이언트**가 남는다. 그 상태에서 여기
         //  `listTools()` 가 MCP SDK 의 `Not connected` 를 던졌고, try/catch 가 없어서
         //  **턴 조립이 통째로 실패**했다 — 실측: 매니저 소환이 50ms 만에
-        //  `모든 어댑터 실패 — Not connected` 로 죽었다(회사 인스턴스, 재부팅 뒤).
+        //  `모든 어댑터 실패 — Not connected` 로 죽었다(외부 설치본, 재부팅 뒤).
         //  ★`external-mcp` 는 **연결 실패**는 이미 skip 으로 잘 처리한다("연결 실패 — skip").
         //   빠져 있던 건 **연결된 뒤 죽는 경우**다. 같은 규칙을 여기서도 적용한다.
         //  ★매니저에서 두드러진 이유: 이 블록의 조건이 `depth 0` **또는**
@@ -1142,7 +1142,7 @@ export const runOpenAiCodex = async (
       const extraBridge = await adaptSharedClaudeMcpServer(server, name, undefined, input.abortSignal);
       allBridges.push(extraBridge);
       const extraToolsRaw = await extraBridge.listTools();
-      // ★**먼저 잡은 쪽이 갖는다** (2026-08-28 정태님 지적). 플러그인은 코어보다 나중에
+      // ★**먼저 잡은 쪽이 갖는다** (2026-08-28 사용자 지적). 플러그인은 코어보다 나중에
       //  담기므로, 종전엔 `update_self` 같은 이름을 내면 **모델이 그 이름을 부를 때
       //  플러그인 핸들러가 돌았다** — 충돌이 아니라 가로채기였다.
       //  ★거절된 것은 모델에게 **안 보여준다**: 부를 수 없는 도구를 광고하지 않는다.
@@ -1184,11 +1184,11 @@ export const runOpenAiCodex = async (
     }>,
   );
   // ★도구 접기(2026-10-17, 계약 `docs/decisions/2026-10-17-tool-folding-contract.md`) — 드문 도구(`onDemand`)를 소속 서버별 묶음으로 접고
-  //  기본 `tool_search` 로 펼친다. **기본 켜짐**(2026-10-18 정태님 «적용하자» — 채택 시험 3쌍·세 인스턴스 실측 뒤). 끄려면 `CODEX_TOOL_SEARCH=0`.
+  //  기본 `tool_search` 로 펼친다. **기본 켜짐**(2026-10-18 사용자 «적용하자» — 채택 시험 3쌍·세 인스턴스 실측 뒤). 끄려면 `CODEX_TOOL_SEARCH=0`.
   //  모델 카탈로그가 `supports_search_tool` 을 말한 모델에서만(부재 = 모름 = 지금처럼 전부 펼침).
   //  ★외부 MCP 서버의 도구는 표식이 없어도 **서버별 묶음으로 접는다** — Claude 가 외부 서버를 늘 접는 것과 같다(`tool-load-policy`).
   //   묶음 설명은 도구 **이름만**(빈 힌트) — 서버가 커질수록 설명이 정의만큼 커지면 접는 의미가 없다. 플러그인 도구는 Claude 처럼 펼친다.
-  //  ★`read_past_tool_result` 도 Claude 와 같이 접는다(2026-10-19 정태님 «굳이 다를 건 없지» — 하루 전 Codex 만 펼쳤던 예외를 걷음).
+  //  ★`read_past_tool_result` 도 Claude 와 같이 접는다(2026-10-19 사용자 «굳이 다를 건 없지» — 하루 전 Codex 만 펼쳤던 예외를 걷음).
   const foldEntries = functionTools.map((tool, i) => {
       const hint = ((mcpTools[i] as { _meta?: Record<string, unknown> } | undefined)?._meta ?? {})["anthropic/searchHint"];
       return {
@@ -1306,7 +1306,7 @@ export const runOpenAiCodex = async (
    *
    * gpt 계열은 "확인하겠습니다" 같은 *예고*를 먼저 뱉고 도구를 부른 뒤, 다음 iteration 을
    * 통째로 비워 턴을 끝내는 성향이 있다. 그러면 사용자에게는 예고문만 남고 실제 작업도
-   * 결과 보고도 없다(실측 2026-07-29 14:07 dev / 회사 인스턴스 동일 패턴, 신고 2회).
+   * 결과 보고도 없다(실측 2026-07-29 14:07 dev / 외부 설치본 동일 패턴, 신고 2회).
    * 종전 빈-턴 nudge 는 `finalText === ""` 일 때만 돌아서 **예고문이 있으면 정상 종료로
    * 오인**했다 — 그게 조기 중단의 뿌리다. 이 카운터로 "텍스트 이후 도구가 돌았는데 보고가
    * 없다"를 구분해 같은 nudge 를 태운다.
@@ -1565,7 +1565,7 @@ export const runOpenAiCodex = async (
   // ★턴 종료 판정을 로그만으로 재구성하기 위한 재료 (2026-07-30).
   //  실사고: "검증한다더니 가만히 있다" 신고를 받았는데, 로그에 남은 건 stream-trace tail 뿐이라
   //  가드(needsClosingReport)가 **왜 통과시켰는지** 알 수 없었다 — toolCallsSinceText 도,
-  //  스티어링이 몇 번 끼어들었는지도 로그에 없어 추론밖에 못 했다. 원격 인스턴스(회사돌쇠)는
+  //  스티어링이 몇 번 끼어들었는지도 로그에 없어 추론밖에 못 했다. 원격 인스턴스(외부 설치본)는
   //  DB 조회도 불가라 로그가 유일한 진단면이다.
   let steeredTotal = 0;
   /** 이 턴이 채널에서 꺼낸 끼워넣기 — 턴이 실패로 끝나면 채널에 되돌린다(바깥 catch, `_steering-ledger.ts`). */
@@ -1581,7 +1581,7 @@ export const runOpenAiCodex = async (
    */
   const sseEndTally = new Map<string, number>();
   /**
-   * ★**codex 가 실제로 무슨 이벤트를 보내나** (2026-09-16 정태님) — 턴당 합산, 관측 전용.
+   * ★**codex 가 실제로 무슨 이벤트를 보내나** (2026-09-16 사용자) — 턴당 합산, 관측 전용.
    *
    * 질문 셋을 한 줄로 가른다:
    *  ① «codex 는 도구 옆에서 말을 안 한다» 가 사실인가 — `output_text.delta` 개수
@@ -1714,7 +1714,7 @@ export const runOpenAiCodex = async (
       if (steered.length > 0) {
         steeredTotal += steered.length;
         // ★[log] 로 낮춘다 (2026-07-30) — 정상 기능이 [error] 로 찍혀 로그를 훑을 때
-        //  진짜 에러와 섞였다(실측: 회사 로그의 error 3건이 전부 이것).
+        //  진짜 에러와 섞였다(실측: 외부 설치본 로그의 error 3건이 전부 이것).
         console.log(
           `[codex-oauth steering] injected ${steered.length} mid-turn message(s) at iteration=${iteration} (턴 누적 ${steeredTotal}) threadKey=${input.threadKey}`,
         );
@@ -1903,8 +1903,8 @@ export const runOpenAiCodex = async (
       const instrStr = String(body.instructions ?? "") + placement.lead.map((it) => it.content[0]!.text).join("");
       lastInstrNote = `instr=${instrStr.length.toLocaleString()}자/${prefixFingerprint(instrStr)[4] ?? "?"}`;
       const toolsJson = JSON.stringify(body.tools ?? []);
-      // ★**어느 도구가** 바뀌었나 (2026-09-10, 회사돌쇠 로그가 요구했다). 개수와 해시는
-      //  «변했다» 까지만 말한다. 회사돌쇠 메인이 `64개↔63개` 를 턴마다 오가며 캐시를
+      // ★**어느 도구가** 바뀌었나 (2026-09-10, 외부 설치본 로그가 요구했다). 개수와 해시는
+      //  «변했다» 까지만 말한다. 외부 설치본 메인이 `64개↔63개` 를 턴마다 오가며 캐시를
       //  바닥(3,712)에 붙여 뒀는데, 원격 접속이 안 되는 기계라 **로그가 이름을 말하지
       //  않으면 영영 못 짚는다**([[feedback_logs_must_stand_alone]]).
       //  `web_search` 처럼 이름이 없는 네이티브 도구는 `type` 으로 부른다.
@@ -1927,7 +1927,7 @@ export const runOpenAiCodex = async (
       //  `instructions` 는 루프 전에 한 번 만들어져 iteration 사이엔 **정의상 안 변하므로**,
       //  도구를 한 번이라도 쓴 턴(=대부분)은 구조적으로 «갈림=없음 · 도구변화 없음» 이 찍혔다.
       //  ★즉 이 관측이 만들려던 신호(«지난 턴과 견줘 변했나»)가 **iteration 1 에서 덮여
-      //   사라졌다.** 회사돌쇠의 `64개↔63개` 가 정확히 그렇게 안 보인 것이다.
+      //   사라졌다.** 외부 설치본의 `64개↔63개` 가 정확히 그렇게 안 보인 것이다.
       //  ★고침은 «기억을 언제 갱신하나» 하나다 — 첫 호출에서만 비교·기록하면 짝이 «지난 턴» 이
       //   된다. 이후 iteration 은 노트를 **안 건드린다**(덮으면 다시 같은 병이다).
       const firstCallOfTurn = !turnPrefixNoted;
@@ -1947,7 +1947,7 @@ export const runOpenAiCodex = async (
       // ★**사다리는 안정 프리픽스(지시+도구)만 본다 — `input` 을 넣지 않는다** (2026-09-10).
       //  이 지문은 매 model-call 마다 갱신되므로 비교 짝이 «지난 턴» 이 아니라 **같은 턴의
       //  직전 call** 이다. 거기서 변하는 건 언제나 `input`(도구 결과가 뒤에 붙는다)뿐이라
-      //  로그가 **늘 «갈림=5칸»** 만 찍었다(회사돌쇠 6턴 중 5턴). 뒤에 붙는 것은 원리적으로
+      //  로그가 **늘 «갈림=5칸»** 만 찍었다(외부 설치본 6턴 중 5턴). 뒤에 붙는 것은 원리적으로
       //  프리픽스 캐시를 못 깨므로 판별력이 0이다 — 빼면 질문이 정확히 하나로 좁혀진다:
       //  **«우리 안정 프리픽스가 변했나»**.
       //  ★★**그렇다고 «없음» = «우리 밖» 은 아니다** (2026-09-10 적대 검토 P2, 내 첫 판이
@@ -2068,7 +2068,7 @@ export const runOpenAiCodex = async (
         let iterChunks = 0;
         let iterLastChunkAt = 0;
         // ★이 시도에 온 이벤트 종류별 개수 + 마지막 진전 — 무진전으로 끊겨도 남는다(2026-10-05). 종전엔 «청크 97개» 만 남아
-        //  그게 생존 신호인지 진행 이벤트인지, 긴 추론인지 정체인지 가를 수 없었다(회사돌쇠 10-05 · 맥 돌쇠 9~10월 spinning 19건).
+        //  그게 생존 신호인지 진행 이벤트인지, 긴 추론인지 정체인지 가를 수 없었다(외부 설치본 10-05 · 맥 돌쇠 9~10월 spinning 19건).
         const iterEvents = new Map<string, number>();
         const iterItems = newCodexItemObservation();
         // 이 시도의 요청이 완료 이벤트로 보고한 사용량 — 그 뒤 끊기거나 실패로 던지면 아래 catch 가 한 번 센다.
@@ -2244,7 +2244,7 @@ export const runOpenAiCodex = async (
               },
           ({ durationMs, queries, sources }) => {
             // 검색 완료 관측: 로컬 도구 실행/재주입/사용량 계수에는 넣지 않는다.
-            // ★카드는 검색어(입력)·출처(출력)를 싣는다(2026-09-28 정태님 «입력 출력이 나오는 게 별로 없네») — 종전엔
+            // ★카드는 검색어(입력)·출처(출력)를 싣는다(2026-09-28 사용자 «입력 출력이 나오는 게 별로 없네») — 종전엔
             //  «Provider web search completed» 한 줄이라 무엇을 찾았는지도 안 보였다. claude `WebSearch` 와 같은
             //  빌더(detail=`query=…`, output=결과 텍스트)를 탄다. 출처는 요청에 `include` 를 걸어야 온다(아래 body).
             // ★시작과 끝을 **같은 seq 로 한 쌍** 발행한다 (2026-09-26 적대 검토 P3). 시작만 보내면
@@ -2722,7 +2722,7 @@ export const runOpenAiCodex = async (
       let answerSlot: "final" | "tag" | null = null;
       if (text !== "") {
         // ★중간 해설(phase:"commentary")은 최종 답에 넣지 않는다 — 최종 답 글이 있을 때만(해설뿐인 응답은 지금처럼 그 글).
-        //  한 응답에 최종 답과 해설이 같이 오면 둘이 이어 붙어 사용자 답에 작성용 메모가 섞였다(회사돌쇠 10-17 텔레그램).
+        //  한 응답에 최종 답과 해설이 같이 오면 둘이 이어 붙어 사용자 답에 작성용 메모가 섞였다(외부 설치본 10-17 텔레그램).
         //  ★끊김 뒤 이어 쓴 요청이면 앞에 흘린 글에도 해설이 있을 수 있다 — 이어받은 글도 해설을 뺀 것(`carriedAnswer`)으로 잇는다.
         const answer = sseResult.answerText;
         const answerPart = carriedAnswer + (answer ?? continuationText);
@@ -2863,7 +2863,7 @@ export const runOpenAiCodex = async (
           });
           continue;
         }
-        // ★**한도에 걸린 작업은 «멈춘 것» 이 아니라 «잘린 것» 이다** (2026-08-31 정태님).
+        // ★**한도에 걸린 작업은 «멈춘 것» 이 아니라 «잘린 것» 이다** (2026-08-31 사용자).
         //  실측: 매니저 하나가 `iter=149/150` 에서 잘렸는데 도구 구성이
         //  `Read×75,Bash×75,Grep×33,BashOutput×32,Edit×32` — **읽고·찾고·실행하고·고치는**
         //  정상 개발 사이클이었다(공회전이면 한 도구가 압도한다. `Edit×32` 는 진전의 증거다).
@@ -3418,7 +3418,7 @@ export const runOpenAiCodex = async (
       withReceivedUsage(failure, input, requestLedger(requestUsageEntries));
       throw failure;
     };
-    // ★실패·취소로 끝난 턴도 분해를 남긴다 (2026-10-03, 회사돌쇠 후속 보고) — 지금까지 끝난 요청 + 끝나지 않은 요청이
+    // ★실패·취소로 끝난 턴도 분해를 남긴다 (2026-10-03, 외부 설치본 후속 보고) — 지금까지 끝난 요청 + 끝나지 않은 요청이
     //  어디서 멈췄나(조립 · 헤더 대기 · 첫출력 대기 · 출력 중). 성공 턴만 찍으면 가장 궁금한 턴이 안 보인다.
     try {
       const stuck =
@@ -3558,11 +3558,11 @@ export const runOpenAiCodex = async (
       // ★`deltaStream` 이 꺼진 턴(매니저·에이전트)에서는 이게 **유일한 재료**다.
       const streamedSoFar = closeTextSegment() ?? streamedInFlight;
       const view = composeSwallowedFailure(finalText, streamedSoFar, notice);
-      // ★**`cause` 를 남긴다** (2026-09-10 정태님: *"왜 끊긴지는 알 수 없는거고?"*).
+      // ★**`cause` 를 남긴다** (2026-09-10 사용자: *"왜 끊긴지는 알 수 없는거고?"*).
       //  `TypeError: terminated` 는 undici 의 **껍데기**다 — 진짜 이유(`ECONNRESET` ·
       //  `UND_ERR_BODY_TIMEOUT` · `SocketError` · 우리 스톨 가드)는 전부 `cause` 사슬에
       //  들어 있는데 종전엔 그걸 안 찍었다. 그래서 실사고에서 «끊겼다» 만 알고 **왜인지는
-      //  영영 못 가렸다**(회사돌쇠, 원격 불가 기계 — 로그가 유일한 창이다).
+      //  영영 못 가렸다**(외부 설치본, 원격 불가 기계 — 로그가 유일한 창이다).
       //  ★요청 크기와 SSE 종료 집계도 같이 남긴다: 크기 축(대형 입력)과 연결 축을 로그
       //   한 줄로 가르기 위해서다. 둘을 안 가르면 다음에 또 추측한다.
       const causeChain = (err: unknown, depth = 0): string => {

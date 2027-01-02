@@ -506,7 +506,7 @@ const describeConfig = (name: string, c: ExternalMcpConfig): string =>
 // codex/openai 는 @mcp/sdk Client 로 외부 서버를 spawn+연결 → @openai/agents MCPServer
 // shape 로 래핑(adaptClaudeMcpServer 동형, 단 소스가 in-process 아닌 외부 프로세스).
 //
-// ★설정은 매번 읽고, 연결은 맞춘다 (2026-10-16 — 정태님 «MCP 도 결국 데이터니까 그때그때 읽어들이는 방식»).
+// ★설정은 매번 읽고, 연결은 맞춘다 (2026-10-16 — 사용자 «MCP 도 결국 데이터니까 그때그때 읽어들이는 방식»).
 //  종전엔 전역이 프로세스당 1회·프로젝트가 첫 위임 1회 연결이라, 등록을 바꿔도 **재시작 전엔** Codex·OpenAI 에 안 보였다
 //  (Claude 는 매 턴 다시 읽어 바로 보였다 — 어댑터 비대칭). 이제 연결을 받을 때마다 범위(전역/프로젝트)별로 서버 단위 비교:
 //  새 것 연결 · 같은 설정은 재사용(매 턴 spawn 0) · 바뀐 것은 새로 연결하고 옛 것은 은퇴 · 빠진 것은 은퇴 · 끊긴 것은 다시 연결.
@@ -675,7 +675,7 @@ export const buildChildEnv = (
 };
 
 /**
- * stdio 서버 stderr 의 **끝부분** (2026-10-18, 회사돌쇠 운영점검 — `voxelbuilder-s5` 가 하루 40번 `Connection closed` 만 남기고 원인 0).
+ * stdio 서버 stderr 의 **끝부분** (2026-10-18, 외부 설치본 운영점검 — 한 서버가 하루 40번 `Connection closed` 만 남기고 원인 0).
  * ★SDK 기본은 stderr 를 데몬에 그냥 흘린다(`inherit`) — 날짜 로그(`console.*` 미러)에는 안 들어가 원격 인스턴스에선 볼 길이 없었다.
  *  `pipe` 로 받아 **시도마다** 끝 1,500자만 쥐고, 실패·끊김 로그에 붙인다. 원문·환경변수·실행 인자는 안 싣는다.
  * ★연결 뒤에도 계속 읽는다 — 안 읽으면 파이프가 차서 자식이 멈춘다. 글자 경계는 `setEncoding` 이 맞추고, 비밀 거르기는 **꺼낼 때** 전체에

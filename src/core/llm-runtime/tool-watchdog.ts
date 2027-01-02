@@ -68,9 +68,9 @@ const toolSlowWarnDefaultMs = (): number =>
 export const toolSlowWarnMs = (_tool: string): number => toolSlowWarnDefaultMs();
 
 /**
- * ★**하드 상한 — 여기서는 끊는다** (2026-08-06, 회사 PC 로그 실측).
+ * ★**하드 상한 — 여기서는 끊는다** (2026-08-06, 외부 설치본 로그 실측).
  *
- * 위 경고는 알려주기만 하고 아무도 안 끊었다. 실측(2026-08-05 회사 PC): `add_schedule`·
+ * 위 경고는 알려주기만 하고 아무도 안 끊었다. 실측(2026-08-05 외부 설치본): `add_schedule`·
  * `list_schedules`·`Task` 가 경고 후 **완료 기록이 하나도 없이** 멈췄고, 마지막 건은 로그가
  * 끝나는 39분 뒤까지 조용했다. 세션은 직렬 큐라 그 턴이 안 끝나면 **다음 메시지도 처리되지
  * 않는다** — 사용자가 겪은 "먹통" 이 이것이다.

@@ -42,7 +42,7 @@ export const check: RegressionCheck = {
     };
     const count = (u: string): number => posts.filter((p) => p === u).length;
 
-    // ── 잡 카드 — 중지는 ⋯ 메뉴에만 (2026-10-14 정태님: «잡카드 관련 메뉴는 ⋯ 안에 다») ──────────────
+    // ── 잡 카드 — 중지는 ⋯ 메뉴에만 (2026-10-14 사용자: «잡카드 관련 메뉴는 ⋯ 안에 다») ──────────────
     dash.run('ensureJobCard("j1", { threadKey: "dashboard:default" })');
     const cardEl = dash.run('jobCards.get("j1").el') as MElement;
     out.push(

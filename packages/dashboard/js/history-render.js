@@ -440,7 +440,7 @@
         const head = document.createElement("div");
         head.className = "hist-turn-head";
         const caret = document.createElement("span");
-        // ★기본 펼침 (2026-09-10 정태님) — 라이브 카드와 같은 규칙. 종전엔 접힌 채 시작해
+        // ★기본 펼침 (2026-09-10 사용자) — 라이브 카드와 같은 규칙. 종전엔 접힌 채 시작해
         //  새로고침하면 «있던 게 사라진» 것처럼 보였다.
         // ★글자는 `▸` 그대로 — 펼침 표시는 CSS 가 회전으로 한다
         //  (`.hist-turn.expanded .hist-turn-caret { transform:rotate(90deg) }`).
@@ -571,7 +571,7 @@
           start = end;
         }
         const units = [];
-        // ★이 턴의 도구 카드들 — 답변 행이 오면 그 강도를 **짝 모델인 카드에만** 넘긴다(2026-09-30 정태님: 기록으로
+        // ★이 턴의 도구 카드들 — 답변 행이 오면 그 강도를 **짝 모델인 카드에만** 넘긴다(2026-09-30 사용자: 기록으로
         //  다시 그린 도구 카드에 강도가 없었다). 사용자 행이 턴 경계다.
         let openTurnUnits = [];
         const giveTurnEffort = (m) => {

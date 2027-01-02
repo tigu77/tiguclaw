@@ -1,7 +1,7 @@
 /**
  * 회귀: **실행기에 줄 선 입력이 남아 있으면 첫 result 에서 입력을 닫지 않는다** (2026-09-30).
  *
- * ★사고(회사돌쇠 09-29·09-30 3건): 매니저 완료 보고를 쓰는 중에 사진이 들어와 실행기 큐에 섰다. 첫 result 에서
+ * ★사고(외부 설치본 09-29·09-30 3건): 매니저 완료 보고를 쓰는 중에 사진이 들어와 실행기 큐에 섰다. 첫 result 에서
  *  어댑터가 stdin 을 닫았고, 실행기가 줄 선 턴에서 `Read` 를 부르자 5~9ms 만에 `toolDenialKind=cancelled`
  *  («The user doesn't want to take this action right now. STOP …»). 모델은 «멈췄습니다» 라고 답했다.
  * ★뿌리: 훅(PreToolUse)·내장 MCP 는 stdin/stdout 제어 통로로 답한다 — 닫히면 도구가 취소된다. 가짜 모델 서버로

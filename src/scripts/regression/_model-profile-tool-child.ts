@@ -609,7 +609,7 @@ try {
     delete process.env.OPENAI_API_KEY;
   }
 
-  // ── 사용과 설정을 가른다(설계 §8 · 2026-12-04 정태님 정정) — 양방향 불변 · 대상 조회 · use_model ────────────────
+  // ── 사용과 설정을 가른다(설계 §8 · 2026-12-04 사용자 정정) — 양방향 불변 · 대상 조회 · use_model ────────────────
   {
     writeHome(BASE);
     writeProj(null);

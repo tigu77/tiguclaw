@@ -23,7 +23,7 @@ import { readSourceSync, sourceHas, stripComments } from "./_wiring.js";
 import { assert, type Assertion, type RegressionCheck } from "./_framework.js";
 
 /**
- * ★화면이 «캐시 100%» 를 **함부로 말하지 않는다** (2026-09-08 정태님이 보고 물음).
+ * ★화면이 «캐시 100%» 를 **함부로 말하지 않는다** (2026-09-08 사용자가 보고 물음).
  *
  * 대시보드 턴 배지가 `Math.round` 라 **99.5% 를 100% 로** 올렸다. 그런데 매 턴 최소한
  * 새 메시지는 캐시에 없으므로 «100%» 는 원리적으로 참일 수 없는 문장이다 — 라이브 DB

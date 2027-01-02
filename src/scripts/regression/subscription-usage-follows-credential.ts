@@ -1,5 +1,5 @@
 /**
- * 회귀: **구독 한도 캐시는 그 답을 얻은 자격에 묶인다** — 다시 인증하면 접는 창 안이어도 새로 묻는다 (2026-11-19 정태님 «구독
+ * 회귀: **구독 한도 캐시는 그 답을 얻은 자격에 묶인다** — 다시 인증하면 접는 창 안이어도 새로 묻는다 (2026-11-19 사용자 «구독
  * 플러그인들에서 인증이 완료되면 한도 게이지도 갱신하는게 좋겠는데»).
  *
  * 사고: 화면이 인증 직후 한도를 다시 물어도 플러그인이 자격과 무관하게 접어 둔 답을 돌려줬다 — codex 는 30초 캐시(인증 전
@@ -21,7 +21,7 @@
  *         ⑰ 옛 자격의 CLI 실패가 먼저 끝났어도 재인증 뒤 자동 조회는 CLI 를 다시 묻는다
  *         ⑱ CLI 를 기다리던 옛 조회는 자격이 바뀌었으면 멈춘다(새 토큰으로 엔드포인트까지 가지 않는다)
  *         ⑲ 재인증 앞뒤 어디서도 CLI 숫자를 첫 조회·이후 보통 조회·🔄 에 보이거나 담지 않는다 — 조직이 같다고 답해도(계정 식별자 없는
- *            숫자라 확인할 수 없다) · 지금 토큰의 턴 값은 쓴다(2026-11-21 정태님 «이후에도 확인된 값만 쓰자»)
+ *            숫자라 확인할 수 없다) · 지금 토큰의 턴 값은 쓴다(2026-11-21 사용자 «이후에도 확인된 값만 쓰자»)
  *         ⑳ CLI 만 다른 계정으로 다시 로그인해도 그 숫자를 쓰지 않는다 — 그 주기(10분) 안엔 CLI 를 띄우지 않고 확인된 값(턴)으로 답한다
  *            · 엔드포인트를 새로 두드리지 않는다
  *         ㉑ 조직 확인을 기다리는 사이 도착한 지금 토큰의 턴 값을 쓴다(조직을 모를 때도 · 같을 때도)
@@ -116,7 +116,7 @@ const pct = (u: unknown): number | string | undefined => (u === JOINED_OLD ? "�
 
 type Usage = { windows?: { windowSeconds?: number; remainingPercent?: number; resetAt?: number }[]; measuredAt?: number; retryAt?: number };
 const first = (u: Usage | undefined): number | undefined => u?.windows?.[0]?.remainingPercent;
-/** «확인할 수 없다» — 숫자 없이(2026-11-21 정태님 «확인된 값만» — CLI 숫자는 계정 식별자가 없어 쓰지 않는다). */
+/** «확인할 수 없다» — 숫자 없이(2026-11-21 사용자 «확인된 값만» — CLI 숫자는 계정 식별자가 없어 쓰지 않는다). */
 const unv = (u: unknown): boolean =>
   u !== JOINED_OLD && ((u as Usage | undefined)?.windows ?? []).length === 0 && (u as { unavailable?: boolean } | undefined)?.unavailable === true && /확인할 수 없어/.test(String((u as { reason?: string } | undefined)?.reason));
 const keyOf = (t: string): string => createHash("sha256").update(t).digest("hex").slice(0, 12);

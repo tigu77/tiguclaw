@@ -38,7 +38,7 @@ export const ATTACH_MAX_FILE_BYTES = 20 * 1024 * 1024;
  */
 export const ATTACH_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
 /**
- * **조각 업로드(대시보드) 상한** — 파일당 2GiB · 메시지당 합계 4GiB (2026-12-12 정태님 수락,
+ * **조각 업로드(대시보드) 상한** — 파일당 2GiB · 메시지당 합계 4GiB (2026-12-12 사용자 수락,
  *  설계 `docs/decisions/2026-12-11-dashboard-large-attachments-design.md` §3).
  * ★위 inline(JSON base64) 상한과 **다른 경로**의 값이다 — 본문을 메모리에 모으지 않고 디스크로 흘리므로
  *  HTTP 본문 상한(`http-body.ts`)의 뿌리가 아니다. `/health.limits` 가 화면에 같이 싣는다.
@@ -97,8 +97,8 @@ export const sanitizeFilename = (n: string): string =>
 
 /**
  * **보이는 이름** — 화면·이력·받기에 쓰는 원래 이름(한글 포함). 빈 결과는 `""`.
- * ★`sanitizeFilename` 은 ASCII 대체(헤더·저장 확장자)용이다 — 그걸 표시 이름으로 쓰니 `회사돌쇠전달.md` 가 `.md`,
- *  `VB개선안.md` 가 `VB.md` 가 됐다(2026-10-28). 저장 경로엔 이 이름을 쓰지 않는다(저장 이름은 해시).
+ * ★`sanitizeFilename` 은 ASCII 대체(헤더·저장 확장자)용이다 — 그걸 표시 이름으로 쓰니 `한글이름전달.md` 가 `.md`,
+ *  `AB개선안.md` 가 `AB.md` 가 됐다(2026-10-28). 저장 경로엔 이 이름을 쓰지 않는다(저장 이름은 해시).
  * 지우는 것: 경로 문자(→ `_`) · 제어/방향 제어 문자(보이는 확장자를 뒤집어 속인다) · 짝 없는 서로게이트(인코딩이 던진다).
  * 자르기는 코드 포인트 단위(이모지 가운데를 끊지 않는다).
  */
@@ -113,7 +113,7 @@ const cleanDisplayName = (n: string, max: number): string =>
 export const displayFilename = (n: string): string => cleanDisplayName(n, 120) || "file";
 
 /**
- * 받을 때의 파일 이름 헤더 — **원래 이름(한글 포함)** 으로 (2026-10-16, 정태님 «보내준 파일 이름 그대로 다운로드»).
+ * 받을 때의 파일 이름 헤더 — **원래 이름(한글 포함)** 으로 (2026-10-16, 사용자 «보내준 파일 이름 그대로 다운로드»).
  * ★종전엔 저장 이름(해시)이 그대로 나갔고, `sanitizeFilename` 은 한글을 지워 원래 이름을 줘도 `file` 이 됐다. 표준은 둘을 같이
  *  싣는 것이다 — 옛 브라우저용 ASCII `filename` 과 UTF-8 `filename*`(RFC 6266/5987). 경로 문자·제어 문자·따옴표는 지운다(이름만
  *  바뀌고 어디에 저장될지는 브라우저가 정한다).

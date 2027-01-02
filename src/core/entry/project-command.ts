@@ -168,7 +168,7 @@ export const handleProject = async (ctx: SlashCtx): Promise<void> => {
       return;
     }
     if (!confirmed) {
-      // ★해제는 확인을 받는다(정태님) — 대시보드 칩 메뉴와 같은 규칙. «취소» 는 목록으로 돌아간다.
+      // ★해제는 확인을 받는다(사용자) — 대시보드 칩 메뉴와 같은 규칙. «취소» 는 목록으로 돌아간다.
       await offer(translate("srv.project.unlinkConfirm", { name: p.name }), [
         { label: translate("srv.project.unlinkYes"), value: `/project unlink ${quoteProject(p.name)} confirm` },
         { label: translate("srv.project.cancel"), value: "/project" },

@@ -1,7 +1,7 @@
 /**
  * 회귀: **Edit·Write 카드의 «지금 파일에서 보기»** (2026-10-21 — 설계 docs/decisions/2026-10-21-edit-card-full-file-view-design.md v2 · 아스트라 검토 반영).
  *
- * 정태님 *«전체파일에서 바뀐부분을 보여줄 필요»* + *«억지로 저장되는 데이터를 늘리기보다»*. 지키는 것:
+ * 사용자 *«전체파일에서 바뀐부분을 보여줄 필요»* + *«억지로 저장되는 데이터를 늘리기보다»*. 지키는 것:
  *  ① 강조 판정(`locateEdit`, 순수 함수): 조각의 수정 후 내용이 지금 파일에 **정확히 한 곳**일 때만 — 줄 중간 수정 · 겹치는 출현 · 잘림·줄 컷 ·
  *     순수 삭제 · 못 찾음 · Edit·Write 공통 규칙 · CRLF
  *  ② 읽기 경로(`/file-view`): 등록 프로젝트 안 일반 파일만 · 비밀 파일(`.env`·`.git`)은 심링크 **전후** · 2MB · 바이너리 · 상대 경로 · 저장 0
@@ -168,7 +168,7 @@ export const check: RegressionCheck = {
       );
       out.push(
         assert(
-          "★★읽기 경로: 일반 파일은 **어떤 경로든** 내용 그대로(프로젝트 밖 포함 — 10-21 정태님 «유저가 풀권한») · 비밀 파일 `.env`·`.env.*`·`.git/`·`.ssh/`·`.aws/` 403(★대소문자 별칭 `.ENV`·`.SSH/` 도) · 바이너리 415 · 2MB 초과 413 · 상대 경로 400 · 디렉터리 거절 · 없는 파일 404 · 아무것도 저장 안 함",
+          "★★읽기 경로: 일반 파일은 **어떤 경로든** 내용 그대로(프로젝트 밖 포함 — 10-21 사용자 «유저가 풀권한») · 비밀 파일 `.env`·`.env.*`·`.git/`·`.ssh/`·`.aws/` 403(★대소문자 별칭 `.ENV`·`.SSH/` 도) · 바이너리 415 · 2MB 초과 413 · 상대 경로 400 · 디렉터리 거절 · 없는 파일 404 · 아무것도 저장 안 함",
           r.ok.status === 200 && r.ok.body.content === "const a = 1;\n" && r.env.status === 403 && r.envLocal.status === 403 && r.git.status === 403 &&
             r.ssh.status === 403 && r.aws.status === 403 &&
             r.envUpper.status === 403 && r.envLocalMixed.status === 403 && r.sshUpper.status === 403 && r.gitUpper.status === 403 && r.sshFolded.status !== 200 &&

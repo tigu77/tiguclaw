@@ -218,7 +218,7 @@ const validRank = (priority: unknown, visibility: unknown): boolean =>
   isI32(priority) && typeof visibility === "string" && CODEX_VISIBILITY.has(visibility);
 
 /**
- * **codex 기본 모델 = 공식 Codex 가 고르는 것** (2026-11-05, 정태님 승인).
+ * **codex 기본 모델 = 공식 Codex 가 고르는 것** (2026-11-05, 사용자 승인).
  *
  * 공식(openai/codex `388aee4b`)의 규칙 그대로: `priority` 오름차순 **안정** 정렬(동률은 응답 순서) →
  * `visibility == "list"` 인 첫 모델. 인증 필터(`supported_in_api`)는 ChatGPT 인증이면 걸리지 않고,
@@ -730,7 +730,7 @@ export const resolveReasoningEffort = (
  * 그 값이 **어디서 왔나** — `"설정"`(settings.json models.reasoning) 또는
  * `"모델기본"`(카탈로그 `default_reasoning_level`). 값이 없으면 `undefined`.
  *
- * ★`/models` 화면이 쓴다 (2026-09-10 정태님: *"기본값이더라도 항상 추론강도 표시"*).
+ * ★`/models` 화면이 쓴다 (2026-09-10 사용자: *"기본값이더라도 항상 추론강도 표시"*).
  *  층이 셋인데(풀 원소 > 설정 > 카탈로그) 뒤의 둘을 «기본» 으로 뭉치면, 이 표시가 풀려던
  *  «전역을 바꿨는데 왜 안 먹지» 가 그대로 남는다.
  * ★**순서를 여기서 다시 적지 않는다** — `resolveReasoning` 한 곳이 판단하고 둘은 그걸

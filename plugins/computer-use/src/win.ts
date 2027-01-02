@@ -75,7 +75,7 @@ const parseScreens = (line: string): ScreenRect[] | null => {
 };
 
 /**
- * 자식 하나의 시한 — **재고 정했다** (2026-09-17, 회사돌쇠 실기).
+ * 자식 하나의 시한 — **재고 정했다** (2026-09-17, 외부 설치본 실기).
  *
  * ★처음엔 15초를 «안 잰 값» 으로 박아뒀다. 실측이 들어왔으므로 확정한다:
  *
@@ -87,7 +87,7 @@ const parseScreens = (line: string): ScreenRect[] | null => {
  *  «최악으로 매달리는 시간» 이 절반이 된다. mac 이 4초인 것과도 균형이 맞는다(여긴
  *  PowerShell 기동 + 컴파일이 얹힌다).
  *
- * ★★**이 실측은 기계 하나짜리다** — 회사 Windows PC · 2560×1440 모니터 둘 · `dpi=v2`.
+ * ★★**이 실측은 기계 하나짜리다** — Windows PC · 2560×1440 모니터 둘 · `dpi=v2`.
  *  느린 디스크·백신 실시간 검사·모니터가 더 많은 기계는 더 걸릴 수 있다. 8초를 고른 것은
  *  «4배면 충분» 이 아니라 **8배를 남겼기 때문**이고, 시한에 걸리는 사례가 실제로 보고되면
  *  그때는 숫자를 올리는 게 아니라 **무엇이 느린지부터 로그로 본다**(어느 자식인지가 찍힌다).
@@ -500,7 +500,7 @@ export { antivirusBlocked } from "./observe.js";
  */
 const wrapped = (script: string): string =>
   [
-    // ★★**출력을 UTF-8 로 못 박는다** (2026-09-18, 회사돌쇠 3차 P1).
+    // ★★**출력을 UTF-8 로 못 박는다** (2026-09-18, 외부 검토 3차 P1).
     //  Windows PowerShell 은 stdout 을 **그 기계의 코드 페이지**로 내는데(한국어면 CP949,
     //  일본어면 CP932, 서유럽이면 CP1252) Node 는 UTF-8 로 읽는다. 그래서 **ASCII 밖 글자가
     //  U+FFFD 로 바뀌어 도착했다** — 되돌릴 수 없는 손실이라 하류에서 복구할 방법이 없다.
@@ -640,7 +640,7 @@ export const preflight = async (): Promise<
  *  (화면이 1600px 보다 작으면 안 줄이고, 그때 «긴 변 1600» 이라 말하면 그게 거짓이다).
  */
 export const capture = async (
-  // ★★**검증을 통과한 대상만 받는다** (2026-09-17, 회사돌쇠 재검토). 종전엔 `CaptureTarget`
+  // ★★**검증을 통과한 대상만 받는다** (2026-09-17, 외부 재검토). 종전엔 `CaptureTarget`
   //  이라 이 함수를 **직접 부르면** 화면 밖 좌표가 그대로 성공했다 — 검사가 도구 핸들러에만
   //  있었기 때문이다. 인터페이스(`ObserveBackend`)만 좁히는 것으로는 안 막힌다: 넓은 인자를
   //  받는 함수는 좁은 계약에 그냥 들어맞는다(반공변). **선언 자체**가 좁아야 한다.
@@ -664,7 +664,7 @@ export const capture = async (
   }
   const line = shot.stdout.trim().split("\n").pop() ?? "";
   let longEdge = FRAME_LONG_EDGE;
-  // ★★**이 값을 계산해놓고 버리고 있었다** (2026-09-18, 회사돌쇠 3차 P0). 같은 `w`·`h` 로
+  // ★★**이 값을 계산해놓고 버리고 있었다** (2026-09-18, 외부 검토 3차 P0). 같은 `w`·`h` 로
   //  `longEdge` 만 내고 `deliveredPx` 는 안 냈다 — 그래서 Windows 에선 프레임이 한 번도
   //  등록되지 않았고, **`frameId` 가 영영 발급되지 않아 조작 도구 다섯이 호출조차 불가능**
   //  했다. 관측은 내내 성공을 반환했다. 한 줄이 빠진 자리가 기능 전체를 닫고 있었다.
@@ -778,7 +778,7 @@ const CONTROL_SCRIPT = [
   // ★★**사람이 쓰기 시작했나 — 양보 판정** (2026-11-30, 설계 `docs/decisions/2026-11-30-computer-use-yield-to-human.md` §8-1 — 맥 `POST_SCRIPT` 와 같은 식).
   //  `TIGUCLAW_YIELD="ε,기준"`(epoch ms, 본 입력에만 — 그 밖은 빈 값 = 끔). 마지막 입력 L = 지금 − (GetTickCount 하위 32비트 − dwTime, 음수면 +2³² — 순환은 이 한 줄).
   //  사람 = `L > 기준` 이고 `L > LO + ε`(LO = 마지막 발사 시도 시각). 발사구가 쏘기 직전마다 판정해 `$HU` 를 세우고(끈적), 멈춤은 안전 지점에서만.
-  //  ★명령줄 예산 때문에 빈 연습 시험 입력은 맥에만 있다 — Windows 의 판정식 실행 확인은 회사 인계(사람 입력)로.
+  //  ★명령줄 예산 때문에 빈 연습 시험 입력은 맥에만 있다 — Windows 의 판정식 실행 확인은 담당자 인계(사람 입력)로.
   "$YV=[string]$env:TIGUCLAW_YIELD;if($YV){$q=$YV.Split(',');$YE=[int64]$q[0];$YS=[int64]$q[1]}",
   "function NE{[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}",
   "function Hum{if(!$YV){return $false};$l=New-Object TC.In+LI;$l.s=8;[void][TC.In]::GetLastInputInfo([ref]$l);$d=([int64][Environment]::TickCount -band 4294967295)-$l.t;if($d -lt 0){$d+=4294967296};$L=(NE)-$d;$L -gt $YS -and $L -gt $LO+$YE}",
@@ -820,7 +820,7 @@ const CONTROL_SCRIPT = [
   "  $m.dwFlags = [uint32]($flags -bor $MOVE -bor $ABS -bor $VDESK)",
   "  $i.mi = $m; Send $i",
   "}",
-  // ★★**휠 한 칸씩 나눠 쏜다** (2026-09-18, 회사돌쇠 3차 §5-2).
+  // ★★**휠 한 칸씩 나눠 쏜다** (2026-09-18, 외부 검토 3차 §5-2).
   //  실측: 음수는 -1200 까지 선형인데 **양수는 한 이벤트당 15줄에서 포화**했다
   //  (+360·+600·+1200 이 전부 15줄). 그런데 **같은 양을 여러 번 나눠 부르면 정확히
   //  누적된다** — 즉 «한 이벤트가 나르는 양» 에 상한이 있다는 뜻이다.
@@ -853,7 +853,7 @@ const CONTROL_SCRIPT = [
   "       volumemute=0xAD; volumedown=0xAE; volumeup=0xAF; medianext=0xB0; mediaprev=0xB1; mediastop=0xB2; mediaplaypause=0xB3;",
   "       browserback=0xA6; browserforward=0xA7; browserrefresh=0xA8; browserstop=0xA9; browsersearch=0xAA; browserfavorites=0xAB; browserhome=0xAC }",
   "$KEYUP=0x0002; $UNI=0x0004; $EXT=0x0001",
-  // ★★**탐색키는 «확장 키» 라고 밝혀야 한다** (2026-09-18, 회사돌쇠 3차 §5-1 가설).
+  // ★★**탐색키는 «확장 키» 라고 밝혀야 한다** (2026-09-18, 외부 검토 3차 §5-1 가설).
   //  `wScan=0` 으로 VK 만 주면 Windows 가 스캔코드를 `MapVirtualKey` 로 유도하는데,
   //  방향키·Home·End·PageUp/Down 은 그 유도가 **숫자패드 쪽**을 가리킨다. NumLock 이 꺼져
   //  있으면 캐럿은 그래도 움직여서 «되는 것처럼» 보이지만, **Shift 가 눌린 순간 숫자패드는
@@ -995,7 +995,7 @@ const CONTROL_SCRIPT = [
   "    if($f -ne [string]$e.front){ $STOP = '{\"stopped\":' + $CUR + ',\"why\":\"front-changed\",\"saw\":\"' + $f + '\"}'; break }",
   "    continue",
   "  }",
-  // ★★**모르는 원소는 던진다 — 조용히 건너뛰지 않는다** (2026-09-19, 정태님이 «윈도우도
+  // ★★**모르는 원소는 던진다 — 조용히 건너뛰지 않는다** (2026-09-19, 사용자가 «윈도우도
   //  됐나» 로 물어 드러났다). 종전엔 `else` 가 없어서, 맥에만 넣은 `mark`·`wait`·`guard` 가
   //  Windows 에서 **소리 없이 사라졌다**: 가드가 없으니 남의 창에 글자가 들어가고,
   //  `mark` 가 없으니 시한 초과 때 **실행된 step 을 「미실행」으로 보고**해 되돌릴 수 없는
@@ -1167,7 +1167,7 @@ export const post = async (
 
 /**
  * **실행부 자가 점검** — 입력을 **하나도 내지 않고** 스크립트가 도는지만 본다
- * (2026-09-17, 회사돌쇠 제안).
+ * (2026-09-17, 외부 설치본 제안).
  *
  * ★이번 결함(중복 `using` → C# 컴파일 실패)은 **순수부 회귀 91건이 전부 초록인데** 실행부가
  *  아예 안 돌던 것이다. 그 공백이 여기 있었다: 검사는 «무엇을 쏠지» 만 재고, «쏘는 쪽이
@@ -1232,7 +1232,7 @@ export const selfCheck = async (): Promise<
       return -1;
     }
   })();
-  // ★**오류 문구의 한글이 살아서 오는가** (2026-09-18, 회사돌쇠 3차 P1).
+  // ★**오류 문구의 한글이 살아서 오는가** (2026-09-18, 외부 검토 3차 P1).
   //  일부러 실패시켜 되돌아온 글자를 본다 — 인코딩이 어긋나면 여기서 U+FFFD 가 된다.
   //  ★이것도 **입력 0**이다: 던지는 자리가 `Send` 앞이고, 빈 연습이라 애초에 안 쏜다.
   //  ★**한글 전용이 아니다.** 어긋나는 것은 «코드 페이지 ↔ UTF-8» 이지 한국어가 아니다

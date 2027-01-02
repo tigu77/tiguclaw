@@ -555,7 +555,7 @@ export const check: RegressionCheck = {
       ),
       await (async () => {
         // ★합류 도구는 **소환과 같은 서버**(agent-registry)에 있다 — worker-registry 는
-        //  `workers:"main"` 이라 매니저가 못 닿는다(2026-09-03 정태님 지적으로 이전).
+        //  `workers:"main"` 이라 매니저가 못 닿는다(2026-09-03 사용자 지적으로 이전).
         const wr = await readFile(
           new URL("../../core/llm-runtime/capabilities/agent-registry.ts", import.meta.url),
           "utf8",

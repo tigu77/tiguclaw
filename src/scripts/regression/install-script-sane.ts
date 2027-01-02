@@ -294,7 +294,7 @@ const run = async (): Promise<Assertion[]> => {
       rmSync(iso, { recursive: true, force: true });
     }
   }
-  // ★install.ps1 의 «리디렉션한 네이티브 호출» 은 Continue 구간 안에서만 (2026-10-16 재검토 2차 P4, 집 윈도우 5.1 실측).
+  // ★install.ps1 의 «리디렉션한 네이티브 호출» 은 Continue 구간 안에서만 (2026-10-16 재검토 2차 P4, 윈도우 5.1 실측).
   //  Windows PowerShell 5.1 은 Stop 아래서 `cmd 2>$null` 의 stderr 를 종료 오류로 바꾼다(실측: RemoteException 으로 종료,
   //  Continue 에선 rc=1 로 다음 줄 도달). 그러면 점검이 실패하는 순간 rebuild·안내에 닿지 못한다.
   {

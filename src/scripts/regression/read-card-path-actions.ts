@@ -2,7 +2,7 @@
  * 회귀: **Read 카드의 경로 동작** — 경로 클릭 복사 · ↗ 기본 앱으로 열기 · ⤢ 지금 파일 보기 (2026-11-05,
  * 설계 `docs/decisions/2026-11-05-read-card-path-actions.md` v2 · 아스트라 R1·R2).
  *
- * 정태님 *«Read도구 파일경로옆에 Write/Edit처럼 … 이것도 이번에 적용하자»* + *«경로 클릭하면 경로 복사도»*. 지키는 것:
+ * 사용자 *«Read도구 파일경로옆에 Write/Edit처럼 … 이것도 이번에 적용하자»* + *«경로 클릭하면 경로 복사도»*. 지키는 것:
  *  ① 관측 빌더(`buildActivityFile`): Read 만 · 그 턴의 cwd 로 푼 절대 경로 · 못 풀면 싣지 않음 · offset → 시작 줄
  *  ② 세 화면(라이브 `buildActivityLine` · 이력 `buildHistStepLine` · 잡 카드 `handleWorkerActivity`) 각각 — 경로 표시 · **경로 글자 클릭 = 그 글자
  *     복사 + 성공 안내** · 부모 토글·열기 요청 없음 · ↗ = 절대 경로 · ⤢ = 절대 경로로 지금 파일(조각 없음 · «읽은 당시 기록 아님»).

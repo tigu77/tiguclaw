@@ -3,7 +3,7 @@
  *
  * 사고: `@openai/agents` 는 추적이 기본 «켜짐» 이고, 프로세스 환경의 `OPENAI_API_KEY` 로 매 턴 추적을 **입력·출력 내용까지**
  * `api.openai.com/v1/traces/ingest` 에 올린다 — 그 턴이 OpenRouter·Google·Ollama 로 돌았어도. 키가 없으면 대신
- * «No API key provided for OpenAI tracing exporter» 가 매 턴 로그에 찍혔다(정태님 «이런건 정리해야지» — 6월부터 21일치).
+ * «No API key provided for OpenAI tracing exporter» 가 매 턴 로그에 찍혔다(사용자 «이런건 정리해야지» — 6월부터 21일치).
  * 우리는 그 추적을 쓰지 않는다.
  *
  * 등급: **동작** — 실제 어댑터 모듈을 불러온 뒤 전역 추적 공급자가 새 추적을 만드는지 본다(만들면 내보내기까지 간다).

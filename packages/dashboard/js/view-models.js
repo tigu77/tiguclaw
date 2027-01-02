@@ -35,6 +35,59 @@
         const hit = list.find((p) => p && p.name === name);
         return profileColor(hit);
       };
+      /**
+       * 어댑터 배지의 이름·색 (2027-01-02, docs/decisions/2027-01-02-adapter-badge-personalization.md) — **표시만** 바꾼다: 식별자는 `data-adapter` 와
+       *  툴팁에 남고 기록·모델 표시는 그대로다.
+       *
+       * 이름과 색을 **따로** 고른다: 사용자 → 플러그인(매니페스트 `tiguclaw.badge`) → 본체(`plugin:` 을 뗀 식별자 · `.act-…` 색). 사용자 값은 홈 `theme.css` 의 선택 토큰
+       *  `--badge-<어댑터>-name`·`-color` 이고(`plugin:x` 는 `plugin-x`), 줄을 지우면 기본값이다. 형식이 틀린 칸은 없는 것으로 본다.
+       * ★정한 색은 바탕에 칠하고 글자는 검정·흰색 중 대비가 큰 쪽이다 — 어떤 색이든 4.5:1 을 넘고 테마 밝기와 무관하다.
+       */
+      let pluginBadges = new Map(); // 식별자 → 플러그인이 정한 { name?, color? }
+      const badgeLooks = new Map(); // 식별자 → 고른 이름·색. 테마가 새로 읽히면 비운다.
+      // 24자(글자 단위). 제어 문자·글 방향 바꾸기·역슬래시(CSS 이스케이프)는 받지 않는다 — 보이는 글자가 하나는 있어야 하고, 값은 글자로만 넣는다.
+      const isBadgeName = (v) => /[\p{L}\p{N}\p{P}\p{S}]/u.test(v) && Array.from(v).length <= 24 && !/[\p{Cc}\\‪-‮⁦-⁩]/u.test(v);
+      const isBadgeHex = (v) => HEX6.test(v);
+      // 토큰의 이름은 따옴표로 감싼 글 하나다 — 따옴표가 없거나 여럿이면 없는 것으로 본다.
+      const unquoted = (v) => { const m = /^(["'])((?:(?!\1).)*)\1$/u.exec(v); return m ? m[2].trim() : ""; };
+      const badgeLookOf = (id) => {
+        if (badgeLooks.has(id)) return badgeLooks.get(id);
+        const css = getComputedStyle(document.documentElement);
+        const token = (key) => css.getPropertyValue("--badge-" + id.replace(":", "-") + "-" + key).trim();
+        const plugin = pluginBadges.get(id) || {};
+        const pick = (user, fallback, ok) => [user, (fallback || "").trim()].find(ok) || "";
+        const look = { name: pick(unquoted(token("name")), plugin.name, isBadgeName), color: pick(token("color"), plugin.color, isBadgeHex) };
+        badgeLooks.set(id, look);
+        return look;
+      };
+      /** 그 바탕에서 더 잘 읽히는 글자색(WCAG 상대 휘도 — 0.179 에서 검정·흰색의 대비가 같다). */
+      const inkOn = (hex) => {
+        const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? "black" : "white";
+      };
+      /** 배지 하나를 그린다 — 실시간 카드와 이력 카드가 같이 쓴다. 기본 색 클래스는 부르는 쪽이 붙인다. */
+      const paintAdapterBadge = (el, id) => {
+        const look = badgeLookOf(id);
+        el.dataset.adapter = id;
+        el.textContent = look.name || id.replace(/^plugin:(?=.)/, "");
+        el.title = el.textContent === id ? "" : id;
+        el.style.textTransform = look.name ? "none" : ""; // 정한 이름은 적은 그대로 보인다
+        el.style.background = look.color;
+        el.style.color = look.color && inkOn(look.color);
+      };
+      /** 이미 그린 배지를 다시 칠한다 — 화면 밖으로 떼어 둔 카드도 `vtItems` 가 들고 있다. */
+      const repaintAdapterBadges = () => {
+        badgeLooks.clear();
+        for (const { node } of vtItems) for (const el of node.querySelectorAll(".act-badge[data-adapter]")) paintAdapterBadge(el, el.dataset.adapter);
+      };
+      /** 부팅 때와 30초마다 받는 플러그인 목록이 부른다(`fetchPluginCount`) — 꺼 둔 플러그인도 지난 이력에 쓰인다. 달라졌을 때만 다시 칠한다. */
+      const setPluginBadges = (items) => {
+        const next = new Map(items.filter((p) => p.meta && p.meta.badge).map((p) => ["plugin:" + p.name, p.meta.badge]));
+        if (JSON.stringify([...next]) === JSON.stringify([...pluginBadges])) return;
+        pluginBadges = next;
+        repaintAdapterBadges();
+      };
+
       const renderModelProfiles = (data) => {
         modelProfilesCache = data;
         const root = document.getElementById("models");

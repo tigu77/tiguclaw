@@ -147,6 +147,44 @@ export const check: RegressionCheck = {
         String(l.long).startsWith("알림 n1") && l.longChars > 8192 && l.longKept && l.longDelivered,
       show(l),
     ));
+    const rv = d.revived as R;
+    const AGAIN = (id: string): string => `앞서 답한 ${id} 과 같은 내용이 다시 왔습니다`;
+    out.push(assert(
+      "⑤b ★답한 뒤 되살아난 같은 글은 소환자에게 새 신호로 간다 — 새 턴이 실제로 돌고 «앞서 답한 n1» 을 밝힌다",
+      String(rv.again).startsWith("알림 n2") && rv.secondRuns === true && String(rv.secondText).includes("notice_id n2") && String(rv.secondText).includes(AGAIN("n1")) &&
+        show(rv.repeatOf) === show([null, "n1", "n2"]),
+      show({ again: rv.again, second: rv.secondText, repeatOf: rv.repeatOf }),
+    ));
+    out.push(assert(
+      "⑤b 답이 없는 동안은 배달 0 — 폴링 · notice_id 없는 지시 · 안 닿은 답 · 재신호 뒤 다시 미답 모두 «답 없음» 중복",
+      rv.beforeAnswer === 1 && [rv.poll, rv.unlinked, rv.poll2, rv.undelivered].every((x: string) => x.startsWith("이미") && x.includes("답 없음")) && !String(rv.firstTurn).includes("앞서 답한"),
+      show({ beforeAnswer: rv.beforeAnswer, poll: rv.poll, unlinked: rv.unlinked, poll2: rv.poll2, undelivered: rv.undelivered }),
+    ));
+    out.push(assert(
+      "⑤b 재신호도 작업당 상한 3 안 — 네 번째는 cap · 턴 3",
+      String(rv.third).startsWith("알림 n3") && String(rv.fourth).includes("상한") && rv.turns === 3 &&
+        show((rv.events as string[]).filter((x) => !x.startsWith("taken") && x !== "answered")) === show(["sent", "duplicate", "duplicate", "sent", "duplicate", "sent", "cap"]),
+      show({ third: rv.third, fourth: rv.fourth, turns: rv.turns, events: rv.events }),
+    ));
+    out.push(assert(
+      "⑤b 도는 매니저 지시 채널과 합류 반환에도 같은 사실 — 첫 알림엔 없다",
+      (rv.mgrAgain as string[]).length === 1 && rv.mgrAgain[0].includes(AGAIN("n1")) && !String(rv.mgrFirst).includes("앞서 답한") &&
+        String(rv.join).startsWith("📣") && String(rv.join).includes(AGAIN("n2")) && d.joinRegistered?.revived === true,
+      show({ mgrAgain: rv.mgrAgain, join: rv.join }),
+    ));
+    out.push(assert(
+      "⑤b 다른 알림이 사이에 끼어도(A→B→A) — 답한 A 는 n1 을 이어 n3 으로 가고, 미답 A 는 중복이라 상한을 안 쓴다",
+      String(rv.mixed.answered.ret).startsWith("알림 n3") && rv.mixed.answered.turns === 3 && show(rv.mixed.answered.repeatOf) === show([null, null, "n1"]) &&
+        String(rv.mixed.open.ret).includes("(n1)") && String(rv.mixed.open.ret).includes("답 없음") && rv.mixed.open.turns === 2 && show(rv.mixed.open.repeatOf) === show([null, null]),
+      show(rv.mixed),
+    ));
+    const fr = (d.failWindow as R).revived as R;
+    out.push(assert(
+      "⑤b ★매니저가 재신호를 못 읽고 끝나면 소유 세션 재배달에도 앞 알림 id 가 남는다 — 각 한 번만 꺼내고 알림 수(상한)는 그대로 2",
+      fr.pStatus === "failed" && fr.noticeTurns === 2 && show(fr.took) === show([null, null]) && fr.inboxAfter === 0 && fr.count === 2 &&
+        !fr.texts[0].includes("앞서 답한") && fr.texts[1].includes("notice_id n2") && fr.texts[1].includes(AGAIN("n1")),
+      show(fr),
+    ));
     const e = d.exposure as R;
     // ★소스 문자열이 아니라 **모델 경계에서 본 실제 요청**으로(독립 변이 사냥 구멍 1: 등록 줄을 끄는 변이가 문자열 검사를 통과했다) +
     //  양성 대조(그 턴이 실제로 매니저/메인으로 조립됐나 — 메인 턴의 «없음» 이 관측 실패로 공허하게 통과하지 않게).
@@ -176,7 +214,7 @@ export const check: RegressionCheck = {
     out.push(assert(
       "⑥ 실제 모델 요청 계약 — 세 어댑터 모두 신이름 정확히 1·구이름0, situation/intervention만 필수 비공백 문자열, message 별칭0, 설명 정본 동일",
       actualContracts.length === 9 && actualContracts.every((c) => c.current === 1 && c.old === 0 && c.descriptionMatches === true && validSchema(c.schema) && !/300자|1,?000자|자 이내/.test(String(c.description)) &&
-        ["상위 결정·조치", "중대 사고·위험한 오정보", "유효한 승인 안에서 스스로 해결", "진행·완료·단순 준수 신고", "개입이 필요한 부분은 보류", "독립 작업만", "반복 조회하거나 별도 대기층을 만들지"].every((part) => String(c.description).includes(part))),
+        ["상위 결정·조치", "중대 사고·위험한 오정보", "답을 받기 전에는 한 번만", "되살아나면 다시 보내세요", "유효한 승인 안에서 스스로 해결", "진행·완료·단순 준수 신고", "개입이 필요한 부분은 보류", "독립 작업만", "반복 조회하거나 별도 대기층을 만들지"].every((part) => String(c.description).includes(part))),
       actualContracts,
     ));
     const ih = d.interventionHandler as R;
@@ -218,7 +256,7 @@ export const check: RegressionCheck = {
     out.push(assert(
       "⑥c 사고 겹침 대조 — 하위→매니저는 사용자 전달 완료 아님·동일 수신자 중복과 필요한 상위전달 구분, 전달불가 긴급건은 신속 반환(즉시 보장 아님)·비긴급 최종기록",
       String(flow.managerGuide).includes("하위→당신 전달은 메인·사용자 전달 완료가 아닙니다") &&
-        [flow.managerGuide, flow.joinGuide, j.text].every((s: string) => s.includes("같은 수신자에게 같은 내용을 반복하지 않되, 아직 알아야 할 상위에는 전달") && s.includes("당신도 작업자이고")) &&
+        [flow.managerGuide, flow.joinGuide, j.text].every((s: string) => s.includes("답을 받기 전에는 같은 수신자에게 같은 내용을 반복하지 않되, 아직 알아야 할 상위에는 전달") && s.includes("당신도 작업자이고")) &&
         [...ih.guidance, String(flow.managerGuide), String(flow.joinGuide), String(j.text)].every((s: string) => s.includes("피해를 키우는 부분만 중단하고 결과로 신속히 반환") &&
           s.includes("즉시 전달 보장 아님") && s.includes("긴 독립 작업으로 보고를 미루지") && s.includes("즉시 개입이 필요 없으면 최종 결과")),
       { managerGuide: flow.managerGuide, returnGuidance: ih.guidance },

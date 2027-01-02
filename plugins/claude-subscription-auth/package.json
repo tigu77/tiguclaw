@@ -14,6 +14,13 @@
     ],
     "name": "claude-subscription-auth",
     "entry": "./index.mjs",
+    "widgets": [
+      {
+        "id": "usage",
+        "size": "small",
+        "labelKey": "widget.usage"
+      }
+    ],
     "authProbe": "./auth-probe.mjs",
     "needs": {
       "auth": [

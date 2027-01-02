@@ -22,7 +22,7 @@ export const NOTIFY_OWNER_DESCRIPTION =
   "situation에 현재 상황, intervention에 소환자에게 필요한 결정·조치를 적으세요. 두 필드는 모두 비공백 문자열입니다. " +
   "상위가 판단하는 데 필요한 상황과 요청할 결정·조치를 간결하게 전달하세요. " +
   "유효한 승인 안에서 스스로 해결할 수 있는 일·정해진 일·진행·완료·단순 준수 신고에는 쓰지 않습니다. " +
-  KEEP_WORKING + ` 같은 내용은 한 번만, 작업당 ${NOTICE_CAP_PER_JOB}회까지.`;
+  KEEP_WORKING + ` 같은 내용은 답을 받기 전에는 한 번만, 작업당 ${NOTICE_CAP_PER_JOB}회까지. 답을 반영했는데도 같은 문제가 되살아나면 다시 보내세요.`;
 
 /**
  * 이 턴에 **자기 잡**(실행 중인 작업자 좌표 `worker:`/`agent:<id>`)이 있을 때만 서버를 만든다. 메인·엔드포인트 턴은 `undefined`.

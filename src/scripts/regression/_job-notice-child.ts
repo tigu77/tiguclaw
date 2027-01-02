@@ -217,12 +217,16 @@ const listJob = async (id: string): Promise<R | null> => {
 }
 
 // ── ④b-1 막 끝나는 창 (가) 본 턴 실패 — 러너 finally 가 회수 · 실패 마킹 직후 세션 수신함 1 · 알림 턴 줄 섬 · 자식이 끝났으면 0 ─────
-const failScenario = async (childEnds: boolean) => {
+const failScenario = async (childEnds: boolean, revived = false) => {
   reset();
   const P = job(childEnds ? "지휘실패-자식끝" : "지휘실패", S);
   let C = "";
   runWorkerJob(wj.getJob(P) as never, async (_input: RegionASdkInput): Promise<RegionASdkOutput> => {
-    C = job("조사", `worker:${P}`, "agent");
+    C = withChannel(job("조사", `worker:${P}`, "agent"));
+    if (revived) { // 답한 뒤 되살아난 알림까지 못 읽고 끝난다 — 재배달 본문도 앞 알림을 밝혀야 한다
+      await notify(C, "실패 직전 알림");
+      await toolsOf(createSpawnAgentMcpServer(managerInput(P))).steer_worker!.handler({ job_id: C, message: "답", notice_id: "n1" }, {});
+    }
     await notify(C, "실패 직전 알림"); // P 는 아직 running·합류 아님 → P 의 지시 채널로
     if (childEnds) wj.markDone(C, "끝");
     throw new Error("본 턴 실패");
@@ -232,9 +236,10 @@ const failScenario = async (childEnds: boolean) => {
   const inbox = jn.__noticeInboxSizeForTest();
   const noticeTurns = turns.filter((t) => t.turnOrigin === "worker-notice");
   const took = noticeTurns.map((t) => t.beforeTurn?.() ?? null);
-  return { pStatus: wj.getJob(P)?.status, inbox, noticeTurns: noticeTurns.length, took, note: noticeTurns[0]?.text.includes("이미 끝나 대화로 올렸습니다") === true, events: outcomes(C), raw: sent.length };
+  return { pStatus: wj.getJob(P)?.status, inbox, noticeTurns: noticeTurns.length, took, note: noticeTurns[0]?.text.includes("이미 끝나 대화로 올렸습니다") === true, events: outcomes(C), raw: sent.length,
+    texts: noticeTurns.map((t) => t.text), count: wj.getJob(C)?.notices?.length, inboxAfter: jn.__noticeInboxSizeForTest() };
 };
-out.failWindow = { live: await failScenario(false), childEnded: await failScenario(true) };
+out.failWindow = { live: await failScenario(false), childEnded: await failScenario(true), revived: await failScenario(false, true) };
 
 // ── ⑤ 중복·상한·길이 ────────────────────────────────────────────────────────────────────────────────
 {
@@ -279,6 +284,66 @@ out.failWindow = { live: await failScenario(false), childEnded: await failScenar
     descIsExport: mgr !== undefined && toolsOf(mgr)[NOTIFY_OWNER_TOOL]?.description === NOTIFY_OWNER_DESCRIPTION,
     mainSteerHasNoticeId: JSON.stringify(toolsOf(createWorkerMcpServer(mainInput())).steer_worker?.inputSchema ?? {}).includes("notice_id"),
     mgrSteerHasNoticeId: JSON.stringify(toolsOf(createSpawnAgentMcpServer(managerInput(M))).steer_worker?.inputSchema ?? {}).includes("notice_id"),
+  };
+}
+
+// ── ⑤b 답한 뒤 되살아난 같은 글 — 새 신호로 간다 · 답이 없거나 확정되지 않은 동안은 지금처럼 중복 ────────────────
+{
+  reset();
+  const TEXT = "검사 A 를 고치면 완료 조건 B 가 다시 깨짐";
+  const mainSteer = toolsOf(createWorkerMcpServer(mainInput())).steer_worker!.handler;
+  // 세션 — 답 전 폴링 · notice_id 없는 지시는 답이 아니다 · 답 확정 뒤 재신호 · 다시 미답이면 중복 · 상한 3은 그대로
+  const M = withChannel(job("되살아남", S));
+  await notify(M, TEXT);
+  const firstTurn = turns[0]?.text ?? "";
+  turns[0]?.beforeTurn?.();
+  const poll = (await notify(M, TEXT)).text;
+  await mainSteer({ job_id: M, message: "무관한 지시" }, {});
+  const unlinked = (await notify(M, TEXT)).text;
+  const beforeAnswer = turns.length;
+  await mainSteer({ job_id: M, message: "B 를 우선", notice_id: "n1" }, {});
+  const again = (await notify(M, `  ${TEXT} `)).text;
+  const secondTurn = turns[1];
+  const secondRuns = secondTurn?.beforeTurn?.() === null;
+  const poll2 = (await notify(M, TEXT)).text;
+  await mainSteer({ job_id: M, message: "접근을 바꿔라", notice_id: "n2" }, {});
+  const third = (await notify(M, TEXT)).text;
+  await mainSteer({ job_id: M, message: "여기까지", notice_id: "n3" }, {});
+  const fourth = (await notify(M, TEXT)).text;
+  const revivedTurns = turns.length;
+  // 사이에 다른 알림이 끼어도 같은 글끼리 본다 — 답이 있으면 그 id 로 잇고, 없으면 중복(상한 미소모)
+  const between = async (answer: boolean) => {
+    const X = withChannel(job(answer ? "끼어듦-답" : "끼어듦-미답", S));
+    const turnsOf = (): number => turns.filter((t) => t.text.includes(`job_id ${X}`)).length;
+    await notify(X, TEXT);
+    if (answer) await mainSteer({ job_id: X, message: "답", notice_id: "n1" }, {});
+    await notify(X, "다른 막힘");
+    const ret = (await notify(X, TEXT)).text;
+    return { ret: ret.slice(0, 60), turns: turnsOf(), repeatOf: wj.getJob(X)?.notices?.map((n) => n.repeatOf ?? null) };
+  };
+  const mixed = { answered: await between(true), open: await between(false) };
+  // 전달되지 않은 답(채널 없음) — 답 확정이 없으니 재신호도 없다
+  const A = job("답이 안 닿음", S);
+  await notify(A, TEXT);
+  await mainSteer({ job_id: A, message: "답", notice_id: "n1" }, {});
+  const undelivered = (await notify(A, TEXT)).text;
+  // 도는 매니저 · 합류 — 같은 사실이 두 수신면에도 실린다
+  const P = withChannel(job("지휘", S));
+  const C = withChannel(job("자식", `worker:${P}`, "agent"));
+  const mgr = toolsOf(createSpawnAgentMcpServer(managerInput(P)));
+  await notify(C, TEXT);
+  const mgrFirst = drain(P)[0]?.text ?? "";
+  await mgr.steer_worker!.handler({ job_id: C, message: "답", notice_id: "n1" }, {});
+  await notify(C, TEXT);
+  const mgrAgain = drain(P).map((m) => m.text);
+  await mgr.steer_worker!.handler({ job_id: C, message: "답2", notice_id: "n2" }, {});
+  const joining = mgr.wait_for_worker!.handler({ job_ids: [C], timeout_seconds: 5 }, {});
+  joinRegistered.revived = await until(() => jn.isNoticeJoining(`worker:${P}`));
+  await notify(C, TEXT);
+  out.revived = {
+    firstTurn, poll: poll.slice(0, 60), unlinked: unlinked.slice(0, 60), beforeAnswer, again: again.slice(0, 12), secondText: secondTurn?.text ?? "", secondRuns,
+    poll2: poll2.slice(0, 60), third: third.slice(0, 12), fourth: fourth.slice(0, 40), turns: revivedTurns, events: outcomes(M),
+    repeatOf: wj.getJob(M)?.notices?.map((n) => n.repeatOf ?? null), undelivered: undelivered.slice(0, 60), mixed, mgrFirst, mgrAgain, join: textOf(await joining),
   };
 }
 

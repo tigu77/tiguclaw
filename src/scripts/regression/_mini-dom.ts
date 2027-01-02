@@ -537,6 +537,7 @@ export const makeDomContext = (extra: Record<string, unknown> = {}) => {
     MutationObserver: class { constructor(cb: (r: any[]) => void) { return new MiniMutationObserver(document, cb); } },
     CSS: { escape: (s: string) => String(s).replace(/["\\]/g, "\\$&") },
     CustomEvent: class { type: string; detail: unknown; _stopped = false; defaultPrevented = false; constructor(type: string, init?: { detail?: unknown }) { this.type = type; this.detail = init?.detail; } stopPropagation() { this._stopped = true; } preventDefault() { this.defaultPrevented = true; } },
+    getComputedStyle: () => ({ getPropertyValue: () => "" }), // 스타일시트는 없다 — 필요한 검사는 `extra` 로 준다
     queueMicrotask,
     Promise,
     JSON,

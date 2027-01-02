@@ -17,7 +17,7 @@ import { adaptClaudeMcpServer } from "../../src/core/llm-runtime/adapters/_mcp-b
 import { writeJson } from "../../src/core/net/write-json.js";
 import { callPluginDataRoute, isPluginMedia } from "../../src/core/plugins/data-routes.js";
 import { collectContextMenuContributions, collectInventory, isWhitelistedContextMenuAction } from "../../src/core/plugins/inventory.js";
-import { listLivePlugins } from "../../src/core/plugins/manager.js";
+import { composerWidgetTypes, listLivePlugins } from "../../src/core/plugins/manager.js";
 import type { DisplayText } from "../../src/core/plugins/providers.js";
 import { readJsonBody, bodyErrorStatus } from "./http-body.js";
 import { scheduleTiming } from "../../src/core/schedule-timing.js";
@@ -236,7 +236,13 @@ export const handleHomeWidgets = async (ctx: RouteCtx): Promise<void> => {
   const { listPluginDataRoutes } = await import(
     "../../src/core/plugins/data-routes.js"
   );
-  writeJson(res, 200, { widgets, rejected, dataRoutes: listPluginDataRoutes() });
+  // 입력창 위 위젯에만 자리를 붙인다 — 화면은 이 표시로 가르기만 한다(판정은 코어).
+  const composer = composerWidgetTypes();
+  writeJson(res, 200, {
+    widgets: widgets.map((w) => (composer.has(w.type) ? { ...w, slot: "composer" } : w)),
+    rejected,
+    dataRoutes: listPluginDataRoutes(),
+  });
   return;
 };
 
@@ -270,7 +276,7 @@ export const handleHomeWidgetOrder = async (ctx: RouteCtx): Promise<void> => {
   }
   const known = new Set(listLivePlugins().map((p) => p.name));
   try {
-    const r = reorderHomeWidgets(body.order, known);
+    const r = reorderHomeWidgets(body.order, known, composerWidgetTypes());
     writeJson(res, r.ok ? 200 : r.conflict ? 409 : 400, r);
   } catch (e) {
     // 깨진 설정 파일 — 덮지 않는다(mutateHome 이 던진다).

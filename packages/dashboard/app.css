@@ -580,6 +580,10 @@
       .usage-win-hit { color:var(--bad); font-weight:700; }
       /* 못 쟀을 때의 한 줄 — 숫자가 아니라 «왜 · 언제» 다. 조용하게. */
       .usage-win-pending { opacity:.7; }
+      /* 한도 위젯 — 상세와 같은 줄(.usage-win)을 카드에 담는다. 막대는 여기서도 «남은 양» 이다. */
+      .usage-card { padding:10px 12px; border:1px solid var(--border); border-radius:16px; background:var(--card); min-width:0; }
+      .usage-card-head { display:flex; align-items:center; gap:8px; min-height:24px; }
+      .usage-card-title { flex:1; min-width:0; color:var(--text-mute); font-size:.6875rem; font-weight:700; overflow-wrap:anywhere; }
       .plugin-auth-name { font-size:.75rem; font-weight:800; color:var(--text); font-family:var(--font-mono); }
       .plugin-auth-state { font-size:.625rem; font-weight:800; padding:2px 8px; border-radius:999px; border:1px solid var(--border); color:var(--text-mute); background:var(--card); }
       .plugin-auth-state.on { color:var(--good); border-color:rgb(var(--good-rgb) / .4); background:rgb(var(--good-rgb) / .12); }
@@ -1520,9 +1524,12 @@
          드로어는 **넓은 화면에서도 좁다**(패널 고정폭) — 그래서 실사고 스샷처럼 뷰포트가
          900px 를 넘으면 보정이 안 걸렸다. 컨테이너 폭이 기준이어야 하므로 조건을 없앤다.
          비용: 한 줄 늘어남. 이득: 세로 11줄 → 2줄. */
-      .bg-job-top { display:flex; align-items:flex-start; gap:8px; flex-wrap:wrap; }
+      .bg-job-top { position:relative; display:flex; align-items:flex-start; gap:8px; flex-wrap:wrap; }
+      /* ⋯ 메뉴는 카드 오른쪽 위에 고정한다 — 줄바꿈 흐름의 맨 끝에 두면 모델·상태 길이와 패널 폭에 따라 자리가 바뀐다.
+         자리는 제 줄을 다 쓰는 이름이 오른쪽 안쪽 여백으로 비워 둔다(.bg-job-label). */
+      .bg-job-top > .cm-kebab { position:absolute; top:0; right:0; }
       .bg-job-label {
-        flex-basis:100%; min-width:0; font-weight:800; font-size:0.75rem; color:var(--text);
+        flex-basis:100%; min-width:0; padding-right:2rem; font-weight:800; font-size:0.75rem; color:var(--text);
         word-break:break-word; overflow-wrap:anywhere;
       }
       /* 상대시간 — 머리줄 우측으로 밀어 붙인다(margin-left:auto). 부차 정보라 톤을 낮춘다:
@@ -1923,6 +1930,11 @@
       /* 이 대화에 연결된 프로젝트 줄 — 컨텍스트 태그 줄 바로 아래. 📁 칩(누르면 그 프로젝트 메뉴) + [+ 프로젝트]. */
       .chat-projects { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-bottom:8px; }
       .chat-projects:empty { display:none; }
+      /* 입력창 위 위젯 자리 — small 은 나란히, wide 는 한 줄. 여기 상한은 충분할 때의 것이고, 모자라면 widget-panel.js 가 **남는 높이**로 낮춘다(0 까지).
+         아래 여백을 줄이 아니라 위젯에 두는 까닭: 줄이 0 이 되면 여백도 0 이라야 위젯이 없을 때와 같은 배치가 된다. */
+      .chat-widgets { display:flex; flex-wrap:wrap; gap:0 6px; min-width:0; max-height:128px; overflow-x:hidden; overflow-y:auto; overscroll-behavior:contain; }
+      .chat-widgets > .wg-item { flex:1 1 180px; margin-bottom:8px; }
+      .chat-widgets > .wg-item[data-size="wide"] { flex-basis:100%; }
       button.ctx-chip { font-family:inherit; }
       .ctx-chip.ctx-missing { opacity:.6; border-style:dashed; }
       .ctx-chip { display:inline-flex; align-items:center; gap:4px; font-size:0.6875rem; font-weight:600; padding:3px 9px; border-radius:999px; cursor:pointer; user-select:none;
@@ -2034,6 +2046,8 @@
       #chat:not(.info-collapsed) #chat-info-toggle:hover { color:var(--text); }
       /* 태그 줄을 아직 안 그렸으면(첫 렌더 전 빈 DOM) 토글만 담은 행이 생긴다 — 그동안은 숨긴다(§11 설계 R1 D2). 접힘의 펼치기 버튼엔 안 걸린다. */
       #chat:not(.info-collapsed) > #chat-context:empty ~ #chat-summary > #chat-info-toggle { display:none; }
+      /* 태그 줄이 비어 있으면 위젯 줄이 첫 줄이다 — 게이지·토글 자리를 같은 폭만큼 비운다. */
+      #chat:not(.info-collapsed) > #chat-context:empty ~ #chat-widgets { margin-right:96px; }
       /* 컨텍스트 게이지 — 접기 버튼 바로 왼쪽에 고정(접힘·펼침 같은 좌표). 위 두 여백 96px 과 접힌 줄의 화살표 앞 56px 이 이 자리다. */
       .ctx-gauge { display:inline-flex; align-items:center; gap:4px; border:0; background:none; color:var(--text-dim); font:inherit; font-size:0.6875rem;
         font-variant-numeric:tabular-nums; white-space:nowrap; cursor:pointer; }
@@ -2050,7 +2064,7 @@
       .gauge-detail-head { display:flex; align-items:center; gap:6px; font-weight:700; font-variant-numeric:tabular-nums; }
       .gauge-detail-tokens { color:var(--text-dim); font-weight:400; }
       /* 접기 = 표시만. 각 줄은 자기 모듈이 계속 그리고, 숨은 동안 바뀐 것도 펼치면 그대로 보인다. 묶음 = 토글 aria-controls 와 같은 집합. */
-      #chat.info-collapsed > :is(#chat-context, #chat-projects, #chat-work, #chat-attach, #chat-reply) { display:none; }
+      #chat.info-collapsed > :is(#chat-context, #chat-projects, #chat-widgets, #chat-work, #chat-attach, #chat-reply) { display:none; }
       /* 데스크톱 접힘 — 진행 표시는 폼 아래에 그대로 두고(접기 묶음 밖이라 늘 보인다), 토글 자신이 맨 위 한 줄 상자가 된다
          (모바일 요약 상자와 같은 높이·테두리 · 배지 + 큰 ▴ 오른쪽 정렬 · 줄 전체가 누를 곳). */
       @media (min-width: 901px) {
@@ -2368,6 +2382,7 @@
         header { touch-action:none; }
         body[data-tab="chat"] #chat { touch-action:none; }
         body[data-tab="chat"] #chat-input { touch-action:pan-y; }
+        body[data-tab="chat"] #chat-widgets { touch-action:pan-y; }
         /* 세션탭은 상단 고정(헤더 46 아래) — 제목(#stream-bar)은 스크롤로 사라지고 탭은 남는다
            (클로드코드 앱식). */
         /* ★헤더·세션탭은 **fixed** 다 (2026-09-25 정태님: *"맨 아래에서 더 올리면 위가 덮쳐진다"*).

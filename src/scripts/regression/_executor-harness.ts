@@ -164,6 +164,7 @@ export const connect = async (tools: { url: string; headers: Record<string, stri
   const text = (r: unknown): string => ((r as { content?: { text?: string }[] }).content ?? []).map((c) => c.text ?? "").join("");
   return {
     names: async () => (await client.listTools()).tools.map((t) => t.name).sort(),
+    tools: async () => (await client.listTools()).tools,
     call: async (name: string, args: Record<string, unknown> = {}) => {
       const r = await client.callTool({ name, arguments: args }, undefined, { timeout: 60_000 });
       return { error: r.isError === true, text: text(r) };

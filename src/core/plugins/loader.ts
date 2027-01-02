@@ -82,6 +82,8 @@ export interface PluginMeta {
    * ★경로 탈출(`../`)·절대경로는 여기서 거른다. 읽는 쪽에서 또 거르지만, 애초에 안 담는다.
    */
   readonly icon?: string;
+  /** 이 플러그인이 내는 실행기의 배지 기본값(`tiguclaw.badge`) — 적은 칸만. 형식은 그리는 화면(`view-models.js`)이 사용자 값과 같은 규칙으로 본다. */
+  readonly badge?: { readonly name?: string; readonly color?: string };
 }
 
 /**
@@ -228,6 +230,7 @@ export const readPluginMeta = (pkg: Record<string, unknown>): PluginMeta => {
     homepage?: string;
     license?: string;
     icon?: string;
+    badge?: { name?: string; color?: string };
   } = {};
   const d = pkg.description;
   if (typeof d === "string" && d.trim() !== "") m.description = d.trim();
@@ -259,6 +262,12 @@ export const readPluginMeta = (pkg: Record<string, unknown>): PluginMeta => {
       m.icon = v;
     }
   }
+  const b = (pkg as { tiguclaw?: { badge?: { name?: unknown; color?: unknown } | null } }).tiguclaw?.badge;
+  const badge = {
+    ...(typeof b?.name === "string" ? { name: b.name } : {}),
+    ...(typeof b?.color === "string" ? { color: b.color } : {}),
+  };
+  if (Object.keys(badge).length > 0) m.badge = badge;
   // `homepage` 가 없으면 `repository.url`(또는 문자열)로 대신한다 — 같은 질문에 답한다.
   const h = pkg.homepage;
   if (typeof h === "string" && /^https?:\/\//.test(h.trim())) m.homepage = h.trim();

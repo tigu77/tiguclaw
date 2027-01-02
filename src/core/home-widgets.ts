@@ -605,10 +605,12 @@ export const removeHomeWidget = (id: string): { ok: boolean; reason?: string } =
  * `conflict` 로 거절하고 화면이 최신 목록을 다시 읽는다(덮어쓰지 않는다). 크기·config·추가·제거는 여전히 `configure_home` 몫.
  * ★안 보이는 항목(꺼진 플러그인 것 · 깨진 항목)은 **제자리를 지킨다** — 보이는 것들이 차지하던 자리만 새 순서로 채운다.
  *  지우거나 뒤로 몰면 플러그인을 다시 켰을 때 그 위젯의 자리가 사라진다.
+ * ★다른 자리(입력창 위)의 위젯도 같다 — 패널은 그것을 모르므로 `elsewhere` 로 빼고, 패널 것끼리의 순열만 받는다.
  */
 export const reorderHomeWidgets = (
   ids: readonly unknown[],
   knownPlugins: ReadonlySet<string>,
+  elsewhere: ReadonlySet<string> = new Set(),
 ): { ok: true; changed: boolean } | { ok: false; conflict: boolean; reason: string } => {
   if (!ids.every((x): x is string => typeof x === "string") || new Set(ids).size !== ids.length) {
     return { ok: false, conflict: false, reason: translate("srv.widgets.orderBad") };
@@ -622,7 +624,10 @@ export const reorderHomeWidgets = (
     const cur = Array.isArray(home.widgets) ? (home.widgets as unknown[]) : [];
     // 보이는 위젯이 원본에서 앉은 자리 — ★정규화가 고른 **그 항목**(첫 «유효» 항목)이다. 종전엔 «첫 id·type 일치» 로 따로 찾아,
     //  같은 id 의 무효 항목이 앞에 있으면 엉뚱한 자리를 바꾸고 «성공·변경 없음» 을 돌려줬다(레드팀 10-20 P4).
-    const { widgets: visible, sources = [] } = normalizeHomeWidgets(cur, knownPlugins);
+    const all = normalizeHomeWidgets(cur, knownPlugins);
+    const here = all.widgets.flatMap((w, k) => (elsewhere.has(w.type) ? [] : [{ w, source: all.sources?.[k] as number }]));
+    const visible = here.map((x) => x.w);
+    const sources = here.map((x) => x.source);
     if (visible.length !== ids.length || !visible.every((w) => ids.includes(w.id))) return false;
     const byId = new Map(visible.map((w, k) => [w.id, cur[sources[k] as number]]));
     const sorted = [...sources].sort((a, b) => a - b);

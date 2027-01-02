@@ -518,18 +518,18 @@ export const check: RegressionCheck = {
     const noMediaHide = !/#chat\.info-collapsed\s*>\s*:is\(/.test(mobileBlocks()) && !/#chat\.info-collapsed\s*>\s*:is\(/.test(desktopBlocks());
     out.push(
       assert(
-        "★⑥ 숨김 CSS 묶음 == 토글 aria-controls == `#chat` 직계 자식 5줄(태그·프로젝트·작업 알약 묶음·첨부·답글) · 숨김 규칙은 **모든 폭**(미디어 블록 밖)",
-        controls.length === 5 && JSON.stringify(controls) === JSON.stringify(["chat-attach", "chat-context", "chat-projects", "chat-reply", "chat-work"]) &&
-          JSON.stringify(controls) === JSON.stringify(hidden) && direct.length === 5 && noMediaHide,
+        "★⑥ 숨김 CSS 묶음 == 토글 aria-controls == `#chat` 직계 자식 6줄(태그·프로젝트·입력창 위 위젯·작업 알약 묶음·첨부·답글) · 숨김 규칙은 **모든 폭**(미디어 블록 밖)",
+        controls.length === 6 && JSON.stringify(controls) === JSON.stringify(["chat-attach", "chat-context", "chat-projects", "chat-reply", "chat-widgets", "chat-work"]) &&
+          JSON.stringify(controls) === JSON.stringify(hidden) && direct.length === 6 && noMediaHide,
         { controls, hidden, direct: direct.length, 미디어밖: hideRule !== null && noMediaHide },
       ),
     );
     // 사용자 «답글 라인도 채팅입력 필드 바로 위로» — 답글 줄은 폼 바로 앞 형제(DOM = 화면·읽기·Tab 순서), 작업 알약 둘은 한 줄 묶음 안.
     const rows = chat.children.map((c) => c.id).filter((id) => id !== "" && id !== "chat-jump" && id !== "chat-slash");
-    const order = ["chat-gauge", "chat-context", "chat-projects", "chat-work", "chat-histind", "chat-attach", "chat-reply", "chat-form", "chat-summary"];
+    const order = ["chat-gauge", "chat-context", "chat-projects", "chat-widgets", "chat-work", "chat-histind", "chat-attach", "chat-reply", "chat-form", "chat-summary"];
     out.push(
       assert(
-        "★⑥ 줄 순서: 태그 → 프로젝트 → 작업 알약(백그라운드·셸 한 묶음) → 입력기록 → 첨부 → 답글 → 입력폼 → 요약 상자 · 답글은 폼 바로 앞",
+        "★⑥ 줄 순서: 태그 → 프로젝트 → 입력창 위 위젯 → 작업 알약(백그라운드·셸 한 묶음) → 입력기록 → 첨부 → 답글 → 입력폼 → 요약 상자 · 답글은 폼 바로 앞",
         JSON.stringify(rows) === JSON.stringify(order) && $("chat-form").previousElementSibling?.id === "chat-reply" &&
           $("chat-bg-active").parentNode === $("chat-work") && $("chat-shell-active").parentNode === $("chat-work") && $("chat-work").children.length === 2,
         { rows, 폼앞: $("chat-form").previousElementSibling?.id, 알약부모: [$("chat-bg-active").parentNode?.id, $("chat-shell-active").parentNode?.id] },

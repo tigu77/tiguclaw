@@ -22,6 +22,12 @@
 const SIZES: ReadonlySet<string> = new Set(["small", "wide"]);
 
 /**
+ * 위젯이 사는 자리 (2027-01-02, docs/decisions/2027-01-02-v097-input-widgets.md). 안 적으면 `panel`(오른쪽 위젯 패널),
+ * `composer` = 대화 입력창 바로 위. 자리는 **선언**이 정한다 — 배치(`dashboard.home.widgets`)에는 적지 않는다.
+ */
+const SLOTS: ReadonlySet<string> = new Set(["panel", "composer"]);
+
+/**
  * `<plugin>/<id>` 의 뒷칸. 앞칸은 **폴더가 강제**하므로 여기 적지 않는다 —
  * 적게 두면 매니페스트의 이름과 폴더 이름이 갈린다.
  */
@@ -42,6 +48,8 @@ export interface PluginWidgetSpec {
   readonly default: boolean;
   /** 상세 화면의 토글에 뜨는 이름. ★문장이 아니라 키다 — 번역은 플러그인이 들고 온다. */
   readonly labelKey?: string;
+  /** 입력창 위에 사는 위젯만 싣는다 — 없으면 오른쪽 패널. */
+  readonly slot?: "composer";
 }
 
 export interface WidgetSpecResult {
@@ -91,6 +99,10 @@ export const readWidgetSpecs = (raw: unknown): WidgetSpecResult => {
       problems.push(`${at}.labelKey 는 문자열이어야 합니다`);
       continue;
     }
+    if (e.slot !== undefined && (typeof e.slot !== "string" || !SLOTS.has(e.slot))) {
+      problems.push(`${at}.slot 은 panel 또는 composer 여야 합니다`);
+      continue;
+    }
     seen.add(id);
     specs.push({
       id,
@@ -99,6 +111,7 @@ export const readWidgetSpecs = (raw: unknown): WidgetSpecResult => {
       ...(typeof e.labelKey === "string" && e.labelKey !== ""
         ? { labelKey: e.labelKey }
         : {}),
+      ...(e.slot === "composer" ? { slot: "composer" as const } : {}),
     });
   }
   return { specs, problems };

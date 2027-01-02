@@ -1,3 +1,4 @@
 {
-  "settings.agyPath": "Absolute path to the agy executable (leave empty to find it automatically)"
+  "settings.agyPath": "Absolute path to the agy executable (leave empty to find it automatically)",
+  "widget.usage": "Gemini subscription limits"
 }

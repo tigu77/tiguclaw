@@ -202,6 +202,8 @@
           <button id="chat-gauge" class="chat-gauge" type="button"></button>
           <div id="chat-context" class="chat-context"></div>
           <div id="chat-projects" class="chat-projects"></div>
+          <!-- 입력창 위 위젯 자리(2027-01-02) — 플러그인 선언이 slot:"composer" 인 위젯만. 없으면 hidden. 내용은 widget-panel.js. -->
+          <div id="chat-widgets" class="chat-widgets" hidden></div>
           <!-- 작업 알약 한 줄(2026-10-24 갱신 3 — 결정 문서 §12) — 둘이 함께 돌면 나란히 선다(모든 폭). 접기는 이 묶음째. -->
           <div id="chat-work" class="chat-work">
           <button id="chat-bg-active" class="chat-bg-active" type="button" hidden title="백그라운드 작업 보기" data-i18n-attrs="title=bg.view.title"></button>
@@ -236,7 +238,7 @@
                지금처럼 폼 아래 그 자리. 이름(«입력 정보 접기/펼치기» + 배지)은 aria-label·title 로만 — 화면엔 화살표만. -->
           <div id="chat-summary" class="chat-summary">
             <div id="chat-status"></div>
-            <button id="chat-info-toggle" class="chat-info-toggle" type="button" aria-expanded="true" aria-controls="chat-context chat-projects chat-work chat-attach chat-reply"><span class="cit-badges"></span><span class="cit-caret" aria-hidden="true"></span></button>
+            <button id="chat-info-toggle" class="chat-info-toggle" type="button" aria-expanded="true" aria-controls="chat-context chat-projects chat-widgets chat-work chat-attach chat-reply"><span class="cit-badges"></span><span class="cit-caret" aria-hidden="true"></span></button>
           </div>
         </div>
       </section>

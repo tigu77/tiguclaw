@@ -2892,6 +2892,7 @@ const noticeItem = (job: WorkerJobRecord, n: JobNotice, threadKey: string, o: { 
   at: n.at,
   ...(o.note !== undefined ? { note: o.note } : {}),
   ...(o.redelivery === true ? { redelivery: true } : {}),
+  ...(n.repeatOf !== undefined ? { repeatOf: n.repeatOf } : {}),
 });
 
 /**
@@ -3041,7 +3042,7 @@ export const notifyOwner = (turnThreadKey: string, message: unknown): string => 
     logNotice(job, c.prior, "중복 — 배달 0 · 상한 미소모");
     const mins = Math.max(0, Math.round((Date.now() - c.prior.at) / 60_000));
     return (
-      `이미 ${mins}분 전에 같은 알림(${c.prior.id})을 보냈습니다(${c.prior.answeredAt !== undefined ? "답 있음" : "답 없음"}) — ` +
+      `이미 ${mins}분 전에 같은 알림(${c.prior.id})을 보냈습니다(답 없음) — ` +
       `다시 보내지 않았습니다.\n${KEEP_WORKING}`
     );
   }
@@ -3050,7 +3051,7 @@ export const notifyOwner = (turnThreadKey: string, message: unknown): string => 
     console.warn(`[job-notice] '${job.label}' (${job.kind}:${job.jobId}) 상한 ${NOTICE_CAP_PER_JOB}회 — 거절`);
     return `이 작업의 알림 상한(${NOTICE_CAP_PER_JOB}회)을 다 썼습니다 — 보내지 않았습니다. 결과 보고 첫 줄에 적으세요.\n${KEEP_WORKING}`;
   }
-  const n: JobNotice = { id: c.id, at: Date.now(), text: c.text, target: "", state: "recorded" };
+  const n: JobNotice = { id: c.id, at: Date.now(), text: c.text, target: "", state: "recorded", ...(c.repeatOf !== undefined ? { repeatOf: c.repeatOf } : {}) };
   job.notices = [...prior, n];
   try {
     const r = routeNotice(job, n, { announce: true });

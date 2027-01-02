@@ -8,6 +8,26 @@
 
 ## [Unreleased]
 
+## [0.97.0] - 2027-01-02
+
+### 추가
+
+- Claude·Codex·Gemini 구독의 사용량과 남은 양, 초기화까지 남은 시간을 위젯 패널에서 함께 볼 수 있습니다. 기본은 꺼져 있으며, 각 구독 플러그인의 상세 화면에서 «Claude 구독 한도» 같은 위젯 이름 옆 스위치를 켜면 나타납니다.
+- 플러그인이 대화 입력창 바로 위에도 위젯을 표시할 수 있습니다. 공간이 부족하면 위젯부터 줄어듭니다. 함께 제공되는 위젯 중 이 자리를 쓰는 것은 아직 없습니다. [작성 방법](docs/plugins.ko.md)
+- 대화 카드에 붙는 어댑터 배지의 이름과 색을 홈의 `theme.css`에서 바꿀 수 있습니다. 플러그인도 자기 배지의 기본값을 정할 수 있습니다. [바꾸는 방법](docs/features.ko.md)
+- 비서가 지난 대화에서 찾은 말의 앞뒤 메시지를 차례로 찾아 전문을 읽을 수 있습니다. 갈라낸 대화에서도 쓸 수 있습니다.
+
+### 변경
+
+- 비서·매니저·서브에이전트가 받는 할 일 목록 안내를 고쳤습니다. 각자 맡은 일의 목록을 관리하고, 맡긴 일은 결과를 확인한 뒤에 완료로 표시하도록 안내합니다.
+- 플러그인이 제공하는 어댑터의 배지에서 이름 앞의 `plugin:`을 뺐습니다.
+- 구독 플러그인 상세에서, 한도를 확인한 뒤 초기화 시각이 지났으면 이전 수치 대신 초기화됐다고 표시합니다.
+
+### 수정
+
+- 작업 카드의 `⋯` 버튼이 패널 너비와 모델·상태 길이에 따라 다른 줄로 밀리던 문제를 고쳤습니다. 이제 카드 오른쪽 위에 고정됩니다.
+- «작업자 개입 요청»을 켠 경우(기본 꺼짐), 답을 받은 작업자가 같은 문제로 다시 요청하면 전달되지 않던 문제를 고쳤습니다. 작업마다 세 번까지인 제한은 그대로입니다.
+
 ## [0.96.0] - 2027-01-01
 
 ### 추가
@@ -3146,7 +3166,8 @@ First public release.
 - **HTTP bridge** — call the assistant from other local apps; data-driven custom endpoints and commands.
 - **Bilingual README** (English + 한국어) with step-by-step key/token guides and an uninstall guide.
 
-[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.96.0...HEAD
+[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.97.0...HEAD
+[0.97.0]: https://github.com/tigu77/tiguclaw/compare/v0.96.0...v0.97.0
 [0.96.0]: https://github.com/tigu77/tiguclaw/compare/v0.95.0...v0.96.0
 [0.95.0]: https://github.com/tigu77/tiguclaw/compare/v0.94.0...v0.95.0
 [0.94.0]: https://github.com/tigu77/tiguclaw/compare/v0.93.0...v0.94.0

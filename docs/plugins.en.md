@@ -252,6 +252,10 @@ getExecutor(host) {
 - A failure's `hint` is shown to the user as is. Don't put the other side's text there; put it in
   `detail`, which only goes to the log.
 - Leave out usage you didn't receive. Don't fill it with 0.
+- The badge on conversation cards shows your plugin's name. To show something else, add
+  `"badge": { "name": "My Agent", "color": "#7c3aed" }` to the manifest. Both are optional: the name can be up to 24
+  characters (no backslashes), the color must be `#rrggbb`, and the text color is picked for you. Values the user puts in
+  the home `theme.css` (`--badge-plugin-my-executor-name`, `--badge-plugin-my-executor-color`) win, item by item.
 
 The full contract is in `src/core/llm-runtime/executor-registry.ts`, and the bundled `plugins/antigravity`
 is a working example. This contract may still change.
@@ -329,6 +333,13 @@ cannot act on "put that in the widget panel" because it does not know the name.
 | `size` | `small` (default) or `wide`. A size class, not coordinates (the widget panel is one column, so for now both take the full panel width). To adapt to the width, use CSS `@container` — the widget box is the container |
 | `default` | If true, the widget goes in the widget panel as soon as the plugin is there (see below) |
 | `labelKey` | Name shown next to the switch. A key in the plugin's own catalog (§7) |
+| `slot` | Where the widget appears. Omit it for `panel` (the widget panel on the right); `composer` is **right above the message box** (see below) |
+
+> ★**Keep `slot: "composer"` widgets short.** The whole row above the message box is capped at 120px
+> (less on short screens) and scrolls inside when it overflows. `small` widgets sit side by side; a `wide` one
+> takes a full row. Collapsing the input info hides the row too, but subscriptions stay alive. Turning it on or off,
+> the menu, and cleanup (`ctx.onDispose`) work the same as for panel widgets. A widget lives in one place only —
+> declare two widgets if you want both.
 
 > ★**`default` only applies to plugins that ship with the app.** A plugin the user installed
 > is not placed automatically even if it declares true — the widget panel belongs to the user.
@@ -588,6 +599,9 @@ What `ctx` gives you:
   your problem: `.subscribe(fn)` hands you values.
 - `ctx.onDispose(fn)` — cleanup to run when the card goes away.
 - `ctx.locale` — the viewer's language.
+- `ctx.providerUsage(root, "<provider>", title)` — a subscription limit card. If your plugin gives `getUsage` to
+  `registerAuthProvider`, it shows used, left, reset time and a refresh button with the same values as the plugin
+  details. The core handles requests and cleanup.
 
 Files under `web/` are served at `/plugin-asset/<plugin>/<path>`. Link your CSS from there.
 

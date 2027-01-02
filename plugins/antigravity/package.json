@@ -17,6 +17,13 @@
     ],
     "name": "antigravity",
     "entry": "./src/index.ts",
+    "widgets": [
+      {
+        "id": "usage",
+        "size": "small",
+        "labelKey": "widget.usage"
+      }
+    ],
     "needs": {
       "executor": true,
       "auth": [

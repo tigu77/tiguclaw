@@ -57,7 +57,7 @@ const screen = (tk: string) => {
     setChatBody: (n: any, t: string) => { n.textContent = String(t ?? ""); },
     localChatCount: 0, refreshChatEmpty() {}, scrollChatToNewest() {}, assistantName: "tiguclaw",
     vtClear() {}, cardByThread: new Map(), setOldestCursor() {}, scheduleRelayout() {},
-    makeCardCaret: () => document.createElement("span"), buildChannelBadge: () => null,
+    makeCardCaret: () => document.createElement("span"), buildChannelBadge: () => null, paintAdapterBadge() {},
     renderLocalChat() {}, cancelQueuedBubble() {}, fmtElapsed: () => "",
     buildActivityLine: () => document.createElement("div"),
     chatKindBuilders: new Map(), renderedPromptOptionKeys: new Set(),

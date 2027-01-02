@@ -14,6 +14,7 @@
  */
 import type { TurnMark } from "./turn-marks.js";
 import { getDb, SESSION_STORAGE_CHANNEL, sessionDisplayName, visibleSessionSql } from "./sessions.js";
+import { currentBoundary } from "./thread-compactions.js";
 import { lineageChain } from "./thread-members.js";
 
 export type ChatRole = "user" | "assistant";
@@ -680,6 +681,33 @@ export const chatIdAtExactTs = (threadKey: string, ts: number, role?: ChatRole, 
     .prepare(`SELECT id FROM chat_log WHERE ts = ? AND (${scope.sql})${role !== undefined ? " AND role = ?" : ""}${standalone !== undefined ? " AND json_extract(data, '$.standalone') = ?" : ""} LIMIT 2`)
     .all(ts, ...scope.params, ...(role !== undefined ? [role] : []), ...(standalone !== undefined ? [standalone] : [])) as Array<{ id: number }>;
   return rows.length === 1 ? rows[0]!.id : undefined;
+};
+
+/** 대화를 비우기(`/clear`) 전의 글인가 — 비운 그 시각의 글도 «전» 이다. */
+const isBeforeClear = (ts: number, boundary: number): boolean => ts <= boundary;
+
+export interface ChatMessageRef { id: number; ts: number; role: string; beforeClear: boolean }
+
+/**
+ * 한 대화의 메시지 **번호**를 시각 순으로 — 본문은 없다(2027-01-02). 검색 적중에서 전문으로, «그거 취소해» 처럼 검색어가 없는 정정·철회로,
+ *  짧은 동의의 앞 질문(`previous`)으로 잇는 길이다. 범위·가시성은 검색과 같은 판정(`searchWhere`)이다.
+ * ★비운(`/clear`) 뒤부터 물으면 `previous` 는 비우기 전을 가리키지 않는다 — 비운 맥락으로 저절로 거슬러 가지 않게.
+ * ★이어 보기는 마지막 글의 번호(`afterId`)로 — 순서가 (시각, 번호)라 같은 시각의 글이 아무리 많아도 `limit` 안에서 빠지거나 겹치지 않는다.
+ *  `DISTINCT` — `threads` 는 (채널, 대화) 가 키라 한 대화에 행이 둘이면 조인이 같은 글을 두 번 준다.
+ * @returns `afterId` 가 **이 목록에 나올 글이 아니면**(다른 대화·보관·기간 밖) undefined — 목록과 같은 조건으로 찾는다.
+ */
+export const listChatMessages = (threadKey: string, opts: { sinceTs: number; untilTs: number; limit: number; afterId?: number }): { messages: ChatMessageRef[]; previous?: ChatMessageRef; more: boolean } | undefined => {
+  const w = searchWhere("", { threadKey });
+  const boundary = currentBoundary(threadKey);
+  const rows = (cond: string, order: string, limit: number, ...params: number[]): ChatMessageRef[] =>
+    (getDb().prepare(`SELECT DISTINCT c.id, c.ts, c.role ${w.sql} AND c.text <> '' AND ${cond} ORDER BY ${order} LIMIT ?`).all(...w.params, ...params, limit) as Omit<ChatMessageRef, "beforeClear">[])
+      .map((r) => ({ ...r, beforeClear: isBeforeClear(r.ts, boundary) }));
+  const after = opts.afterId === undefined ? undefined : rows("c.id = ? AND c.ts BETWEEN ? AND ?", "c.id", 1, opts.afterId, opts.sinceTs, opts.untilTs)[0];
+  if (opts.afterId !== undefined && after === undefined) return undefined;
+  const found = rows("(c.ts, c.id) > (?, ?) AND c.ts <= ?", "c.ts, c.id", opts.limit + 1, after?.ts ?? opts.sinceTs, after?.id ?? 0, opts.untilTs);
+  const prev = after !== undefined ? undefined : rows("c.ts < ?", "c.ts DESC, c.id DESC", 1, opts.sinceTs)[0];
+  const crosses = prev !== undefined && prev.beforeClear && !isBeforeClear(opts.sinceTs, boundary);
+  return { messages: found.slice(0, opts.limit), ...(prev !== undefined && !crosses ? { previous: prev } : {}), more: found.length > opts.limit };
 };
 
 export const searchChatLog = (

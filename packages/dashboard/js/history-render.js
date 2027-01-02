@@ -450,7 +450,7 @@
         // 어댑터 없으면(구 데이터) 기존 🔧 아이콘 폴백.
         const adp = acts[0] && acts[0].adapter ? String(acts[0].adapter) : "";
         const badge = document.createElement("span");
-        if (adp) { badge.className = "act-badge act-" + (ADAPTERS.includes(adp) ? adp : "other"); badge.textContent = adp; }
+        if (adp) { badge.className = "act-badge act-" + (ADAPTERS.includes(adp) ? adp : "other"); paintAdapterBadge(badge, adp); }
         else { badge.className = "hist-turn-icon"; badge.textContent = "🔧"; }
         // 실제 응답 모델 (2026-07-27) — 라이브 turn-card 파리티(새로고침해도 안 사라지게).
         //  한 런 안에서 바뀌었으면(폴백) 첫→마지막으로. 라이브에선 setTurnModel 이 같은 일을 한다.

@@ -8,6 +8,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.97.0] - 2027-01-02
+
+### Added
+
+- See how much of your Claude, Codex, and Gemini subscriptions you've used, what's left, and when each limit resets, all in the widget panel. These widgets are off by default. To show one, open that subscription plugin's detail page and turn on the switch next to the widget's name, such as "Claude subscription limits".
+- Plugins can now show widgets right above the message box. When space runs short, the widgets shrink first. None of the bundled widgets use this spot yet. [How to write one](docs/plugins.en.md)
+- You can change the name and color of the adapter badges on conversation cards in the `theme.css` in your home. Plugins can also set defaults for their own badges. [How to change them](docs/features.en.md)
+- After finding something in a past conversation, the assistant can step through the messages around it and read them in full. This also works in branched conversations.
+
+### Changed
+
+- Revised the to-do list guidance given to the assistant, managers, and sub-agents. It asks each of them to keep a list for their own work and to mark delegated work as done only after checking the result.
+- Badges for adapters provided by plugins no longer start with `plugin:`.
+- On a subscription plugin's detail page, if a limit has reset since it was last checked, you now see that it has reset instead of the old numbers.
+
+### Fixed
+
+- The `⋯` button on task cards moved to a different line depending on the panel width and the length of the model and status. It now stays in the top-right corner of the card.
+- With "Worker intervention requests" turned on (off by default), a worker that had already received an answer couldn't get through again about the same problem. The limit of three requests per task is unchanged.
+
 ## [0.96.0] - 2027-01-01
 
 ### Added
@@ -1596,7 +1616,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Entries before 0.40.0 are available in Korean only — see [CHANGELOG.ko.md](CHANGELOG.ko.md).
 
-[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.96.0...HEAD
+[Unreleased]: https://github.com/tigu77/tiguclaw/compare/v0.97.0...HEAD
+[0.97.0]: https://github.com/tigu77/tiguclaw/compare/v0.96.0...v0.97.0
 [0.96.0]: https://github.com/tigu77/tiguclaw/compare/v0.95.0...v0.96.0
 [0.95.0]: https://github.com/tigu77/tiguclaw/compare/v0.94.0...v0.95.0
 [0.94.0]: https://github.com/tigu77/tiguclaw/compare/v0.93.0...v0.94.0

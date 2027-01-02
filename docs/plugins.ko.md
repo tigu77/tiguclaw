@@ -246,6 +246,9 @@ getExecutor(host) {
   부르지 못합니다.
 - 실패의 `hint` 는 사용자에게 그대로 보입니다. 상대가 준 문장을 넣지 마세요 — 그건 `detail` 에 두면 로그에만 남습니다.
 - 받지 못한 사용량은 0 으로 채우지 말고 빼세요.
+- 대화 카드의 배지에는 플러그인 이름이 보입니다. 다르게 보이려면 매니페스트에 `"badge": { "name": "My Agent", "color": "#7c3aed" }`
+  를 적으세요. 둘 다 선택입니다. 이름은 24자까지(역슬래시 불가), 색은 `#rrggbb` 만 받고 글자색은 자동입니다. 사용자가 홈
+  `theme.css` 에 적은 값(`--badge-plugin-my-executor-name`·`--badge-plugin-my-executor-color`)이 항목별로 먼저입니다.
 
 계약 전문은 `src/core/llm-runtime/executor-registry.ts`, 실제 예는 번들 플러그인 `plugins/antigravity` 입니다.
 아직 바뀔 수 있는 계약입니다.
@@ -318,6 +321,12 @@ my-plugin   / api-key  →  TIGUCLAW_PLUGIN_MY_PLUGIN_API_KEY
 | `size` | `small`(기본) 또는 `wide`. 좌표가 아니라 크기 등급입니다(위젯 패널은 한 열이라 지금은 둘 다 패널 폭을 다 씁니다). 위젯이 폭에 맞추려면 CSS `@container` 를 쓰세요 — 위젯 상자가 컨테이너입니다 |
 | `default` | 참이면 **설치되자마자 위젯 패널에 놓입니다**(아래 참조) |
 | `labelKey` | 플러그인 화면의 스위치에 뜰 이름. 플러그인 자기 카탈로그의 키입니다(§7) |
+| `slot` | 위젯이 뜨는 자리. 안 적으면 `panel`(오른쪽 위젯 패널)이고, `composer` 는 **대화 입력창 바로 위**입니다(아래 참조) |
+
+> ★**`slot: "composer"` 위젯은 낮게 만드세요.** 입력창 위 줄 전체가 최대 120px 로 묶이고(세로가 낮은 화면에선 더 낮게)
+> 넘치면 그 안에서 스크롤됩니다. `small` 은 나란히, `wide` 는 한 줄을 다 씁니다. 사용자가 입력 정보를 접으면
+> 함께 숨지만 구독은 유지됩니다. 켜고 끄기·메뉴·정리(`ctx.onDispose`)는 패널 위젯과 같습니다.
+> 위젯 하나는 한 자리에만 뜹니다 — 양쪽에 두려면 위젯을 둘 선언하세요.
 
 > ★**`default` 는 앱과 함께 오는 플러그인에만 적용됩니다.** 사용자가 설치한 플러그인이
 > 참이라고 선언해도 자동으로 놓이지 않습니다 — 위젯 패널은 사용자 자기 자리이기 때문입니다.
@@ -561,6 +570,8 @@ window.tiguWidgets.register("<플러그인>/<위젯>", {
   없습니다. `.subscribe(fn)` 하면 값만 옵니다.
 - `ctx.onDispose(fn)` — 카드가 사라질 때 부를 정리 함수.
 - `ctx.locale` — 보는 사람의 언어.
+- `ctx.providerUsage(root, "<provider>", 제목)` — 구독 한도 카드. `registerAuthProvider` 에 `getUsage` 를 낸 플러그인이면
+  사용·잔여·초기화 시각과 새로고침을 플러그인 상세와 같은 값으로 그립니다. 조회·정리는 코어가 합니다.
 
 `web/` 아래 파일은 `/plugin-asset/<플러그인>/<경로>` 로 서빙됩니다. CSS 는 거기서 링크하세요.
 

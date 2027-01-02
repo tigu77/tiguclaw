@@ -297,6 +297,11 @@
              * ★따로 규칙을 만들지 않는다 — 처음엔 탭 규칙을 새로 짜서 패널과 이름이 갈렸고, 탭 번호를 저장소에 새로 매겼다(적대 검토 10-21).
              */
             sessionName: (threadKey) => sessionNameFor(threadKey),
+            /**
+             * **구독 한도 카드** — 그 auth provider 의 한도를 플러그인 상세와 같은 값·같은 조회로 `root` 안에 그린다(정리는 코어가 한다).
+             * ★provider 이름은 플러그인이 준다 — 여기엔 어떤 구독도 적지 않는다. 플러그인은 `registerAuthProvider` 의 `getUsage` 만 내면 된다.
+             */
+            providerUsage: (root, provider, title) => { dispose.push(mountProviderUsage(root, provider, title)); },
             t: (key, params) => {
               const own = catalogs.get(owner);
               const raw = own && typeof own[key] === "string" ? own[key] : undefined;

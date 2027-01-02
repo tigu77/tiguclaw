@@ -28,7 +28,7 @@ import {
 } from "../../home-widgets.js";
 import { listLivePlugins } from "../../plugins/manager.js";
 import { listPluginDataRoutes } from "../../plugins/data-routes.js";
-import { listAvailableHomeWidgets } from "../../plugins/manager.js";
+import { composerWidgetTypes, listAvailableHomeWidgets } from "../../plugins/manager.js";
 
 const okText = (text: string) => ({ content: [{ type: "text" as const, text }] });
 const errText = (text: string) => ({
@@ -56,6 +56,10 @@ const describeState = (): string => {
   const known = livePluginNames();
   const { widgets, rejected } = readHomeWidgets(known);
   const routes = listPluginDataRoutes();
+  const available = listAvailableHomeWidgets();
+  const composer = composerWidgetTypes();
+  // 패널이 아닌 자리에 뜨는 것만 표시한다(자리는 플러그인 선언이 정한다).
+  const where = (type: string): string => (composer.has(type) ? " 자리=입력창 위" : "");
   const lines: string[] = [];
   lines.push(
     widgets.length === 0
@@ -64,7 +68,7 @@ const describeState = (): string => {
           widgets
             .map(
               (w, i) =>
-                `  ${i + 1}. id=${w.id} type=${w.type} size=${w.size}` +
+                `  ${i + 1}. id=${w.id} type=${w.type} size=${w.size}${where(w.type)}` +
                 (Object.keys(w.config).length > 0
                   ? ` config=${JSON.stringify(w.config)}`
                   : ""),
@@ -77,7 +81,6 @@ const describeState = (): string => {
         rejected.map((r) => `  ${r.at}: ${r.reason}`).join("\n"),
     );
   }
-  const available = listAvailableHomeWidgets();
   const placed = new Set(widgets.map((w) => w.type));
   lines.push(
     available.length === 0
@@ -86,7 +89,7 @@ const describeState = (): string => {
           available
             .map(
               (w) =>
-                `  ${w.type} (기본 크기 ${w.size}${placed.has(w.type) ? ", 이미 놓임" : ""})`,
+                `  ${w.type} (기본 크기 ${w.size}${placed.has(w.type) ? ", 이미 놓임" : ""})${where(w.type)}`,
             )
             .join("\n"),
   );

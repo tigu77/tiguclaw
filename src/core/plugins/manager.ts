@@ -184,6 +184,7 @@ export const availableHomeWidgetsFrom = (
       size: w.size,
       default: p.source === "bundled" && w.default,
       ...(w.labelKey !== undefined ? { labelKey: w.labelKey } : {}),
+      ...(w.slot !== undefined ? { slot: w.slot } : {}),
     })),
   );
 
@@ -195,7 +196,13 @@ export interface AvailableHomeWidget {
   /** 선언이 참이고 **번들**일 때만 참. */
   readonly default: boolean;
   readonly labelKey?: string;
+  /** 입력창 위 위젯만 있다 — 없으면 오른쪽 패널. */
+  readonly slot?: "composer";
 }
+
+/** 입력창 위에 사는 위젯 종류 — 자리를 묻는 곳은 전부 이 함수를 쓴다(선언이 없는 종류는 패널이다). */
+export const composerWidgetTypes = (): ReadonlySet<string> =>
+  new Set(listAvailableHomeWidgets().filter((w) => w.slot === "composer").map((w) => w.type));
 
 export interface PluginListItem {
   readonly name: string;
@@ -232,6 +239,7 @@ export interface PluginListItem {
     readonly type: string;
     readonly size: "small" | "wide";
     readonly labelKey?: string;
+    readonly slot?: "composer";
     readonly onHome: boolean;
   }[];
 }
@@ -320,6 +328,7 @@ export const listAllPlugins = async (): Promise<PluginListItem[]> => {
           type: `${m.manifest.name}/${w.id}`,
           size: w.size,
           ...(w.labelKey !== undefined ? { labelKey: w.labelKey } : {}),
+          ...(w.slot !== undefined ? { slot: w.slot } : {}),
           onHome: onHome.has(`${m.manifest.name}/${w.id}`),
         })),
       });

@@ -43,6 +43,18 @@ function usageUntilLabel(resetAt, now) {
 }
 
 /**
+ * 잰 뒤에 그 창이 초기화됐나 — 그러면 그 숫자는 **이미 없는 창**의 것이라 보이지 않는다(claude 캐시가 쓰는 규칙과 같다).
+ * 오래 열어 두는 위젯에서 «12% 남음 · 곧 리셋» 이 몇 시간씩 남는다. 리셋 시각이 지난 뒤에 잰 값(제공자가 시각을 늦게 넘김)은 그대로 둔다.
+ */
+function usageWindowOver(usage, w, now) {
+  return typeof w.resetAt === "number" && typeof usage.measuredAt === "number" && usage.measuredAt < w.resetAt && w.resetAt <= now;
+}
+/** 지금 한도에 걸려 있다고 말해도 되나 — 잰 뒤 초기화된 창이 있으면 모른다. */
+function usageLimitHit(usage, now) {
+  return !!usage && usage.limitReached === true && !(usage.windows || []).some((w) => usageWindowOver(usage, w, typeof now === "number" ? now : Date.now()));
+}
+
+/**
  * 창 하나 = 한 줄. 그리는 쪽과 **한 문장으로 요약하는 쪽**(title·aria)이 같은 데서 나온다 —
  * 두 벌로 지으면 화면과 툴팁이 갈린다.
  */
@@ -51,12 +63,14 @@ function usageRows(usage, now) {
   const at = typeof now === "number" ? now : Date.now();
   const rows = [];
   for (const w of usage.windows) {
-    const pct = typeof w.remainingPercent === "number" ? Math.round(w.remainingPercent) : null;
+    const over = usageWindowOver(usage, w, at);
+    const pct = !over && typeof w.remainingPercent === "number" ? Math.round(w.remainingPercent) : null;
     const left = pct === null ? "" : i18n("plugins.auth.usage.remaining", { n: pct });
+    const split = pct === null ? "" : i18n("plugins.auth.usage.split", { used: 100 - pct, left: pct });
     const until = usageUntilLabel(w.resetAt, at);
-    const reset = until === "" ? "" : i18n("plugins.auth.usage.reset", { when: until });
+    const reset = over ? i18n("plugins.auth.usage.resetPassed") : until === "" ? "" : i18n("plugins.auth.usage.reset", { when: until });
     if (left === "" && reset === "") continue;
-    rows.push({ name: usageWindowLabel(w.windowSeconds), percent: pct, left, reset });
+    rows.push({ name: usageWindowLabel(w.windowSeconds), percent: pct, left, split, reset });
   }
   return rows;
 }
@@ -102,7 +116,7 @@ function formatUsageLine(usage, now) {
     (r) => r.name + (r.left === "" ? "" : " " + r.left) + (r.reset === "" ? "" : " (" + r.reset + ")"),
   );
   const age = usageAgeLine(usage, now);
-  return parts.join(" · ") + (usage.limitReached === true ? i18n("plugins.auth.usage.limitReached") : "") + (age === "" ? "" : " — " + age);
+  return parts.join(" · ") + (usageLimitHit(usage, now) ? i18n("plugins.auth.usage.limitReached") : "") + (age === "" ? "" : " — " + age);
 }
 
       /**
@@ -249,9 +263,13 @@ function formatUsageLine(usage, now) {
         authSeen.set(p.provider, key);
         return true;
       };
+      /** 한도를 물을 수 있나 — 인증됐거나, 물어봐야 로그인을 아는 구독이면 연결돼 있을 때. */
+      const canAskUsage = (info) => !!info && info.hasUsage === true && (info.authenticated === true || (info.authenticated === null && info.setup?.connected === true));
       /** 목록 요청 번호 — 로그인 감시(`watchAuthChange`)와 다른 갱신이 겹칠 때 늦게 온 **옛** 응답이 새 상태를 덮지 않게. */
       let authReqSeq = 0;
       let authReqApplied = 0;
+      /** 마지막 목록 읽기가 실패했나 — «그런 구독이 없다» 와 가른다. */
+      let authReadFailed = false;
       /**
        * **응답을 적용하는 지금** 로그인 칸이 화면에 있는 provider 의 변화만 «인증 직후» 로 친다(`noteAuthSeen`) — 요청을 보낸 쪽(감시·붙여넣기)이
        *  아니라 바뀐 provider 자신의 칸으로 판정한다: 칸이 둘 열려 있으면 어느 감시가 먼저 읽든 같고, 응답을 기다리는 사이 칸이 사라졌으면
@@ -269,6 +287,7 @@ function formatUsageLine(usage, now) {
           if (!d || !Array.isArray(d.providers)) throw new Error("no providers");
           if (seq < authReqApplied) return changed;
           authReqApplied = seq;
+          authReadFailed = false;
           authState.providers = d.providers;
           // ★화면 밖에서 끝난 인증(웹 OAuth 자동 콜백·발급기 창·터미널 발급)은 이 화면이 모른다 — 다시 읽었을 때 «인증됐나» 나
           //  자격 표지가 바뀌었으면 그 provider 의 한도를 잊는다(로그아웃 뒤 옛 숫자가 «미인증» 옆에 남던 것도 같은 자리다).
@@ -276,9 +295,20 @@ function formatUsageLine(usage, now) {
             if (!p || typeof p.provider !== "string") continue;
             if (noteAuthSeen(p, watchingLogin(p.provider))) changed.push(p.provider);
           }
+          // 이제 물을 수 없는 구독(연결을 끊음·목록에서 사라짐)의 값도 버린다 — 표지가 그대로여도 그 계정의 숫자가 아니다.
+          for (const id of [...usageState.keys()]) {
+            if (canAskUsage(authState.providers.find((x) => x && x.provider === id))) continue;
+            forgetUsage(id);
+            if (!changed.includes(id)) changed.push(id);
+          }
+          repaintUsageWidgets(); // 상세가 닫혀 있어도 위젯은 떠 있다
         } catch {
           // 못 읽었다 — 마지막으로 읽은 목록을 그대로 둔다(처음부터 못 읽었으면 빈 목록 = «모른다»). 읽기 실패는 인증 상태의 변화가
           //  아니다: 지우면 감시 한 번의 실패로 다른 provider 까지 «모름» 이 되고 막 받은 인증의 게이지도 못 그린다.
+          if (seq > authReqApplied) {
+            authReadFailed = true;
+            repaintUsageWidgets();
+          }
           return null;
         }
         return changed;
@@ -337,7 +367,7 @@ function formatUsageLine(usage, now) {
           const r = await fetch("/api/plugins", { cache: "no-store" });
           if (!r.ok) return;
           const d = await r.json();
-          if (Array.isArray(d.items)) setPluginNavCount(d.items.length);
+          if (Array.isArray(d.items)) { setPluginNavCount(d.items.length); setPluginBadges(d.items); }
         } catch {
           /* 다음 주기에 다시 */
         }
@@ -455,6 +485,10 @@ function formatUsageLine(usage, now) {
           showToast(i18n("plugins.failed") + ": " + e.message, "bad");
         } finally {
           pluginsState.busy = "";
+          // 끄거나 지운 플러그인의 입력창 위 위젯은 바로 뗀다 · 켜거나 설치했으면 바로 읽는다.
+          if (ok && action !== "set-setting") {
+            window.composerWidgetsChanged?.(action === "disable" || action === "remove" ? (x) => x.type.startsWith(name + "/") : undefined);
+          }
           await fetchPlugins();
           renderPluginsView();
         }
@@ -701,9 +735,10 @@ function formatUsageLine(usage, now) {
        * 인증 카드의 **한도 블록**(🔄 버튼 + `.plugin-auth-usage`) — 화면 전체가 아니라 이 블록만 다시 그릴 수 있게 꺼냈다
        * (2026-10-09 적대 검토). 종전엔 한도 조회가 끝날 때·🔄 를 누를 때 `renderPluginsView()` 로 **화면 전체**를 다시 그려
        * 설치 입력칸·열어 둔 로그인 붙여넣기 칸이 지워졌다 — 같은 날 🔄 다시 켜기 타이머에서 고친 것과 같은 부류다.
-       * @returns {{refresh: HTMLElement|null, usage: HTMLElement|null}}
+       * @param {boolean} [split] 쓴 비율도 함께 적는다(위젯). 상세는 남은 비율만 — 종전 그대로.
+       * @returns {{refresh: HTMLElement|null, usage: HTMLElement|null, canAsk: boolean}}
        */
-      const buildAuthUsage = (id, info) => {
+      const buildAuthUsage = (id, info, split) => {
         let refresh = null;
         let usageEl = null;
         // ── ★한도가 **얼마나 남았나** (2026-09-07 정태님) ────────────────────
@@ -724,7 +759,7 @@ function formatUsageLine(usage, now) {
         //  계정의 키체인을 CLI 가 읽어 **토큰이 없는데 «63% 남음»** 을 띄웠다. 둘 다
         //  «모름» 이 정답인 자리에 그럴듯한 숫자·약속을 놓은 것이다.
         //  물어봐야 로그인을 아는 provider 는 연결돼 있으면 묻는다(그 답으로 «인증됨» 도 정해진다).
-        const canAsk = info && info.hasUsage === true && (info.authenticated === true || (info.authenticated === null && info.setup?.connected === true));
+        const canAsk = canAskUsage(info);
         if (canAsk && !usageState.has(id)) void loadUsage(id, false);
         const cur = usageState.get(id);
         const loading = cur === "loading";
@@ -762,11 +797,13 @@ function formatUsageLine(usage, now) {
                   refreshUnlockTimers.delete(id);
                   // ★그 버튼만 다시 켠다 — 화면 전체를 다시 그리면 열린 로그인 칸·입력 중이던 값이 지워진다(2026-10-09 적대 검토).
                   //  그 사이 화면이 다시 그려졌을 수 있어 잡아 둔 요소가 아니라 지금 화면의 버튼을 찾는다.
-                  const btn = document.querySelector(`.usage-refresh[data-provider="${CSS.escape(id)}"]`);
-                  if (!btn || usageState.get(id) === "loading") return;
-                  btn.disabled = false;
-                  btn.title = i18n("plugins.auth.usage.refresh");
-                  btn.setAttribute("aria-label", btn.title);
+                  // 상세와 위젯이 함께 떠 있으면 버튼이 둘이다 — 모두 푼다.
+                  if (usageState.get(id) === "loading") return;
+                  for (const btn of document.querySelectorAll(`.usage-refresh[data-provider="${CSS.escape(id)}"]`)) {
+                    btn.disabled = false;
+                    btn.title = i18n("plugins.auth.usage.refresh");
+                    btn.setAttribute("aria-label", btn.title);
+                  }
                 }, Math.min(waitMs + 100, 24 * 3600_000)),
               );
             }
@@ -810,7 +847,7 @@ function formatUsageLine(usage, now) {
             row.appendChild(bar);
             const val = document.createElement("span");
             val.className = "usage-win-val";
-            val.textContent = r.left;
+            val.textContent = split ? r.split : r.left;
             row.appendChild(val);
             if (r.reset !== "") {
               const rs = document.createElement("span");
@@ -833,7 +870,7 @@ function formatUsageLine(usage, now) {
             pw.textContent = pendingLine;
             u.appendChild(pw);
           }
-          if (usage && usage.limitReached === true) {
+          if (usageLimitHit(usage)) {
             const hit = document.createElement("div");
             hit.className = "usage-win-hit";
             hit.textContent = i18n("plugins.auth.usage.limitReached").replace(/^\s*—\s*/, "");
@@ -841,7 +878,83 @@ function formatUsageLine(usage, now) {
           }
           usageEl = u;
         }
-        return { refresh, usage: usageEl };
+        return { refresh, usage: usageEl, canAsk };
+      };
+
+      /**
+       * **한도 위젯** — 위젯 호스트의 `ctx.providerUsage` 가 부른다 (2027-01-02, docs/decisions/2027-01-02-v097-quota-widgets.md).
+       * ★상세 카드와 **같은 상태·같은 조회·같은 그림**(`usageState`·`loadUsage`·`buildAuthUsage`)이다. 둘을 함께 열어도 조회는 하나고
+       *  어느 쪽 🔄 를 눌러도 둘 다 바뀐다. 한도를 주기로 묻지 않는다.
+       * ★계정이 바뀌었나는 패널을 열 때·이 창으로 돌아올 때 목록(네트워크 없는 판정)으로 확인한다 — 바뀌었으면 `noteAuthSeen` 이 잊는다.
+       */
+      const usageWidgets = new Map(); // 위젯 상자 → provider
+      const paintUsageWidget = (body, id) => {
+        const info = authState.providers.find((x) => x && x.provider === id) || null;
+        const next = buildAuthUsage(id, info, true);
+        const parts = [];
+        if (next.usage) parts.push(next.usage);
+        else {
+          const line = document.createElement("div");
+          line.className = "plugin-auth-usage";
+          // «못 읽었다» 와 «그런 구독이 없다» 를 가른다.
+          if (info && !next.canAsk) {
+            paintAuthState(line, info); // 미인증·연결 안 됨 — 상세의 상태 칸과 같은 문장
+            line.className = "plugin-auth-usage";
+          } else if (info || authReadFailed) line.textContent = i18n("plugins.auth.usage.unknown");
+          else line.textContent = i18n(authReqApplied > 0 ? "plugins.auth.usage.absent" : "plugins.auth.usage.loading");
+          parts.push(line);
+        }
+        const head = body.querySelector(".usage-card-head");
+        const old = head.querySelector(".usage-refresh");
+        const focused = old !== null && document.activeElement === old;
+        if (old) old.remove();
+        for (const u of body.querySelectorAll(".plugin-auth-usage")) u.remove();
+        for (const n of parts) body.appendChild(n);
+        if (next.refresh) {
+          head.appendChild(next.refresh);
+          if (focused) next.refresh.focus();
+        }
+      };
+      /** `id` 를 안 주면 모두. */
+      const repaintUsageWidgets = (id) => {
+        for (const [body, p] of usageWidgets) if (id === undefined || p === id) paintUsageWidget(body, p);
+      };
+      let usageAuthCheck = null;
+      /** 자격을 다시 확인한다 — 위젯 여럿이 함께 붙어도 요청은 하나다. */
+      const checkUsageAuth = () => {
+        usageAuthCheck ??= fetchAuthProviders().then((changed) => {
+          usageAuthCheck = null;
+          for (const p of changed ?? []) repaintAuthBox(p); // 함께 열린 상세도 이전 계정 숫자를 거둔다
+        });
+      };
+      const onUsageReturn = () => { if (!document.hidden) checkUsageAuth(); };
+      const mountProviderUsage = (root, provider, title) => {
+        const body = document.createElement("div");
+        body.className = "usage-card";
+        const head = document.createElement("div");
+        head.className = "usage-card-head";
+        const name = document.createElement("span");
+        name.className = "usage-card-title";
+        name.textContent = title;
+        head.appendChild(name);
+        body.appendChild(head);
+        root.appendChild(body);
+        if (usageWidgets.size === 0) {
+          window.addEventListener("focus", onUsageReturn);
+          document.addEventListener("visibilitychange", onUsageReturn);
+        }
+        usageWidgets.set(body, provider);
+        // 묻지 않고 글자만 — «34분 뒤 리셋»·«N분 전 측정» 이 열어 둔 동안 낡지 않게.
+        const tick = setInterval(() => paintUsageWidget(body, provider), 60_000);
+        checkUsageAuth();
+        paintUsageWidget(body, provider);
+        return () => {
+          clearInterval(tick);
+          usageWidgets.delete(body);
+          if (usageWidgets.size > 0) return;
+          window.removeEventListener("focus", onUsageReturn);
+          document.removeEventListener("visibilitychange", onUsageReturn);
+        };
       };
       /** 터미널에서 실행할 한 줄 + 복사 버튼. */
       const buildCommandRow = (command) => {
@@ -1050,6 +1163,7 @@ function formatUsageLine(usage, now) {
           if (oldU) oldU.remove();
           if (next.usage) head.after(next.usage);
         }
+        repaintUsageWidgets(id);
       };
 
       const buildPluginCard = (p) => {
@@ -1250,8 +1364,9 @@ function formatUsageLine(usage, now) {
             tg.className = "settings-toggle" + (w.onHome ? " on" : "");
             tg.setAttribute("role", "switch");
             tg.setAttribute("aria-checked", w.onHome ? "true" : "false");
-            tg.setAttribute("aria-label", i18n("plugins.widget.toggle"));
-            tg.title = i18n("plugins.widget.toggle");
+            const where = i18n(w.slot === "composer" ? "plugins.widget.toggleComposer" : "plugins.widget.toggle");
+            tg.setAttribute("aria-label", where);
+            tg.title = where;
             tg.addEventListener("click", async () => {
               tg.disabled = true;
               try {
@@ -1266,6 +1381,8 @@ function formatUsageLine(usage, now) {
                   showToast(d.reason || d.error || i18n("plugins.failed"), "bad");
                   return;
                 }
+                // 입력창 위 자리는 늘 떠 있다 — 껐으면 바로 떼고, 켰으면 바로 읽는다.
+                window.composerWidgetsChanged?.(w.onHome ? (x) => x.type === w.type : undefined);
                 // ★서버가 진실이다 — 목록을 다시 읽어 그린다(낙관적 갱신 금지: 배치는
                 //  도구로도 바뀌므로 화면이 혼자 앞서가면 두 상태가 갈린다).
                 await fetchPlugins();

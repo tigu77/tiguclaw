@@ -14,18 +14,25 @@
       const WIDGET_LAYOUT_POLL_MS = 30 * 1000;
       const WG_OPEN_LS = "dash.wgOpen.v1";
 
-      const widgetPanel = (() => {
-        const panel = document.getElementById("widget-panel");
-        const list = document.getElementById("wg-list");
-        if (!panel || !list) return { open: () => {}, close: () => {}, isOpen: () => false };
-        /** 열기·닫기마다 오른다 — 늦은 응답 판정. */
+      /**
+       * **위젯이 사는 자리 하나** — 배치 조회·값 조회·그리기·회수 (2027-01-02, docs/decisions/2027-01-02-v097-input-widgets.md).
+       *  오른쪽 패널과 입력창 위 줄이 같은 것을 쓴다. 상태(세대·타이머·배치·값)는 자리마다 따로다.
+       * @param {{ list: HTMLElement, slot: "panel"|"composer", isOn: () => boolean, decorate?: (item: HTMLElement) => void, drawEmpty: (loading: boolean) => void }} o
+       *  `slot` = 서버가 붙인 자리 표시로 자기 것만 고른다(표시가 없으면 패널).
+       */
+      const createWidgetArea = ({ list, slot, isOn, decorate, drawEmpty }) => {
+        /** 켜기·끄기마다 오른다 — 늦은 응답 판정. */
         let gen = 0;
+        /** 배치 조회 번호 — 가장 최근 조회만 받는다(먼저 떠난 응답이 방금 뺀 위젯을 되살리지 못한다). */
+        let layoutReq = 0;
         let timers = [];
         /** 서버가 준 배치. null = 아직 못 받음. */
         let layout = null;
         let dataRoutes = [];
         /** id → 마지막으로 받은 값(다시 그릴 때 깜빡이지 않게). */
         const values = new Map();
+        /** id → 가장 최근 값 조회 — 그것의 응답만 받는다(뺐다가 같은 위젯을 다시 놓으면 종류·설정으로는 옛 조회를 못 가른다). */
+        const valueReqs = new Map();
         /** 지금 그려 둔 배치 — 같으면 다시 그리지 않는다. */
         let paintedSig = null;
         const sigOf = () => JSON.stringify([layout, dataRoutes]);
@@ -34,14 +41,10 @@
          *  늦게 온 A 응답이 B 를 덮고 A 로 다시 마운트했다 — 세대는 열기·닫기만 갈라 설정 변경을 못 봤다).
          */
         const wSig = (w) => JSON.stringify([w.type, w.config || {}]);
-        const isOpen = () => document.body.classList.contains("wg-open");
-        const live = (g) => g === gen && isOpen();
+        const live = (g) => g === gen && isOn();
         const stopTimers = () => {
           for (const t of timers) clearInterval(t);
           timers = [];
-        };
-        const remember = (on) => {
-          try { localStorage.setItem(WG_OPEN_LS, on ? "1" : "0"); } catch { /* quota·프라이빗 */ }
         };
 
         /** 위젯 하나를 그린다 — 값이 없으면 «받아오는 중», 실패면 한 줄. */
@@ -79,6 +82,8 @@
 
         /** 값을 받아온다. ★외부는 데몬이 부른다 — 브라우저는 우리 오리진만 만진다. */
         const refresh = async (w, g) => {
+          const req = {};
+          valueReqs.set(w.id, req);
           const slash = w.type.indexOf("/");
           const qs = new URLSearchParams();
           for (const [k, v] of Object.entries(w.config || {})) qs.set(k, String(v));
@@ -96,7 +101,7 @@
             console.warn("[widget] " + w.type + " 값을 못 받았습니다:", e);
             next = { error: true };
           }
-          if (!live(g)) return; // 닫혔거나 다시 열렸다 — 옛 응답
+          if (!live(g) || valueReqs.get(w.id) !== req) return; // 닫혔거나 다시 열렸다, 또는 더 새 조회가 떠났다 — 옛 응답
           // 요청을 보낸 뒤 그 위젯의 종류·설정이 바뀌었으면(또는 빠졌으면) 옛 설정의 응답이다 — 버린다.
           const cur = (layout || []).find((x) => x.id === w.id);
           if (cur === undefined || wSig(cur) !== wSig(w)) return;
@@ -110,23 +115,16 @@
           clearList(); // ★DOM 에서 떼야 호스트가 옛 위젯을 회수한다
           paintedSig = sigOf();
           if (!Array.isArray(layout) || layout.length === 0) {
-            const empty = document.createElement("div");
-            empty.className = "wg-empty";
-            empty.textContent = i18n(layout === null ? "wg.loading" : "wg.empty");
-            list.appendChild(empty);
+            drawEmpty(layout === null);
             return;
           }
+          list.hidden = false;
           for (const w of layout) {
             const item = document.createElement("div");
             item.className = "wg-item";
             item.dataset.id = w.id;
-            const handle = document.createElement("button");
-            handle.type = "button";
-            handle.className = "wg-handle";
-            handle.textContent = "⋯⋯";
-            handle.title = i18n("wg.handle");
-            handle.setAttribute("aria-label", i18n("wg.handle"));
-            item.appendChild(handle);
+            item.dataset.size = w.size;
+            if (decorate) decorate(item);
             list.appendChild(item);
           }
           // ★그리는 건 문서에 붙은 뒤 — 붙기 전에 마운트하면 호스트 대기줄에 갇힐 수 있다.
@@ -138,6 +136,7 @@
 
         /** 배치를 받아온다. 바뀌었을 때만 다시 그린다. */
         const loadLayout = async (g) => {
+          const req = ++layoutReq;
           let next;
           let routes;
           try {
@@ -145,16 +144,16 @@
             // ★실패 응답(HTTP 500 의 `{error}`)을 «빈 목록» 으로 읽지 않는다 — 위젯이 전부 사라져 보였다(아스트라 10-21). 지금 그림을 둔다.
             if (!r.ok) return;
             const j = await r.json();
-            next = Array.isArray(j.widgets) ? j.widgets : [];
+            next = (Array.isArray(j.widgets) ? j.widgets : []).filter((w) => (w.slot === "composer" ? "composer" : "panel") === slot);
             routes = Array.isArray(j.dataRoutes) ? j.dataRoutes : [];
           } catch {
             return; // 못 받으면 지금 그림을 그대로 둔다
           }
-          if (!live(g)) return;
+          if (!live(g) || req !== layoutReq) return;
           layout = next;
           dataRoutes = routes;
           const ids = new Set(next.map((w) => w.id));
-          for (const id of [...values.keys()]) if (!ids.has(id)) values.delete(id);
+          for (const m of [values, valueReqs]) for (const id of [...m.keys()]) if (!ids.has(id)) m.delete(id);
           if (paintedSig !== sigOf()) {
             render();
             startPolls(g);
@@ -173,16 +172,140 @@
           timers.push(setInterval(() => void loadLayout(gen), WIDGET_LAYOUT_POLL_MS));
         };
 
+        /** 배치를 지금 다시 읽는다. */
+        const reload = async () => { if (isOn()) await loadLayout(gen); };
+
+        document.addEventListener("visibilitychange", () => {
+          if (!isOn()) return;
+          if (document.hidden) stopTimers();
+          else { startPolls(gen); void loadLayout(gen); }
+        });
+
+        return {
+          list,
+          /** 자리를 켠다 — `isOn()` 이 참이 된 뒤에 부른다. */
+          start: () => {
+            gen += 1;
+            const g = gen;
+            render();
+            startPolls(g);
+            void loadLayout(g);
+          },
+          stop: () => {
+            gen += 1;
+            stopTimers();
+            clearList(); // 위젯 회수(타이머·구독)
+            paintedSig = null;
+          },
+          reload,
+          /** 서버가 제거를 확인한 것 — 바로 떼고 나서 다시 읽는다(다시 읽기가 실패해도 표시·구독이 남지 않는다). */
+          drop: async (gone) => {
+            if (Array.isArray(layout) && layout.some(gone)) {
+              layout = layout.filter((w) => !gone(w));
+              if (isOn()) { render(); startPolls(gen); }
+            }
+            await reload();
+          },
+          /** 지금 세대 표 — 기다린 뒤 부르면 그사이 꺼졌거나 다시 켜졌는지 답한다. */
+          ticket: () => { const g = gen; return () => live(g); },
+          /** 화면이 이미 이 순서다 — 다시 그리지 않는다. */
+          keepOrder: (order) => {
+            const byId = new Map((layout || []).map((w) => [w.id, w]));
+            layout = order.map((id) => byId.get(id)).filter(Boolean);
+            paintedSig = sigOf();
+          },
+          /** 화면이 서버와 다를 수 있다 — 최신을 읽고, 못 읽으면 아는 배치로 다시 그린다. */
+          resync: async () => {
+            const g = gen;
+            paintedSig = null;
+            await loadLayout(g);
+            if (live(g) && paintedSig === null) render();
+          },
+        };
+      };
+
+      // ── 우클릭 메뉴 (2026-10-21, docs/decisions/2026-10-21-running-work-widget-design.md §⑤) ─────────────────────
+      // ★위젯마다 — 그 위젯 칸의 항목(`ctx.menu`, 인스턴스 것) + 공통 «이 위젯 끄기». 등록은 **여기서 한 번**(전역 등록소엔 해제가 없다 —
+      //  마운트마다 넣으면 쌓인다, 아스트라 10-21). 그 칸의 provider 는 메뉴를 여는 때에 `widgetHost.menuFor(칸)` 으로 부른다.
+      // ★끄기는 **그 항목 하나**(id) — 종류 단위로 끄면 같은 종류 둘이 함께 사라진다(아스트라 10-21). 다시 켜는 길은 플러그인 화면이다.
+      const turnOffWidget = async (id, area) => {
+        let ok = false;
+        try {
+          const r = await fetch("/api/home-widgets", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id }),
+          });
+          ok = r.ok;
+        } catch { /* 아래에서 알린다 */ }
+        try { showToast(i18n(ok ? "wg.offDone" : "wg.offFailed"), ok ? "good" : "bad"); } catch { /* noop */ }
+        if (ok) await area.drop((w) => w.id === id);
+      };
+      registerBuiltinHandler("widget.item", (ctx, args) => {
+        const it = Array.isArray(ctx._items) ? ctx._items[args.i] : undefined;
+        if (it) { try { it.run(); } catch (e) { console.warn("[widget] menu 항목 예외:", e); } }
+      });
+      registerBuiltinHandler("widget.off", (ctx) => turnOffWidget(ctx.targetId, ctx._area));
+      registerMenuItems("widget", (ctx) => {
+        const own = ctx._box ? widgetHost.menuFor(ctx._box) : [];
+        ctx._items = own; // 실행 때 같은 목록을 본다(메뉴를 연 뒤 위젯 상태가 바뀌어도 누른 그 항목)
+        const items = own.map((it, i) => ({ id: "w" + i, label: it.label, action: { kind: "builtin", handler: "widget.item", args: { i } } }));
+        items.push({ id: "off", label: i18n("wg.menu.off"), icon: "🚫", group: "widget", action: { kind: "builtin", handler: "widget.off" } });
+        return items;
+      });
+      const attachWidgetMenu = (area) => {
+        /** 메뉴를 열 위젯 — 손잡이(끌기)는 뺀다. 위젯 밖(빈 칸)이면 없음 = 브라우저 기본 메뉴. */
+        const menuCtxOf = (ev) => {
+          const t = ev.target && typeof ev.target.closest === "function" ? ev.target : null;
+          if (!t || t.closest(".wg-handle")) return null;
+          const item = t.closest(".wg-item");
+          if (!item || !item.dataset.id) return null;
+          return { targetId: item.dataset.id, _box: item.querySelector(".wg-body"), _area: area };
+        };
+        area.list.addEventListener("contextmenu", (ev) => {
+          const c = menuCtxOf(ev);
+          if (!c) return;
+          ev.preventDefault();
+          openMenu("widget", c, { pos: { x: ev.clientX, y: ev.clientY } });
+        });
+        attachLongPress(area.list, "widget", menuCtxOf);
+      };
+
+      const widgetPanel = (() => {
+        const panel = document.getElementById("widget-panel");
+        const list = document.getElementById("wg-list");
+        if (!panel || !list) return { open: () => {}, close: () => {}, isOpen: () => false };
+        const isOpen = () => document.body.classList.contains("wg-open");
+        const remember = (on) => {
+          try { localStorage.setItem(WG_OPEN_LS, on ? "1" : "0"); } catch { /* quota·프라이빗 */ }
+        };
+        const area = createWidgetArea({
+          list,
+          slot: "panel",
+          isOn: isOpen,
+          decorate: (item) => {
+            const handle = document.createElement("button");
+            handle.type = "button";
+            handle.className = "wg-handle";
+            handle.textContent = "⋯⋯";
+            handle.title = i18n("wg.handle");
+            handle.setAttribute("aria-label", i18n("wg.handle"));
+            item.appendChild(handle);
+          },
+          drawEmpty: (loading) => {
+            const empty = document.createElement("div");
+            empty.className = "wg-empty";
+            empty.textContent = i18n(loading ? "wg.loading" : "wg.empty");
+            list.appendChild(empty);
+          },
+        });
+
         const open = () => {
           if (isOpen()) return;
           document.body.classList.add("wg-open");
           panel.setAttribute("aria-hidden", "false");
           remember(true);
-          gen += 1;
-          const g = gen;
-          render();
-          startPolls(g);
-          void loadLayout(g);
+          area.start();
           sidePanels.used("wg");
         };
         /** @param {boolean} [keepRemembered] 자리가 모자라 닫는 것(side-panels) — 사용자가 닫은 게 아니므로 «열려 있었다» 기억은 그대로 둔다. */
@@ -191,24 +314,15 @@
           document.body.classList.remove("wg-open");
           panel.setAttribute("aria-hidden", "true");
           if (keepRemembered !== true) remember(false);
-          gen += 1;
-          stopTimers();
-          clearList(); // 위젯 회수(타이머·구독)
-          paintedSig = null;
+          area.stop();
         };
-
-        document.addEventListener("visibilitychange", () => {
-          if (!isOpen()) return;
-          if (document.hidden) stopTimers();
-          else { startPolls(gen); void loadLayout(gen); }
-        });
 
         // ── 끌어서 순서 바꾸기(손잡이로만) · 키보드 ↑↓ ─────────────────────────────────
         // ★순서는 서버의 의미 데이터다 — 비서의 «날씨를 맨 위로» 와 같은 값을 손으로 쓴다. 놓으면 id 순서를 보내고,
         //  서버가 «지금 보이는 집합의 순열» 일 때만 받는다(409 = 그새 바뀜 → 최신을 다시 읽는다). 낙관적으로 옮겨 두고
         //  실패하면 서버 목록으로 되돌린다.
         const saveOrder = async () => {
-          const g = gen;
+          const still = area.ticket();
           const order = [...list.querySelectorAll(".wg-item")].map((e) => e.dataset.id);
           let ok = false;
           let conflict = false;
@@ -221,17 +335,13 @@
             ok = r.ok;
             conflict = r.status === 409;
           } catch { /* 아래에서 되돌린다 */ }
-          if (!live(g)) return;
+          if (!still()) return;
           if (ok) {
-            const byId = new Map((layout || []).map((w) => [w.id, w]));
-            layout = order.map((id) => byId.get(id)).filter(Boolean);
-            paintedSig = sigOf(); // 화면이 이미 이 순서다 — 다시 그리지 않는다
+            area.keepOrder(order);
             return;
           }
           try { showToast(i18n(conflict ? "wg.reorderConflict" : "wg.reorderFailed"), "warn"); } catch { /* noop */ }
-          paintedSig = null;
-          await loadLayout(g);
-          if (live(g) && paintedSig === null) render();
+          await area.resync();
         };
         /** item 을 before 앞으로(null 이면 맨 끝). 실제로 움직였으면 true. */
         const moveItem = (item, before) => {
@@ -298,51 +408,7 @@
           if (moved) { handle.focus(); void saveOrder(); }
         });
 
-        // ── 우클릭 메뉴 (2026-10-21, docs/decisions/2026-10-21-running-work-widget-design.md §⑤) ─────────────────────
-        // ★위젯마다 — 그 위젯 칸의 항목(`ctx.menu`, 인스턴스 것) + 공통 «이 위젯 끄기». 등록은 **여기서 한 번**(전역 등록소엔 해제가 없다 —
-        //  마운트마다 넣으면 쌓인다, 아스트라 10-21). 그 칸의 provider 는 메뉴를 여는 때에 `widgetHost.menuFor(칸)` 으로 부른다.
-        // ★끄기는 **그 항목 하나**(id) — 종류 단위로 끄면 같은 종류 둘이 함께 사라진다(아스트라 10-21). 다시 켜는 길은 플러그인 화면이다.
-        const turnOff = async (id) => {
-          const g = gen;
-          let ok = false;
-          try {
-            const r = await fetch("/api/home-widgets", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ id }),
-            });
-            ok = r.ok;
-          } catch { /* 아래에서 알린다 */ }
-          try { showToast(i18n(ok ? "wg.offDone" : "wg.offFailed"), ok ? "good" : "bad"); } catch { /* noop */ }
-          if (ok && live(g)) await loadLayout(g);
-        };
-        registerBuiltinHandler("widget.item", (ctx, args) => {
-          const it = Array.isArray(ctx._items) ? ctx._items[args.i] : undefined;
-          if (it) { try { it.run(); } catch (e) { console.warn("[widget] menu 항목 예외:", e); } }
-        });
-        registerBuiltinHandler("widget.off", (ctx) => turnOff(ctx.targetId));
-        registerMenuItems("widget", (ctx) => {
-          const own = ctx._box ? widgetHost.menuFor(ctx._box) : [];
-          ctx._items = own; // 실행 때 같은 목록을 본다(메뉴를 연 뒤 위젯 상태가 바뀌어도 누른 그 항목)
-          const items = own.map((it, i) => ({ id: "w" + i, label: it.label, action: { kind: "builtin", handler: "widget.item", args: { i } } }));
-          items.push({ id: "off", label: i18n("wg.menu.off"), icon: "🚫", group: "widget", action: { kind: "builtin", handler: "widget.off" } });
-          return items;
-        });
-        /** 메뉴를 열 위젯 — 손잡이(끌기)는 뺀다. 위젯 밖(빈 칸)이면 없음 = 브라우저 기본 메뉴. */
-        const menuCtxOf = (ev) => {
-          const t = ev.target && typeof ev.target.closest === "function" ? ev.target : null;
-          if (!t || t.closest(".wg-handle")) return null;
-          const item = t.closest(".wg-item");
-          if (!item || !item.dataset.id) return null;
-          return { targetId: item.dataset.id, _box: item.querySelector(".wg-body") };
-        };
-        list.addEventListener("contextmenu", (ev) => {
-          const c = menuCtxOf(ev);
-          if (!c) return;
-          ev.preventDefault();
-          openMenu("widget", c, { pos: { x: ev.clientX, y: ev.clientY } });
-        });
-        attachLongPress(list, "widget", menuCtxOf);
+        attachWidgetMenu(area);
 
         sidePanels.register("wg", { el: panel, cls: "wg-open", close: () => close(true) });
         const toggle = document.getElementById("wg-toggle");
@@ -360,4 +426,41 @@
           } catch { /* 닫힌 채 시작 */ }
         });
         return { open, close: () => close(), isOpen };
+      })();
+
+      // ── 입력창 위 위젯 줄 (2027-01-02, docs/decisions/2027-01-02-v097-input-widgets.md) ─────────────────────
+      // ★플러그인 선언이 `slot:"composer"` 인 것만 온다. 놓은 것이 없으면 줄이 숨어 자리도 여백도 없다.
+      // ★페이지가 열려 있는 동안 켜져 있다 — 비서가 대화로 놓은 첫 위젯도 새로 고침 없이 뜬다. 숨은 탭에선 패널과 같이 쉰다.
+      (() => {
+        const list = document.getElementById("chat-widgets");
+        if (!list) return;
+        let on = false;
+        const area = createWidgetArea({ list, slot: "composer", isOn: () => on, drawEmpty: () => { list.hidden = true; } });
+        attachWidgetMenu(area);
+        /** 플러그인 화면이 알린다 — `gone` 은 방금 꺼진 것(바로 뗀다), 없으면 다시 읽기만. */
+        window.composerWidgetsChanged = (gone) => void (gone ? area.drop(gone) : area.reload());
+        document.addEventListener("DOMContentLoaded", () => { on = true; area.start(); });
+
+        // 높이 — 다른 줄과 세션 탭이 제 높이를 다 갖고 **남는 만큼만** 쓴다. 줄어드는 것은 이 줄 하나다(CSS 로 #chat 을 줄이면 진행 표시·탭이 같이 눌린다).
+        // 남는 높이 = 지금 이 줄 + 대화 칸의 여유 − 이미 눌린 탭·밀려난 입력창. 0 이 되면 위젯이 없을 때와 같은 배치다.
+        const $ = (id) => document.getElementById(id);
+        const chat = $("chat"), stream = $("stream"), tabs = $("session-tabs"), right = $("right");
+        if (!chat || !stream || !tabs || !right || typeof ResizeObserver !== "function") return;
+        const narrow = window.matchMedia("(max-width: 900px)"); // 이 폭에선 입력창이 화면 아래, 탭이 위에 고정된다
+        const fit = () => {
+          if (list.hidden) { list.style.maxHeight = ""; return; } // 낡은 0 이 남으면 다시 켠 위젯이 안 보인다(높이 0 이라 알림도 안 온다)
+          if (!chat.offsetHeight) return;
+          const c = chat.getBoundingClientRect(), t = tabs.getBoundingClientRect();
+          const padY = (el) => { const s = getComputedStyle(el); return parseFloat(s.paddingTop) + parseFloat(s.paddingBottom); };
+          // 탭의 제 높이는 단추에서 읽는다 — 아래 정렬이라 눌리면 위로 넘쳐 scrollHeight 에 안 잡힌다.
+          const tabsFull = padY(tabs) + Math.max(0, ...[...tabs.children].map((el) => el.getBoundingClientRect().height));
+          const spare = narrow.matches
+            ? c.top - t.bottom
+            : stream.getBoundingClientRect().height - padY(stream) - Math.max(0, tabsFull - t.height) - Math.max(0, c.bottom - right.getBoundingClientRect().bottom);
+          const next = Math.max(0, Math.min(128, Math.floor(list.getBoundingClientRect().height + spare))) + "px";
+          if (list.style.maxHeight !== next) list.style.maxHeight = next;
+        };
+        const seen = new ResizeObserver(fit);
+        for (const el of [chat, stream, tabs]) seen.observe(el);
+        window.addEventListener("resize", fit);
       })();

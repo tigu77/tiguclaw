@@ -236,6 +236,8 @@ export const check: RegressionCheck = {
         { label: "저장 200 ok:true", action: "set-setting", fetch: async () => body(200, { ok: true }), want: true },
         { label: "저장 200 ok:true+restart", action: "set-setting", fetch: async () => body(200, { ok: true, restartNeeded: true }), want: true },
         { label: "켜기 200 ok:true", action: "enable", fetch: async () => body(200, { ok: true }), want: true },
+        { label: "끄기 200 ok:true", action: "disable", fetch: async () => body(200, { ok: true }), want: true },
+        { label: "제거 200 ok:true", action: "remove", fetch: async () => body(200, { ok: true }), want: true },
         { label: "저장 400 ok:false+key", action: "set-setting", fetch: async () => body(400, { ok: false, reason: "x", reasonKey: "plugins.reason.badValueType" }), want: false },
         { label: "저장 400 ok 없음", action: "set-setting", fetch: async () => body(400, { error: "name required" }), want: false },
         { label: "끄기 502 ok 없음(프록시)", action: "disable", fetch: async () => body(502, { error: "bridge unreachable" }), want: false },
@@ -249,14 +251,17 @@ export const check: RegressionCheck = {
       for (const c of cases) {
         if (init === undefined) break;
         const kinds: string[] = [];
+        const told: unknown[] = []; // 입력창 위 자리에 알린 것 — 끄기·제거는 뗄 대상, 켜기·설치는 다시 읽기, 설정 저장·실패는 없음
         const fn = vm.runInNewContext(`(${init})`, {
           pluginsState: { busy: "" }, renderPluginsView: () => {}, fetchPlugins: async () => true, needsText: () => "",
           i18n: (k: string) => k, showToast: (_m: string, kind: string) => kinds.push(kind), fetch: c.fetch, JSON,
+          window: { composerWidgetsChanged: (gone?: (w: { type: string }) => boolean) => told.push(gone ? [gone({ type: "computer-use/a" }), gone({ type: "computer-use-2/a" })] : "reload") },
         }) as (a: string, n: string, e?: unknown) => Promise<boolean>;
         const got = await fn(c.action, "computer-use", c.action === "set-setting" ? { key: "indicatorColor", value: "#123456" } : undefined);
-        const ok = got === c.want && kinds.length === 1 && kinds[0] === (c.want ? "good" : "bad");
+        const tell = !c.want || c.action === "set-setting" ? [] : c.action === "enable" || c.action === "install" ? ["reload"] : [[true, false]];
+        const ok = got === c.want && kinds.length === 1 && kinds[0] === (c.want ? "good" : "bad") && JSON.stringify(told) === JSON.stringify(tell);
         if (!ok) allMatch = false;
-        seen.push(`${c.label}: 반환=${String(got)} 토스트=${kinds.join("+") || "없음"}${ok ? "" : " ★"}`);
+        seen.push(`${c.label}: 반환=${String(got)} 토스트=${kinds.join("+") || "없음"} 자리알림=${JSON.stringify(told)}${ok ? "" : " ★"}`);
       }
       out.push(
         assert(
@@ -281,7 +286,7 @@ export const check: RegressionCheck = {
         const tg = { disabled: false };
         const click = vm.runInNewContext(`(${widgetClick})`, {
           tg, w: { type: "running-work/live", onHome: false }, renderPluginsView: () => {}, fetchPlugins: async () => true,
-          i18n: (k: string) => k, showToast: (_m: string, kind: string) => kinds.push(kind), fetch: c.fetch, JSON,
+          i18n: (k: string) => k, showToast: (_m: string, kind: string) => kinds.push(kind), fetch: c.fetch, JSON, window: {},
         }) as () => Promise<void>;
         await click();
         const ok = kinds.length === 1 && kinds[0] === (c.want ? "good" : "bad") && tg.disabled === false;

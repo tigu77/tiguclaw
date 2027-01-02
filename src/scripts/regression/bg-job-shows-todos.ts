@@ -88,6 +88,9 @@ export const check: RegressionCheck = {
     dash.run(`handleWorkerEvent(${JSON.stringify({ jobId: "j-hyd", threadKey: "dashboard:default", kind: "worker", label: "작업", status: "running", activity: { lastActivityAt: 1, inFlight: [], todos: TODOS } })}, "10:00")`);
     const hydrated = dash.run(`jobCards.get("j-hyd")`) as TodoCard;
     const hydTxt = hydrated.todoEl.textContent;
+    const sub = card("j-sub", { kind: "agent" }); // 서브에이전트 — 좌표가 `agent:` 다
+    dash.run(`renderEvent(${JSON.stringify({ type: "todo.update", ts: Date.now(), payload: { threadKey: "agent:j-sub", todos: TODOS } })})`);
+    const subTxt = sub.todoEl.textContent;
     const none = card("j-none", {});
     dash.run(`window.setJobTodos(${JSON.stringify({ threadKey: "dashboard:default", todos: TODOS })})`); // 잡 좌표 아님 — 무시
     // ⑤ 병행 — 진행 중이 둘 이상이면 접힌 머리 줄에 «▶ N개 진행» + 모든 제목(activeForm, 없으면 content). 개수가 제목 앞이라
@@ -192,6 +195,7 @@ export const check: RegressionCheck = {
         hydTxt.includes("1/3") && hydTxt.includes("원문을 대조하는 중") && hydrated.todoEl.style.display !== "none",
         hydTxt,
       ),
+      assert("★③' 서브에이전트 카드도 제 할 일로 같은 머리 줄을 그린다", subTxt === liveTxt && sub.todoEl.style.display !== "none", subTxt),
       assert(
         "④ 할 일이 없는 카드는 줄을 안 그린다 · 잡 좌표가 아닌 할 일은 카드에 안 붙는다",
         none.todoEl.style.display === "none",

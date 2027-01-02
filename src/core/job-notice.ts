@@ -2,6 +2,7 @@
  * 작업자 개입 요청의 판단 — 신·구 도구가 같은 text 기반 전달·소비 코어를 쓴다.
  *
  * 진실 소스: `docs/decisions/2026-10-23-notify-owner-design.md`(§4 모양 · §5 배달 · §18 현행 대조).
+ *  답한 뒤 되살아난 같은 글은 중복이 아니다: `docs/decisions/2027-01-01-revived-notice-after-answer.md`(§4-3 의 «답 있음» 중복을 대체).
  *  2026-11-10 결정으로 업무상 글자 수 제한은 제거한다. 작업당 최대 3회·notice_id·비차단 배달은 유지한다.
  *
  * 이 모듈은 **순수**하다 — 잡 맵·스티어·메인 핸들러를 모른다(그건 `worker-jobs.ts` 의 배달 배선).
@@ -32,6 +33,8 @@ export interface JobNotice {
   state: "queued" | "taken" | "recorded";
   route?: NoticeRoute;
   answeredAt?: number;
+  /** 이미 답을 받은 같은 글의 알림 id — 답 뒤에 되살아난 것이라 새 알림으로 보낸다(2027-01-01). */
+  repeatOf?: string;
   /** 진행 알림에 한 번 실렸다(설계 §7.2 — 알림당 최대 한 번). */
   progressShown?: boolean;
 }
@@ -49,6 +52,8 @@ export interface InboxItem {
   /** 위로 올린 사유 한 줄(소환자 매니저가 끝났거나 못 받음) — 세션 본문에 붙는다. */
   note?: string;
   redelivery?: boolean;
+  /** 앞서 답한 같은 글의 알림 id(`JobNotice.repeatOf`). */
+  repeatOf?: string;
 }
 
 /** 정규화 — 앞뒤 공백 제거 · 연속 공백(줄바꿈 포함) 하나로. «한 줄» 이므로 줄바꿈도 공백이 된다. */
@@ -58,19 +63,21 @@ export type NoticeCheck =
   | { kind: "rejected"; reason: "empty" }
   | { kind: "duplicate"; prior: JobNotice }
   | { kind: "cap" }
-  | { kind: "ok"; id: string; text: string };
+  | { kind: "ok"; id: string; text: string; repeatOf?: string };
 
 /**
  * 형식 → 중복 → 상한 순서로 본다(설계 §4-2·3·4). 중복은 상한을 소모하지 않으므로 상한보다 **먼저** 본다 —
  * 10분 폴링마다 같은 문장을 다시 보내는 작업자가 상한에 막혀 «상한을 다 썼다» 는 틀린 안내를 받지 않게.
+ * ★중복은 **아직 답이 없는** 같은 글뿐이다(2027-01-01). 답을 받은 뒤 같은 글이 또 오면 그 답으로 안 풀렸거나 되살아난 것이라 소환자가
+ *  알아야 한다 — 종전엔 이것도 버려 반복 실패가 소환자에게 안 보였다. 새 알림이므로 상한은 그대로 소모한다(폭주 방지).
  */
 export const checkNotice = (prior: readonly JobNotice[], message: unknown): NoticeCheck => {
   const text = normalizeNoticeText(typeof message === "string" ? message : "");
   if (text === "") return { kind: "rejected", reason: "empty" };
-  const dup = prior.find((n) => n.text === text);
-  if (dup !== undefined) return { kind: "duplicate", prior: dup };
+  const same = prior.filter((n) => n.text === text).at(-1);
+  if (same !== undefined && same.answeredAt === undefined) return { kind: "duplicate", prior: same };
   if (prior.length >= NOTICE_CAP_PER_JOB) return { kind: "cap" };
-  return { kind: "ok", id: `n${prior.length + 1}`, text };
+  return { kind: "ok", id: `n${prior.length + 1}`, text, ...(same !== undefined ? { repeatOf: same.id } : {}) };
 };
 
 // ─── 받을 스레드 앞 수신함 (설계 §5.2) ─────────────────────────────────────────
@@ -141,9 +148,13 @@ const kindWord = (kind: "worker" | "agent"): string => (kind === "agent" ? "서�
 /** 답 안내 — 세 자리(세션 턴·매니저 스티어·합류 반환)가 같은 문장을 쓴다. */
 const ANSWER_HOW = "steer_worker(job_id, message, notice_id)";
 
+/** 답한 뒤 다시 온 같은 글이면 그 사실 한 줄 — 세 자리가 같이 쓴다. 원인은 단정하지 않는다. */
+const repeatNote = (it: InboxItem): string =>
+  it.repeatOf === undefined ? "" : ` (앞서 답한 ${it.repeatOf} 과 같은 내용이 다시 왔습니다 — 답을 아직 못 읽었거나, 풀리지 않았거나, 되살아났을 수 있습니다)`;
+
 /** 세션 비서의 합성 턴 본문(설계 §5.4). */
 export const sessionNoticeText = (it: InboxItem): string =>
-  `[작업자 알림] ${kindWord(it.kind)} '${it.label}'(job_id ${it.jobId}, notice_id ${it.noticeId})이 실행 중에 알립니다: «${it.text}»` +
+  `[작업자 알림] ${kindWord(it.kind)} '${it.label}'(job_id ${it.jobId}, notice_id ${it.noticeId})이 실행 중에 알립니다: «${it.text}»${repeatNote(it)}` +
   (it.note !== undefined ? ` ${it.note}` : "") +
   `\n작업자는 개입이 필요한 부분을 보류하고 독립 작업만 계속합니다. 맥락으로 풀 수 있으면 ${ANSWER_HOW} 로 답하세요. ` +
   `이미 승인된 범위면 사용자에게 다시 묻지 말고 답하세요. 사용자만 정할 수 있으면(새 승인·결정, 사용자 앱, 범위 밖) prompt_options 로 물은 뒤 그 답을 ${ANSWER_HOW} 로 전하세요.\n` +
@@ -153,13 +164,13 @@ export const sessionNoticeText = (it: InboxItem): string =>
 
 // 스티어·합류 수신면이 같은 상위 전달 경계를 쓴다. 세션 합류에도 쓰이므로 작업자 여부를 문구에서 구분한다.
 const OWNER_ESCALATION =
-  "당신도 작업자라면 하위→당신 전달은 메인·사용자 전달 완료가 아닙니다. 같은 수신자에게 같은 내용을 반복하지 않되, 아직 알아야 할 상위에는 전달하세요. " +
+  "당신도 작업자라면 하위→당신 전달은 메인·사용자 전달 완료가 아닙니다. 답을 받기 전에는 같은 수신자에게 같은 내용을 반복하지 않되, 아직 알아야 할 상위에는 전달하세요. " +
   "당신도 작업자이고 못 정하는 상위 결정·조치 또는 중대 사고·위험한 오정보라면 request_owner_intervention(situation, intervention)으로 당신의 소환자에게 올리세요. " +
   "유효한 승인 안에서 해결 가능한 일·진행·완료·단순 준수 신고에는 쓰지 마세요.";
 
 /** 도는 매니저가 받는 본문(설계 §5.6) — 스티어로 들어가 다음 판단 시점에 읽힌다. */
 export const managerNoticeText = (it: InboxItem): string =>
-  `[작업자 알림 — ${kindWord(it.kind)} '${it.label}' (job_id ${it.jobId}, notice_id ${it.noticeId})] ${it.text}\n` +
+  `[작업자 알림 — ${kindWord(it.kind)} '${it.label}' (job_id ${it.jobId}, notice_id ${it.noticeId})] ${it.text}${repeatNote(it)}\n` +
   `작업자는 개입이 필요한 부분을 보류하고 독립 작업만 계속합니다. 이미 승인된 범위에서 풀어 줄 수 있으면 ${ANSWER_HOW} 로 답하세요. ` +
   `${OWNER_ESCALATION} ${KEEP_WORKING}`;
 
@@ -169,7 +180,7 @@ export const joinNoticeBlock = (items: readonly InboxItem[]): string =>
   items
     .map(
       (it) =>
-        `- '${it.label}'(job_id ${it.jobId}, notice_id ${it.noticeId}): «${it.text}» — 개입이 필요한 부분은 보류하고 독립 작업만 계속. ` +
+        `- '${it.label}'(job_id ${it.jobId}, notice_id ${it.noticeId}): «${it.text}»${repeatNote(it)} — 개입이 필요한 부분은 보류하고 독립 작업만 계속. ` +
         `답: ${ANSWER_HOW}. 작업 결과가 필요할 때만 wait_for_worker(개입 답을 반복 조회하지 마세요)`,
     )
     .join("\n") +

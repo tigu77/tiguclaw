@@ -25,6 +25,11 @@
 
       const vtItems = [];        // { node, h, measured, isDivider, top } — 오래된→최신.
       const vtIndex = new Map(); // node -> item.
+      // 테마 두 파일은 창이 다시 활성화될 때(index.html)와 테마를 고를 때 새로 읽힌다 — 다 읽힌 그때 배지를 다시 칠한다(따로 묻지 않는다).
+      for (const id of ["theme-preset", "user-theme"]) {
+        const link = document.getElementById(id);
+        if (link) link.addEventListener("load", repaintAdapterBadges);
+      }
       let stickBottom = true;    // 하단(최신) 고정 팔로우. 사용자가 위로 스크롤하면 해제.
       let vtJumpTop = false;     // Home 원샷 — 로드된 맨위로 프로그램적 점프(리스너/loadOlder 미발화).
       let vtProgrammatic = false; // 프로그램적 scrollTop 조정 가드(scroll 리스너 무시).
@@ -1591,7 +1596,7 @@
         const caret = makeCardCaret();
         const badge = document.createElement("span");
         badge.className = "act-badge act-" + adapter;
-        badge.textContent = p.adapter || "?";
+        paintAdapterBadge(badge, p.adapter || "?");
         const th = document.createElement("span");
         // ★세션은 **이름으로** 보여준다 (2026-08-06 사용자 지적) — 종전엔 원시 좌표
         //  (`dashboard:2d749d5b-7…`)가 그대로 떠서 어느 대화인지 사람이 읽을 수 없었다.

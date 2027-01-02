@@ -27,6 +27,7 @@
 import { readFile } from "node:fs/promises";
 import { createTodoMcpServer, SDK_TODO_TOOL_NAMES } from "../../core/llm-runtime/capabilities/todo-mcp.js";
 import { SDK_SKILL_TOOL_NAMES } from "../../core/llm-runtime/capabilities/skill-registry.js";
+import { createMemoryMcpServer } from "../../core/memory-mcp.js";
 import { adaptClaudeMcpServer } from "../../core/llm-runtime/adapters/_mcp-bridge.js";
 import { applyToolLoadPolicy } from "../../core/llm-runtime/tool-load-policy.js";
 import { assert, type Assertion, type RegressionCheck } from "./_framework.js";
@@ -120,36 +121,49 @@ const run = async (): Promise<Assertion[]> => {
     const first = d.split(". ")[0] ?? "";
     out.push(
       assert(
-        "★update_todos 정의: claude(정책 적용 뒤 안 접힘)·codex/openai(브리지) 설명 동일 · 첫 문장 = 복잡한 다단계면 착수 때 계획(늘어나면 그때) · 첫 작업 호출과 묶음 · 짧은 조회/단일 수정 제외·검증 전 완료 금지·실제 병행만 유지 · 고정 횟수 안내 없음",
+        "★update_todos 정의: claude(정책 적용 뒤 안 접힘)·codex/openai(브리지) 설명 동일 · 첫 문장 = 역할별 맡은 일이 여러 단계면 착수 때 그 범위의 계획(늘어나면 그때) · 첫 작업 호출과 묶음 · 짧은 조회/단일 수정 제외·검증 전 완료 금지·실제 병행만 유지 · 고정 횟수 안내 없음",
         wired && claudeDef?._meta?.["anthropic/alwaysLoad"] === true && bridged?.description === d &&
-          /^복잡한 다단계 작업이면 착수할 때 짧은 계획을 올리고, 하다가 여러 단계로 늘어나면 그때 올리세요/.test(first) &&
+          /^맡은 일\(메인은 사용자 목표, 매니저·서브에이전트는 받은 임무\)이 여러 단계면 착수할 때, 하다가 늘어나면 그때 그 범위의 짧은 계획을 올리세요/.test(first) &&
           d.includes("가능하면 결과에 의존하지 않는 첫 작업 도구 호출과 같은 응답에 묶으세요") &&
-          d.includes("짧은 조회·단일 수정에는 사용하지 마세요") &&
-          d.includes("검증 전에는 완료로 표시하지 마세요") && d.includes("실제로 병행 수행하는 항목만") && !/\d+\s*회마다/.test(d),
+          d.includes("일반 대화·짧은 조회·단일 수정에는 쓰지 마세요") &&
+          d.includes("검증하기 전이면 완료로 표시하지 마세요") && d.includes("순차는 현재 단계만, 병행은 실제로 함께 하는 것만 표시하세요") && d.includes("매번 전체 목록을 보냅니다") && !/\d+\s*회마다/.test(d),
         { wired, alwaysLoad: claudeDef?._meta?.["anthropic/alwaysLoad"], same: bridged?.description === d, first },
       ),
     );
     // ★갱신 안내는 한 곳 — 단계·범위가 바뀌면 그 시점에 갱신(미루지 않음)·변화 없으면 반복 안 함, 착수 안내 바로 뒤 (2026-12-20)
     //  재개 시 대조·표시 경로 문장은 그대로. 흩어진 두 문구가 돌아오면(중복) 빨강.
-    const upd = "계획의 단계나 승인된 작업 범위가 바뀌면 끝날 때까지 미루지 말고 그 시점에 목록과 상태를 실제 진행에 맞춰 함께 갱신하세요. 변화가 없으면 반복하지 마세요";
+    const upd = "단계나 승인된 작업 범위가 바뀌거나 위임한 일의 결과·실패를 받으면 끝날 때까지 미루지 말고 목록과 상태를 실제 진행에 맞추세요. 변화가 없으면 반복하지 마세요";
     const count = (s: string) => d.split(s).length - 1;
     const sentences = d.split(". ");
     out.push(
       assert(
-        "★update_todos 갱신 안내: 범위 변경 포함·미루지 않음·반복 금지가 착수 안내 바로 뒤 한 곳 · «바뀌»/«반복하지» 각 1회 · 재개 시 대조·표시 경로 유지",
-        count(upd) === 1 && sentences[2]?.startsWith("계획의 단계나 승인된 작업 범위가 바뀌면") === true &&
+        "★update_todos 갱신 안내: 범위 변경·위임 결과와 실패 포함·미루지 않음·반복 금지가 착수 안내 바로 뒤 한 곳 · «바뀌»/«반복하지» 각 1회 · 재개·압축 뒤 대조·표시 경로 유지",
+        count(upd) === 1 && sentences[2]?.startsWith("단계나 승인된 작업 범위가 바뀌거나 위임한 일의 결과·실패를 받으면") === true &&
           count("바뀌") === 1 && count("반복하지") === 1 &&
-          d.includes("작업 재개 시 기존 결과와 실행 중인 작업을 확인하고, 계획이 있으면 실제 진행 상태에 맞춰 갱신하세요") &&
-          d.includes("목록은 다음 모델 입력과 사용자 도구 카드에 표시됩니다"),
+          d.includes("재개·대화 압축 뒤에는 기존 결과와 실행 중인 작업을 확인하고, 계획이 있었거나 여러 단계가 남았으면 갱신하세요") &&
+          d.includes("목록은 다음 모델 입력·사용자 카드에 보이며"),
         { upd: count(upd), third: sentences[2], 바뀌: count("바뀌"), 반복하지: count("반복하지") },
+      ),
+    );
+    // ★위임한 일의 몫 — 부모는 결과 단위로만 적고, 위임한 것만으로 끝났다고 하지 않는다 (2026-12-31 정태님: 세 역할 모두 · 2027-01-02)
+    const delegated = {
+      결과단위: d.includes("위임한 일은 맡은 쪽의 세부 단계 말고 받을 결과 단위로 적고, 후속 처리도 목록에 두세요"),
+      완료조건: d.includes("위임만 했거나 결과를 확인·검증하기 전이면 완료로 표시하지 마세요"),
+      기록은별개: d.includes("파일에 남긴 작업 기록이 대신하지 않습니다"),
+    };
+    out.push(
+      assert(
+        "★update_todos 위임한 일: 결과 단위로만(세부 복사 금지) · 결과를 확인해야 완료 · 후속도 목록에 · 파일 기록은 계획을 대신하지 않음",
+        delegated.결과단위 && delegated.완료조건 && delegated.기록은별개,
+        delegated,
       ),
     );
     // ★진행 중의 뜻 — 실제 착수·위임/백그라운드 결과 대기 포함·예정/범위만으론 아님 (2026-12-20 보존 계약)
     //  «실제로 병행 수행하는 항목만» 만 남고 대기 문장이 빠지면 기다리는 동안 진행 중이 사라진다 — 문장별로 본다.
     const inProgress = {
-      착수: d.includes("진행 중(in_progress)은 실제 실행에 착수해 수행 중인 항목입니다"),
-      대기: d.includes("위임한 작업이나 백그라운드 실행의 결과를 기다리는 경우도 포함합니다"),
-      예정금지: d.includes("단지 이번 작업 범위에 포함되거나 다음에 할 예정이라는 이유로 진행 중으로 표시하지 마세요"),
+      착수: d.includes("in_progress 는 실제로 착수해 수행 중이거나 "),
+      대기: d.includes("위임·백그라운드 결과를 기다리는 항목만입니다"),
+      예정금지: d.includes("(범위·예정만이면 제외)"),
     };
     out.push(
       assert(
@@ -158,6 +172,22 @@ const run = async (): Promise<Assertion[]> => {
         inProgress,
       ),
     );
+    // ★대화 조회 도구의 안전 지침과 전문으로 가는 길 (2027-01-02) — 정의를 줄이다 빠지면 빨강. 번호 목록으로 가는 길은 `chat-recall-reads-to-the-end` 가 본다.
+    const memory = (await (await adaptClaudeMcpServer(createMemoryMcpServer(), "memory")).listTools()) as Array<{ name: string; description?: string; inputSchema?: { properties?: Record<string, { description?: string }> } }>;
+    const search = memory.find((t) => t.name === "search_conversations");
+    const recall = {
+      기간회상: memory.find((t) => t.name === "list_conversations")?.description?.includes("처럼 키워드 없는 회상에 씁니다") === true,
+      이도구로: search?.description?.includes("이 인스턴스의 지난 대화는 파일 검색·DB 직접 조회 대신 이 도구로 찾으세요") === true,
+      범위밖: search?.description?.includes("사용자가 요청한 장애 진단·다른 인스턴스 조사처럼 이 도구가 다루지 못하는 일은 승인된 대상·범위 안에서 그 API·로그·필요한 DB 를 읽기 전용으로 확인합니다. 그렇다고 접근이 넓어지지 않고(자격 증명·경로 확인 규칙은 그대로), 승인된 조회를 다시 묻지도 않습니다") === true,
+      전문: search?.description?.includes("`threadKey` 와 `id` 를 주면 그 메시지 전문을 읽습니다(길면 `offset`)") === true,
+      번호출처: search?.inputSchema?.properties?.id?.description === "답글 인용의 #번호 또는 list_conversations 가 준 id." && search.inputSchema.properties.offset?.description === "앞 응답의 nextOffset.",
+    };
+    out.push(assert("★search_conversations: 지난 대화는 이 도구로 · 범위 밖 조회는 승인 범위·읽기 전용·접근 안 넓어짐 · 전문 읽기와 번호·이어 읽을 위치의 출처 · 키워드 없는 회상은 list_conversations", Object.values(recall).every(Boolean), recall));
+    // ★정의가 늘면 그 글자만큼 이력 자리가 준다 (2027-01-02) — 1·2단계에서 573자가 늘자 모델을 바꾼 첫 입력의 정정이 486건 중 14건 새로 빠졌다.
+    //  상한은 v0.96.0(a94c59fb)에서 같은 방법으로 잰 값이다. 올리려면 전환 비교(docs/decisions/2027-01-02-v097-history-room-first-comparison.md §12~13)를 다시 한다.
+    const todoTools = (await (await adaptClaudeMcpServer(createTodoMcpServer("t"), "todo")).listTools()) as Array<{ name: string }>;
+    const size = [...memory.filter((t) => t.name === "search_conversations" || t.name === "list_conversations"), ...todoTools].map((t) => JSON.stringify(t).length);
+    out.push(assert("★대화 조회 두 도구와 update_todos 의 정의를 합친 글자가 v0.96.0 을 넘지 않는다", size.length === 3 && size.reduce((a, b) => a + b, 0) <= 2741, size));
   }
 
   // ── ★스킬도 같은 규칙 — 막았으면 줬는가 (2026-08-15) ──────────────────────

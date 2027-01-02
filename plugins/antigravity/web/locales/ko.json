@@ -1,3 +1,4 @@
 {
-  "settings.agyPath": "agy 실행 파일의 절대 경로(비우면 자동으로 찾음)"
+  "settings.agyPath": "agy 실행 파일의 절대 경로(비우면 자동으로 찾음)",
+  "widget.usage": "Gemini 구독 한도"
 }
